@@ -52,6 +52,7 @@
     <string name="agent_connection_idle">Not connected</string>
     <string name="agent_connection_title">Agent connection</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
+    <string name="agent_remote_access">Remote access (Gemini and others)</string>
     <string name="app_name" translatable="false">DroidBridge</string>
     <string name="automation_actions">Steps</string>
     <string name="automation_edit_title">Edit automation</string>

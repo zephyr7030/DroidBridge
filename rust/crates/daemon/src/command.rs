@@ -225,6 +225,7 @@ impl RootCommandGuard {
             },
             GuardRecovery::Clean { clean: None }
             | GuardRecovery::Live { .. }
+            | GuardRecovery::Orphaned { .. }
             | GuardRecovery::Unverified => GuardSettlement {
                 cleanup_verified: false,
                 shell_exit_code: None,

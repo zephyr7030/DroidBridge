@@ -29,6 +29,15 @@ pub struct GuardStarted {
     pub start_ticks: u64,
 }
 
+/// The process group the guard put its command in, named by its leader. The command and every
+/// descendant are confined to it, so once it has no member, nothing the command started is left.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardSpawned {
+    pub group: u32,
+    pub leader_start_ticks: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardCleanCause {
@@ -48,13 +57,26 @@ pub struct GuardClean {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GuardRecovery {
-    Clean { clean: Option<GuardClean> },
-    Live { pid: u32, start_ticks: u64 },
+    Clean {
+        clean: Option<GuardClean>,
+    },
+    Live {
+        pid: u32,
+        start_ticks: u64,
+    },
+    /// The guard died without its verdict, and the process group it recorded still has members.
+    Orphaned {
+        group: u32,
+        leader_start_ticks: u64,
+    },
     Unverified,
 }
 
 pub trait ProcessFacts: Send + Sync {
     fn is_same_process(&self, pid: u32, start_ticks: u64) -> Result<bool, DomainError>;
+    /// Whether any process is a member of the process group. A group this process may not
+    /// signal counts as existing.
+    fn process_group_exists(&self, group: u32) -> Result<bool, DomainError>;
 }
 
 pub trait GuardProofReader: Send + Sync {
@@ -191,6 +213,7 @@ impl GuardProofReader for GuardProofDirectory {
 pub enum GuardCleanupRequirement {
     NoGuardAction,
     AwaitGuardExit,
+    AwaitGroupExit,
     Quarantine,
 }
 
@@ -247,8 +270,8 @@ impl GuardRecoveryPlan {
             .any(|record| matches!(record.recovery, GuardRecovery::Live { .. }))
     }
 
-    /// Whether every unproven guard is still alive to write its own verdict; a guard that died
-    /// without one leaves its boot unproven until the next boot.
+    /// Whether every unproven guard is still alive to write its own verdict. A guard that died
+    /// without one leaves its execution unproven until the process group it recorded is empty.
     pub fn may_settle(&self) -> bool {
         self.records.iter().all(|record| {
             matches!(
@@ -517,6 +540,7 @@ fn cleanup_requirement(recovery: &GuardRecovery) -> GuardCleanupRequirement {
     match recovery {
         GuardRecovery::Clean { .. } => GuardCleanupRequirement::NoGuardAction,
         GuardRecovery::Live { .. } => GuardCleanupRequirement::AwaitGuardExit,
+        GuardRecovery::Orphaned { .. } => GuardCleanupRequirement::AwaitGroupExit,
         GuardRecovery::Unverified => GuardCleanupRequirement::Quarantine,
     }
 }
@@ -572,6 +596,37 @@ pub fn encode_guard_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, DomainErro
     Ok(frame)
 }
 
+/// The `process_group_exists` fact of the platform: signal 0 to the group reports whether it
+/// has a member without affecting any.
+#[cfg(unix)]
+pub fn process_group_exists(group: u32) -> Result<bool, DomainError> {
+    let group = i32::try_from(group)
+        .ok()
+        .filter(|group| *group > 1)
+        .ok_or_else(|| DomainError::new(ErrorCode::InvalidArgument, "process group is invalid"))?;
+    if unsafe { libc::kill(-group, 0) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(DomainError::os(
+            ErrorCode::IoError,
+            "cannot observe process group",
+            &error,
+        )),
+    }
+}
+
+#[cfg(not(unix))]
+pub fn process_group_exists(_group: u32) -> Result<bool, DomainError> {
+    Err(DomainError::new(
+        ErrorCode::IoError,
+        "process groups are unavailable on this platform",
+    ))
+}
+
 pub fn classify_guard_proof(
     containing_boot_id: &str,
     current_boot_id: &UuidV4,
@@ -591,7 +646,7 @@ pub fn classify_guard_proof(
         Some(frames) => frames,
         None => return Ok(GuardRecovery::Unverified),
     };
-    if frames.len() < 2 || frames.len() > 3 {
+    if frames.len() < 2 || frames.len() > 4 {
         return Ok(GuardRecovery::Unverified);
     }
     let identity: GuardIdentity = match serde_json::from_slice(frames[0]) {
@@ -605,20 +660,41 @@ pub fn classify_guard_proof(
         Ok(value) => value,
         Err(_) => return Ok(GuardRecovery::Unverified),
     };
-    if frames.len() == 3 {
-        let clean: GuardClean = match serde_json::from_slice(frames[2]) {
-            Ok(value) => value,
-            Err(_) => return Ok(GuardRecovery::Unverified),
-        };
-        return Ok(GuardRecovery::Clean { clean: Some(clean) });
+    let mut rest = &frames[2..];
+    let spawned = match rest.first() {
+        Some(frame) => serde_json::from_slice::<GuardSpawned>(frame).ok(),
+        None => None,
+    };
+    if spawned.is_some() {
+        rest = &rest[1..];
+    }
+    match rest {
+        [] => {}
+        [frame] => {
+            return Ok(match serde_json::from_slice::<GuardClean>(frame) {
+                Ok(clean) => GuardRecovery::Clean { clean: Some(clean) },
+                Err(_) => GuardRecovery::Unverified,
+            });
+        }
+        _ => return Ok(GuardRecovery::Unverified),
     }
     if process_facts.is_same_process(started.pid, started.start_ticks)? {
-        Ok(GuardRecovery::Live {
+        return Ok(GuardRecovery::Live {
             pid: started.pid,
             start_ticks: started.start_ticks,
+        });
+    }
+    // A guard that died before naming its command's group leaves nothing to inspect.
+    let Some(spawned) = spawned.filter(|spawned| spawned.group > 1) else {
+        return Ok(GuardRecovery::Unverified);
+    };
+    if process_facts.process_group_exists(spawned.group)? {
+        Ok(GuardRecovery::Orphaned {
+            group: spawned.group,
+            leader_start_ticks: spawned.leader_start_ticks,
         })
     } else {
-        Ok(GuardRecovery::Unverified)
+        Ok(GuardRecovery::Clean { clean: None })
     }
 }
 

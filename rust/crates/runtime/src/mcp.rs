@@ -815,7 +815,15 @@ impl<H: McpHost> McpFacade<H> {
                 }
             }
         }
-        let Ok(text) = serde_json::to_string(&structured) else {
+        // A model reads an observation as one line per control; the structured result stays whole.
+        let text = if !is_error && operation == "visual.observe" {
+            serde_json::from_value::<contract::VisualObserveResult>(structured.clone())
+                .ok()
+                .map(|result| crate::visual_text::observation_text(&result))
+        } else {
+            serde_json::to_string(&structured).ok()
+        };
+        let Some(text) = text else {
             return self.tool_failure(
                 id,
                 &operation,

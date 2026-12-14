@@ -20,6 +20,9 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait PersistencePort: Send + Sync {
     fn load(&self) -> Result<RuntimeState, DomainError>;
+    /// The bytes `state` would occupy if committed now. Admission measures a state it pruned,
+    /// because a removed record's size is only known to its encoding.
+    fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError>;
     fn compare_and_commit(
         &self,
         expected_revision: u64,

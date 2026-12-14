@@ -50,6 +50,7 @@
     <string name="agent_connection_idle">未连接</string>
     <string name="agent_connection_title">智能体连接</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
+    <string name="agent_remote_access">远程访问（Gemini 等）</string>
     <string name="automation_actions">步骤</string>
     <string name="automation_edit_title">编辑自动化</string>
     <string name="automation_history">运行记录</string>

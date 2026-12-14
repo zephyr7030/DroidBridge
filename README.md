@@ -42,12 +42,13 @@
 
 ## How agents connect
 
-Two ways to connect, side by side:
+Three ways to connect, side by side:
 
 | Connection | For | How it reaches the phone |
 |---|---|---|
 | **ChatGPT** | ChatGPT on the web (developer mode) | OpenAI's Secure MCP Tunnel. The phone polls OpenAI over HTTPS; no port is opened and no public address is needed. |
 | **Local MCP** | Agents on the same device, or on a computer over `adb forward` | Streamable HTTP on `127.0.0.1:8765/mcp` (root edition: port 8766) with a bearer token. |
+| **Remote access** (root edition) | Gemini and other agents that connect to an HTTPS address with OAuth | Your own tunnel (for example Cloudflare Tunnel) to the local MCP port. Each agent is approved once with a PIN and gets its own revocable token. |
 ## What an agent can do
 
 | Tool | What it covers |
@@ -170,6 +171,19 @@ Module updates are offered by your root manager.
    The app page has links to both.
 4. Ask ChatGPT to use DroidBridge. The first call shows up in the app.
 
+## Connect Gemini or another remote agent (root edition)
+
+1. Put the phone behind your own HTTPS address, for example with a
+   [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
+   on a domain you own. Point its service at `http://127.0.0.1:8766` and leave the Host header
+   unchanged.
+2. Turn on **Local MCP**, then open **Agent connection → Remote access**, enter the address
+   (such as `https://phone.example.com`) and a PIN of 6 to 64 characters, and save.
+3. In your agent add a connector with the **connector address** shown on that page
+   (`https://phone.example.com/mcp`). It opens an authorization page on your address: enter the PIN.
+4. Approved agents are listed on the page with their last call, and each can be revoked there.
+   Five wrong PINs lock authorization for 15 minutes.
+
 ## Connect a local agent
 
 1. In the app open **Agent connection → Local MCP** and turn it on.
@@ -214,6 +228,10 @@ To set it up by hand instead, copy the token and:
   permission layer to misconfigure. Only connect agents you trust with that access.
 - The ChatGPT tunnel speaks only to `api.openai.com` over TLS with a pinned WebPKI root store.
 - The local MCP endpoint listens on loopback only and requires its bearer token.
+- Remote access (root edition) serves only the address you configure. The local token is never
+  accepted there; agents get their own tokens after you enter the PIN, and only hashes of the PIN
+  and the tokens are stored. Access tokens last one hour and refresh tokens 30 days; a refresh
+  token used twice revokes the agent.
 - Text that the system `input` command cannot type (for example Chinese or emoji) is pasted
   through the clipboard: the clip is marked sensitive and your previous clipboard is restored.
 

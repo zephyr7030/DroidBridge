@@ -1,5 +1,43 @@
 # Changelog / 更新日志
 
+## Unreleased
+
+### English
+- Fixed: DroidBridge could report ready while every command failed with `RESOURCE_LIMIT`, and a
+  restart did not help. When an old request expired, DroidBridge counted only a small fixed amount
+  as freed, although the request's saved input could be much larger, so a nearly full store refused
+  every new request before it could save the cleaned-up history. It now measures the store after
+  removing expired requests (#5).
+- Root edition: when the process guarding a command is killed before it finishes, the command's
+  processes no longer leave DroidBridge unavailable (`CLEANUP_UNVERIFIED`) until the next reboot.
+  The guard now records the process group of its command; DroidBridge ends that group when it can
+  prove the group is the one the guard created, and recovers by itself once the group is empty.
+- `visual.observe`: the text an agent reads now lists one control per line (class, text,
+  description, short id, bounds and the flags that are set) instead of the whole JSON object. Nodes
+  with no visible area, such as cards scrolled off the screen or hidden tabs, and layout containers
+  with no text, id or action are left out of that text and only counted. `structuredContent` still
+  carries the complete result.
+- Root edition: **Remote access** lets Gemini and other agents that connect to an HTTPS address
+  with OAuth reach the phone through your own tunnel, without a separate gateway. Open
+  **Agent connection → Remote access**, enter your public address and a PIN, and point the tunnel at
+  the local MCP port. Each agent is approved once with the PIN on an authorization page served by
+  the phone, gets its own token and can be revoked on that page. The local MCP token is never
+  accepted on the public address.
+
+### 中文
+- 修复：卓爱桥可能显示已就绪，但所有命令都以 `RESOURCE_LIMIT` 失败，重启也没用。旧请求过期时，卓爱桥只按一个
+  很小的固定值计算释放的空间，而请求保存的输入可能大得多，于是接近满的存储会在清理结果保存之前就拒绝所有新请求。
+  现在会在清掉过期请求后按实际大小重新计算（#5）。
+- Root 版：看护命令的进程在命令结束前被杀掉后，命令留下的进程不会再让卓爱桥一直不可用（`CLEANUP_UNVERIFIED`）
+  直到重启。看护进程现在会记下命令所在的进程组；能确认该进程组确实是看护进程创建的那一组时，卓爱桥会结束它，
+  进程组清空后自动恢复。
+- `visual.observe`：智能体读到的文本改为一个控件一行（类名、文字、描述、简短 id、边界和为真的标记），不再是整段
+  JSON。没有可见区域的节点（例如滚出屏幕的卡片、隐藏的分类标签）和没有文字、id、动作的布局容器不列出，只给数量。
+  `structuredContent` 仍是完整结果。
+- Root 版新增 **远程访问**：Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体，可以经你自己的隧道直接连到手机，
+  不再需要单独的网关。打开 **智能体连接 → 远程访问**，填入公网地址和 PIN，把隧道指向本地 MCP 端口即可。每个智能体在
+  手机提供的授权页上用 PIN 授权一次，获得自己的令牌，也可以在这个页面单独吊销。公网地址上不接受本地 MCP 令牌。
+
 ## 0.5.9
 
 ### English

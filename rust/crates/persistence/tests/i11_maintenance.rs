@@ -224,6 +224,10 @@ impl ProcessFacts for NoLiveProcess {
     fn is_same_process(&self, _pid: u32, _start_ticks: u64) -> Result<bool, DomainError> {
         Ok(false)
     }
+
+    fn process_group_exists(&self, _group: u32) -> Result<bool, DomainError> {
+        Ok(false)
+    }
 }
 
 fn write_proof(base: &Path, boot: &UuidV4, execution: &UuidV4, clean: bool) {
@@ -280,6 +284,10 @@ struct LiveGuard;
 
 impl ProcessFacts for LiveGuard {
     fn is_same_process(&self, _pid: u32, _start_ticks: u64) -> Result<bool, DomainError> {
+        Ok(true)
+    }
+
+    fn process_group_exists(&self, _group: u32) -> Result<bool, DomainError> {
         Ok(true)
     }
 }

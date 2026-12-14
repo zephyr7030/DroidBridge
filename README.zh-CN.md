@@ -39,12 +39,13 @@
 
 ## 连接方式
 
-两种连接方式并列：
+三种连接方式并列：
 
 | 连接方式 | 适用于 | 如何到达手机 |
 |---|---|---|
 | **ChatGPT** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
 | **本地 MCP** | 同一台手机上的智能体，或通过 `adb forward` 连接的电脑 | `127.0.0.1:8765/mcp`（Root 版为 8766 端口）上的 Streamable HTTP，使用 Bearer 令牌。 |
+| **远程访问**（Root 版） | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 你自己的隧道（例如 Cloudflare Tunnel）通到本地 MCP 端口。每个智能体用 PIN 授权一次，得到自己可单独吊销的令牌。 |
 ## 智能体能做什么
 
 | 工具 | 覆盖范围 |
@@ -149,6 +150,13 @@
    再在 [ChatGPT 插件页](https://chatgpt.com/plugins) 点 **添加 → 创建 MCP 应用**，用你的隧道连接，认证选 **无**。App 页面上有这两个页面的链接。
 4. 让 ChatGPT 使用卓爱桥，第一次调用会显示在 App 里。
 
+## 连接 Gemini 等远程智能体（Root 版）
+
+1. 用你自己的 HTTPS 地址接到手机，例如在自己的域名上建一条 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)，服务地址填 `http://127.0.0.1:8766`，不要改写 Host 头。
+2. 开启 **本地 MCP**，再打开 **智能体连接 → 远程访问**，填入地址（例如 `https://phone.example.com`）和 6 到 64 个字符的 PIN，保存。
+3. 在智能体里添加连接器，地址填页面上显示的 **连接器地址**（`https://phone.example.com/mcp`）。它会在你的地址上打开授权页，输入 PIN 即可。
+4. 已授权的智能体会列在这个页面上，显示最近一次调用，每个都可以单独吊销。连续输错 5 次 PIN 会锁定授权 15 分钟。
+
 ## 连接本地智能体
 
 1. 在 App 中打开 **智能体连接 → 本地 MCP** 并打开它。
@@ -186,6 +194,7 @@
 - 智能体获得的权限**恰好**等于你在手机上授予的权限，没有额外的远程权限层可能配错。请只连接你信任的智能体。
 - ChatGPT 隧道只通过 TLS 与 `api.openai.com` 通信，使用固定的 WebPKI 根证书库。
 - 本地 MCP 只监听本机回环地址，必须携带令牌。
+- 远程访问（Root 版）只服务你配置的地址，那里不接受本地令牌；智能体在你输入 PIN 后获得自己的令牌，手机上只保存 PIN 和令牌的哈希。访问令牌有效 1 小时，刷新令牌 30 天；同一个刷新令牌被用两次时，会吊销该智能体。
 - 系统 `input` 命令无法输入的文字（例如中文、Emoji）会通过剪贴板粘贴：写入时标记为敏感内容，粘贴后恢复你原来的剪贴板。
 
 发现安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。

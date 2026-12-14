@@ -279,6 +279,18 @@ impl Daemon {
                 .map(|enabled| self.ingress().tunnel_set_enabled(enabled))
                 .ok_or_else(invalid_payload),
             "tunnel_clear" => Ok(self.ingress().tunnel_clear()),
+            "remote_settings" => Ok(self.ingress().remote_settings()),
+            "remote_configure" => match text("public_url") {
+                Some(public_url) => Ok(self.ingress().remote_configure(public_url, text("pin"))),
+                None => Err(invalid_payload()),
+            },
+            "remote_set_enabled" => flag("enabled")
+                .map(|enabled| self.ingress().remote_set_enabled(enabled))
+                .ok_or_else(invalid_payload),
+            "remote_revoke" => text("client_id")
+                .map(|client_id| self.ingress().remote_revoke(client_id))
+                .ok_or_else(invalid_payload),
+            "remote_clear" => Ok(self.ingress().remote_clear()),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),
             "maintenance_state" => self.maintenance_state(),
             "fault_files" => Ok(self.fault_files()),

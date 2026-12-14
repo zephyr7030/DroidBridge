@@ -37,6 +37,7 @@ fun AgentConnectionRoute(
     viewModel: McpViewModel,
     openMcp: () -> Unit,
     openTunnel: () -> Unit,
+    openRemote: (() -> Unit)? = null,
     back: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -72,6 +73,9 @@ fun AgentConnectionRoute(
             }
             item { WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp) }
             item { WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel) }
+            if (openRemote != null) {
+                item { WayRow(R.string.agent_remote_access, R.drawable.ic_language, null, "agent:remote", openRemote) }
+            }
         }
     }
     LaunchedEffect(Unit) { viewModel.refresh() }

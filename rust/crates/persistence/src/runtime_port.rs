@@ -14,6 +14,9 @@ pub struct JsonPersistencePort {
     lease: Arc<LifetimeLease>,
     /// The Runtime-owned part of the state as last loaded, and the revision it was loaded at.
     loaded: Arc<Mutex<Option<(u64, CanonicalState)>>>,
+    /// The artifact manifest as last loaded: it is part of the encoding a commit writes, but not
+    /// of the Runtime state.
+    loaded_manifest: Arc<Mutex<Vec<crate::ArtifactRecord>>>,
 }
 
 impl JsonPersistencePort {
@@ -22,6 +25,7 @@ impl JsonPersistencePort {
             store,
             lease,
             loaded: Arc::new(Mutex::new(None)),
+            loaded_manifest: Arc::default(),
         }
     }
 }
@@ -42,9 +46,25 @@ impl PersistencePort for JsonPersistencePort {
         if let Ok(mut loaded) = self.loaded.lock() {
             *loaded = Some((canonical.store_revision, runtime_owned(&canonical)));
         }
+        if let Ok(mut manifest) = self.loaded_manifest.lock() {
+            manifest.clone_from(&canonical.artifact_manifest);
+        }
         let mut state = RuntimeState::try_from(canonical)?;
         state.used_bytes = encoded_len;
         Ok(state)
+    }
+
+    fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError> {
+        let mut canonical = CanonicalState::try_from(state)?;
+        canonical.artifact_manifest = self
+            .loaded_manifest
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "store view lock failed"))?
+            .clone();
+        let encoded = serde_json::to_vec(&canonical).map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "store serialization failed")
+        })?;
+        Ok(encoded.len() as u64)
     }
 
     fn compare_and_commit(

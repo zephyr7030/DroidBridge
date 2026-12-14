@@ -293,7 +293,12 @@ where
                     .persistence
                     .load()
                     .map_err(|error| domain_error(&error, &admission.operation))?;
-                prune_expired_requests(&mut state, admission.now_ms);
+                if prune_expired_requests(&mut state, admission.now_ms) {
+                    state.used_bytes = self
+                        .persistence
+                        .measure(&state)
+                        .map_err(|error| domain_error(&error, &admission.operation))?;
+                }
                 match state
                     .dedup
                     .decide_and_reserve(
@@ -509,7 +514,7 @@ where
     ) -> Result<TaskAdmissionResult, DomainError> {
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
-        prune_expired_requests(&mut state, admission.now_ms);
+        let mut pruned = prune_expired_requests(&mut state, admission.now_ms);
         match state.dedup.decide_and_reserve(
             admission.request_id.clone(),
             admission.payload_sha256,
@@ -537,7 +542,10 @@ where
                 ));
             }
         }
-        prune_task_history(&mut state, admission.now_ms)?;
+        pruned |= prune_task_history(&mut state, admission.now_ms)?;
+        if pruned {
+            state.used_bytes = self.persistence.measure(&state)?;
+        }
         let pinned_tasks = state
             .tasks
             .iter()
@@ -1425,7 +1433,9 @@ where
     ) -> Result<serde_json::Value, DomainError> {
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
-        prune_expired_requests(&mut state, now_ms);
+        if prune_expired_requests(&mut state, now_ms) {
+            state.used_bytes = self.persistence.measure(&state)?;
+        }
         match state
             .dedup
             .decide_and_reserve(request_id.clone(), payload_sha256, now_ms, false)?
@@ -1588,9 +1598,6 @@ fn prune_task_history(state: &mut RuntimeState, now_ms: u64) -> Result<bool, Dom
         index += 1;
         keep
     });
-    state.used_bytes = state
-        .used_bytes
-        .saturating_sub(TASK_RECORD_BYTES.saturating_mul(removed as u64));
     Ok(true)
 }
 
@@ -1603,13 +1610,14 @@ fn task_is_pinned(state: &RuntimeState, task: &TaskRecord, now_ms: u64) -> bool 
 
 /// Removes every record an expired request owns. Reserving a request drops expired entries from
 /// the dedup table, and a synchronous result or retained mutation left without its entry makes the
-/// store unwritable, so every admission path runs this first with the same clock.
-fn prune_expired_requests(state: &mut RuntimeState, now_ms: u64) {
-    prune_synchronous_history(state, now_ms);
-    prune_retained_mutations(state, now_ms);
+/// store unwritable, so every admission path runs this first with the same clock. Whether anything
+/// was removed is returned: the state's size then has to be measured again.
+fn prune_expired_requests(state: &mut RuntimeState, now_ms: u64) -> bool {
+    let synchronous = prune_synchronous_history(state, now_ms);
+    prune_retained_mutations(state, now_ms) || synchronous
 }
 
-fn prune_synchronous_history(state: &mut RuntimeState, now_ms: u64) {
+fn prune_synchronous_history(state: &mut RuntimeState, now_ms: u64) -> bool {
     let retained_requests = state
         .dedup
         .entries()
@@ -1617,18 +1625,11 @@ fn prune_synchronous_history(state: &mut RuntimeState, now_ms: u64) {
         .filter(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
         .map(|entry| entry.request_id.as_str().to_owned())
         .collect::<HashSet<_>>();
-    let mut removed_bytes = 0_u64;
+    let before = state.synchronous_executions.len();
     state.synchronous_executions.retain(|execution| {
-        let retain = !execution.state.is_terminal()
-            || retained_requests.contains(execution.request_id.as_str());
-        if !retain {
-            removed_bytes = removed_bytes
-                .saturating_add(SYNCHRONOUS_RECORD_BYTES)
-                .saturating_add(execution.terminal_bytes);
-        }
-        retain
+        !execution.state.is_terminal() || retained_requests.contains(execution.request_id.as_str())
     });
-    state.used_bytes = state.used_bytes.saturating_sub(removed_bytes);
+    state.synchronous_executions.len() != before
 }
 
 fn retained_mutation_bytes(result: &serde_json::Value) -> Result<u64, DomainError> {
@@ -1644,7 +1645,7 @@ fn retained_mutation_bytes(result: &serde_json::Value) -> Result<u64, DomainErro
         .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "store size overflow"))
 }
 
-fn prune_retained_mutations(state: &mut RuntimeState, now_ms: u64) {
+fn prune_retained_mutations(state: &mut RuntimeState, now_ms: u64) -> bool {
     let retained_requests = state
         .dedup
         .entries()
@@ -1652,16 +1653,11 @@ fn prune_retained_mutations(state: &mut RuntimeState, now_ms: u64) {
         .filter(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
         .map(|entry| entry.request_id.as_str().to_owned())
         .collect::<HashSet<_>>();
-    let mut removed_bytes = 0_u64;
-    state.retained_mutations.retain(|record| {
-        let retain = retained_requests.contains(record.request_id.as_str());
-        if !retain {
-            removed_bytes =
-                removed_bytes.saturating_add(retained_mutation_bytes(&record.result).unwrap_or(0));
-        }
-        retain
-    });
-    state.used_bytes = state.used_bytes.saturating_sub(removed_bytes);
+    let before = state.retained_mutations.len();
+    state
+        .retained_mutations
+        .retain(|record| retained_requests.contains(record.request_id.as_str()));
+    state.retained_mutations.len() != before
 }
 
 fn measured_execution_outcome(

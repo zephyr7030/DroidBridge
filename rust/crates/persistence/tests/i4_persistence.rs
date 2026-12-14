@@ -452,6 +452,123 @@ async fn i4_g10_an_expired_retained_result_never_blocks_later_admissions() {
     );
 }
 
+/// An expired request's record holds its whole input, so removing it frees far more than a fixed
+/// per-record estimate. Admission measured the store before pruning and subtracted the estimate,
+/// so a nearly full store refused every command while status stayed ready, and nothing was
+/// committed to shrink it (issue #5). Admission now measures the pruned store.
+#[tokio::test]
+async fn i4_g10_an_expired_large_input_frees_its_measured_size_for_the_next_admission() {
+    use contract::RunAs;
+    use runtime::{
+        ExecutionCompletion, ExecutionOutcome, ExecutionPayload, RecoveryProof, RuntimeCore,
+        SynchronousAdmission,
+        fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl},
+    };
+    const NOW_MS: u64 = 1_788_825_600_000;
+    const LATER_MS: u64 = NOW_MS + 1_000;
+    const HEADROOM: usize = 8 * 1024;
+    const INPUT_BYTES: usize = 256 * 1024;
+
+    let (_directory, store, lease) = initialized_store("expired-large-input");
+    let lease = Arc::new(lease);
+    let capabilities = FakeCapabilities::new(ready_capability());
+    let executions = FakeExecutions::default();
+    for _ in 0..2 {
+        executions.push(Ok(ExecutionCompletion {
+            fence: ready_capability().fence,
+            capability_generation: 2,
+            outcome: ExecutionOutcome::SynchronousCompleted {
+                result: serde_json::json!("ok"),
+                encoded_bytes: 4,
+            },
+            cleanup_verified: true,
+        }));
+    }
+    let core = RuntimeCore::new(
+        JsonPersistencePort::new(store.clone(), lease.clone()),
+        FakeArtifacts::default(),
+        executions,
+        capabilities.clone(),
+        FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
+    );
+    let admission = |request: u64, now_ms: u64| SynchronousAdmission {
+        request_id: id(request),
+        payload_sha256: format!("{:02}", request % 100).repeat(32),
+        execution_id: id(request + 1),
+        operation: "command.run".to_owned(),
+        route: domain::ExecutorRequest::Command(RunAs::App),
+        payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+        settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
+        now_ms,
+    };
+    core.run_synchronous(
+        admission(900, NOW_MS),
+        "2026-09-08T00:00:00.500Z".to_owned(),
+        NOW_MS + 500,
+    )
+    .await
+    .unwrap();
+
+    let template = store.load(&lease).unwrap().request_records[0].clone();
+    let record = |index: u64, input: usize, expires_at_ms: u64| {
+        let mut record = template.clone();
+        record.request_id = id(1_000 + index);
+        record.payload_sha256 = format!("{:064x}", 1_000 + index);
+        record.expires_at_ms = Some(expires_at_ms);
+        let execution = record.synchronous_execution.as_mut().unwrap();
+        execution.execution_id = id(2_000 + index);
+        execution.payload = ExecutionPayload::OpaqueOperation("p".repeat(input));
+        record
+    };
+    let commit = |change: &dyn Fn(&mut CanonicalState)| {
+        let revision = store.load(&lease).unwrap().store_revision;
+        store
+            .compare_and_commit(&lease, revision, |state| {
+                change(state);
+                Ok(())
+            })
+            .unwrap();
+        store.load_measured(&lease).unwrap().1 as usize
+    };
+    let retained_until = NOW_MS + 86_400_000;
+    commit(&|state| {
+        state
+            .request_records
+            .push(record(0, INPUT_BYTES, LATER_MS - 1))
+    });
+    let mut index = 1;
+    while commit(&|_| {}) + 2 * INPUT_BYTES < STORE_LIMIT_BYTES {
+        let next = record(index, INPUT_BYTES, retained_until);
+        commit(&|state| state.request_records.push(next.clone()));
+        index += 1;
+    }
+    let with_filler = commit(&|state| state.request_records.push(record(index, 1, retained_until)));
+    let filler = 1 + STORE_LIMIT_BYTES - HEADROOM - with_filler;
+    let filled = commit(&|state| {
+        *state.request_records.last_mut().unwrap() = record(index, filler, retained_until);
+    });
+    assert_eq!(filled, STORE_LIMIT_BYTES - HEADROOM);
+
+    assert_eq!(
+        core.run_synchronous(
+            admission(950, LATER_MS),
+            "2026-09-08T00:00:01.500Z".to_owned(),
+            LATER_MS + 500,
+        )
+        .await
+        .unwrap(),
+        serde_json::json!("ok")
+    );
+    let canonical = store.load(&lease).unwrap();
+    assert!(
+        canonical
+            .request_records
+            .iter()
+            .all(|record| record.request_id != id(1_000))
+    );
+    assert!(canonical.reservations.is_empty());
+}
+
 #[tokio::test]
 async fn i4_g10_a_result_over_the_retention_bound_is_not_rewritten_with_every_later_commit() {
     use contract::{ErrorCode, RunAs};
@@ -834,6 +951,113 @@ impl ProcessFacts for FakeProcessFacts {
     fn is_same_process(&self, _: u32, _: u64) -> Result<bool, domain::DomainError> {
         Ok(self.0)
     }
+
+    fn process_group_exists(&self, _: u32) -> Result<bool, domain::DomainError> {
+        Ok(self.0)
+    }
+}
+
+/// A guard that is gone, whose command's process group may still have members.
+struct DeadGuard {
+    group_members: bool,
+}
+
+impl ProcessFacts for DeadGuard {
+    fn is_same_process(&self, _: u32, _: u64) -> Result<bool, domain::DomainError> {
+        Ok(false)
+    }
+
+    fn process_group_exists(&self, _: u32) -> Result<bool, domain::DomainError> {
+        Ok(self.group_members)
+    }
+}
+
+/// A guard killed before writing its verdict is proven clean once the process group it recorded
+/// has no member, and is never proven clean while one remains or when it recorded no group.
+#[test]
+fn i4_g05_a_dead_guard_is_settled_by_the_process_group_it_recorded() {
+    let identity = GuardIdentity {
+        runtime_epoch: id(1),
+        runtime_instance_id: id(2),
+        execution_id: id(41),
+        boot_id: id(3),
+    };
+    let classify = |frames: &[Vec<u8>], group_members: bool| {
+        let mut proof = encode_guard_frame(&identity).unwrap();
+        for frame in frames {
+            proof.extend(frame);
+        }
+        classify_guard_proof(
+            id(3).as_str(),
+            &id(3),
+            &identity,
+            &proof,
+            &DeadGuard { group_members },
+        )
+        .unwrap()
+    };
+    let started = encode_guard_frame(&GuardStarted {
+        pid: 71,
+        start_ticks: 101,
+    })
+    .unwrap();
+    let spawned = encode_guard_frame(&GuardSpawned {
+        group: 72,
+        leader_start_ticks: 102,
+    })
+    .unwrap();
+    let clean = encode_guard_frame(&GuardClean {
+        shell_exit_code: Some(0),
+        cause: GuardCleanCause::Exited,
+    })
+    .unwrap();
+
+    assert_eq!(
+        classify(&[started.clone(), spawned.clone()], false),
+        GuardRecovery::Clean { clean: None }
+    );
+    assert_eq!(
+        classify(&[started.clone(), spawned.clone()], true),
+        GuardRecovery::Orphaned {
+            group: 72,
+            leader_start_ticks: 102,
+        }
+    );
+    assert_eq!(
+        classify(&[started.clone(), spawned.clone(), clean.clone()], true),
+        GuardRecovery::Clean {
+            clean: Some(GuardClean {
+                shell_exit_code: Some(0),
+                cause: GuardCleanCause::Exited,
+            })
+        }
+    );
+    assert_eq!(
+        classify(&[started.clone(), clean.clone()], true),
+        GuardRecovery::Clean {
+            clean: Some(GuardClean {
+                shell_exit_code: Some(0),
+                cause: GuardCleanCause::Exited,
+            })
+        }
+    );
+    assert_eq!(
+        classify(std::slice::from_ref(&started), false),
+        GuardRecovery::Unverified
+    );
+    assert_eq!(
+        classify(&[started.clone(), clean.clone(), spawned.clone()], false),
+        GuardRecovery::Unverified
+    );
+    let own_group = encode_guard_frame(&GuardSpawned {
+        group: 0,
+        leader_start_ticks: 102,
+    })
+    .unwrap();
+    assert_eq!(
+        classify(&[started, own_group], false),
+        GuardRecovery::Unverified
+    );
 }
 
 #[test]
@@ -1942,6 +2166,7 @@ fn recovery_token(recovery: &GuardRecovery) -> &'static str {
     match recovery {
         GuardRecovery::Clean { .. } => "clean",
         GuardRecovery::Live { .. } => "live",
+        GuardRecovery::Orphaned { .. } => "orphaned",
         GuardRecovery::Unverified => "unverified",
     }
 }
@@ -1950,6 +2175,7 @@ fn cleanup_requirement_token(requirement: GuardCleanupRequirement) -> &'static s
     match requirement {
         GuardCleanupRequirement::NoGuardAction => "no_guard_action",
         GuardCleanupRequirement::AwaitGuardExit => "await_guard_exit",
+        GuardCleanupRequirement::AwaitGroupExit => "await_group_exit",
         GuardCleanupRequirement::Quarantine => "quarantine",
     }
 }

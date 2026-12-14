@@ -2,7 +2,9 @@
 
 #[cfg(unix)]
 mod unix_guard {
-    use persistence::{GuardClean, GuardCleanCause, GuardStarted, encode_guard_frame};
+    use persistence::{
+        GuardClean, GuardCleanCause, GuardSpawned, GuardStarted, encode_guard_frame,
+    };
     use std::{
         env,
         fs::{self, File},
@@ -99,6 +101,22 @@ mod unix_guard {
         }
         let mut child = command.spawn().map_err(|_| ())?;
         let group = i32::try_from(child.id()).map_err(|_| ())?;
+        // Naming the group lets a recovering Runtime prove cleanup if this guard dies first.
+        let spawned = read_start_ticks(Path::new(&format!("/proc/{group}/stat"))).and_then(
+            |leader_start_ticks| {
+                append_frame(
+                    &mut proof,
+                    &GuardSpawned {
+                        group: child.id(),
+                        leader_start_ticks,
+                    },
+                )
+            },
+        );
+        if spawned.is_err() {
+            let _ = cleanup(group);
+            return Err(());
+        }
         let (cause, shell_exit_code) = loop {
             let signal = TERMINATION.load(Ordering::SeqCst);
             if signal == libc::SIGTERM || signal == libc::SIGINT {

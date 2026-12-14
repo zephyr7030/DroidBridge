@@ -927,6 +927,9 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
         "outcome": "success",
         "result": {
             "observation_id": "99300000-0000-4000-8000-000000000098",
+            "observed_at": "2026-09-15T08:00:00.000Z",
+            "display": {"width": 1080, "height": 2400, "rotation": 0},
+            "interact": {"coordinate": true, "ttl_ms": 30000},
             "image_ref": image_uri,
             "image_format": "jpeg"
         }
@@ -958,6 +961,15 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
             .await,
     );
 
+    assert_eq!(
+        called["result"]["content"][0]["text"],
+        format!(
+            "observation_id: 99300000-0000-4000-8000-000000000098\n\
+             display: 1080x2400, rotation 0\n\
+             interact: coordinate targets and node targets; valid 30000 ms\n\
+             image: {image_uri} (jpeg)\n"
+        )
+    );
     assert_eq!(called["result"]["content"][1]["type"], "image");
     assert_eq!(called["result"]["content"][1]["mimeType"], "image/jpeg");
     assert_eq!(called["result"]["content"][1]["data"], "/9j/2Q==");

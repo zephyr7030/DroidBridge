@@ -254,6 +254,10 @@ impl PersistencePort for CapabilityChangingPersistence {
         self.inner.load()
     }
 
+    fn measure(&self, state: &RuntimeState) -> Result<u64, domain::DomainError> {
+        self.inner.measure(state)
+    }
+
     fn compare_and_commit(
         &self,
         expected_revision: u64,

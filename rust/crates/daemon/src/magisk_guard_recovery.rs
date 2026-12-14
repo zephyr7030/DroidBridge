@@ -297,6 +297,31 @@ fn run_guard_probe(
     Ok(clean)
 }
 
+/// Ends the process groups that guards which died without their verdict left running. The
+/// recorded leader cannot leave its group, so while it is still that process the group is the one
+/// its guard created. A group whose leader is gone may since have been numbered anew and is left
+/// to empty by itself.
+pub(crate) fn terminate_orphaned_groups(plan: &GuardRecoveryPlan) {
+    for record in plan.records() {
+        let GuardRecovery::Orphaned {
+            group,
+            leader_start_ticks,
+        } = record.recovery
+        else {
+            continue;
+        };
+        let Some(signalled) = i32::try_from(group).ok().filter(|group| *group > 1) else {
+            continue;
+        };
+        if ProcFacts
+            .is_same_process(group, leader_start_ticks)
+            .unwrap_or(false)
+        {
+            unsafe { libc::kill(-signalled, libc::SIGKILL) };
+        }
+    }
+}
+
 pub(crate) fn guard_proof_capacity_available(base: &Path) -> bool {
     let root = base.join("execution-guards");
     let boot_entries = match fs::read_dir(root) {
@@ -399,6 +424,10 @@ impl ProcessFacts for ProcFacts {
             Err(error) => Err(error),
         }
     }
+
+    fn process_group_exists(&self, group: u32) -> Result<bool, DomainError> {
+        persistence::process_group_exists(group)
+    }
 }
 
 pub(crate) fn read_boot_id() -> Result<UuidV4, DomainError> {
@@ -472,6 +501,10 @@ mod tests {
 
     impl ProcessFacts for NeverLive {
         fn is_same_process(&self, _pid: u32, _start_ticks: u64) -> Result<bool, DomainError> {
+            Ok(false)
+        }
+
+        fn process_group_exists(&self, _group: u32) -> Result<bool, DomainError> {
             Ok(false)
         }
     }

@@ -1,4 +1,7 @@
-use crate::{magisk_guard_recovery::ProcFacts, magisk_host::new_uuid};
+use crate::{
+    magisk_guard_recovery::{ProcFacts, terminate_orphaned_groups},
+    magisk_host::new_uuid,
+};
 use contract::UuidV4;
 use domain::DomainError;
 use persistence::{
@@ -86,7 +89,8 @@ impl Recycle {
 /// Resolves this instance's lost readiness from the guard proofs alone (S-EXEC-001). It reads
 /// them exactly as a fresh instance's startup recovery would: once that recovery would be clean,
 /// this instance is replaced. Until then readiness says whether every unproven guard is still
-/// alive to write its verdict, or whether one died without it and only a reboot resolves it.
+/// alive to write its verdict, or whether one died without it; such an execution is proven clean
+/// once the process group its guard recorded is empty, which this watch hastens where it can.
 #[derive(Clone)]
 pub(crate) struct CleanupWatch {
     store: Arc<StateStore>,
@@ -135,6 +139,9 @@ impl CleanupWatch {
                 {
                     watch.recycle.request();
                     return;
+                }
+                if let Some(plan) = plan.as_ref() {
+                    terminate_orphaned_groups(plan);
                 }
                 let _ = watch
                     .capabilities

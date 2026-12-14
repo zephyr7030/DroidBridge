@@ -1,7 +1,10 @@
 //! The loopback MCP listener (S-MCP-001, S-STACK-011). Pinned Hyper frames HTTP/1.1 and the shared
 //! facade owns every protocol decision; the host it is built with is the authoritative Runtime.
 
-use crate::{MCP_BODY_LIMIT_BYTES, McpFacade, McpHost, McpRequest};
+use crate::{
+    MCP_BODY_LIMIT_BYTES, McpFacade, McpHost, McpRequest, OAUTH_BODY_LIMIT_BYTES, OAuthServer,
+    RemoteOutcome, RemoteRequest,
+};
 use bytes::Bytes;
 use contract::ErrorCode;
 use domain::DomainError;
@@ -30,9 +33,13 @@ const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// that went away) and must not end the listener.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
+/// Remote access, while the owner has it on: requests that name its public origin are its.
+type RemoteSlot = Arc<RwLock<Option<Arc<OAuthServer>>>>;
+
 pub struct McpListener {
     runtime: tokio::runtime::Runtime,
     token: Arc<RwLock<String>>,
+    remote: RemoteSlot,
 }
 
 impl McpListener {
@@ -66,8 +73,28 @@ impl McpListener {
             tokio::net::TcpListener::from_std(listener).map_err(|_| listener_failed())?
         };
         let token = Arc::new(RwLock::new(token));
-        runtime.spawn(accept_loop(listener, Arc::new(facade), Arc::clone(&token)));
-        Ok(Self { runtime, token })
+        let remote = RemoteSlot::default();
+        runtime.spawn(accept_loop(
+            listener,
+            Arc::new(facade),
+            Arc::clone(&token),
+            Arc::clone(&remote),
+        ));
+        Ok(Self {
+            runtime,
+            token,
+            remote,
+        })
+    }
+
+    pub fn set_remote(&self, remote: Option<Arc<OAuthServer>>) -> Result<(), DomainError> {
+        *self.remote.write().map_err(|_| {
+            DomainError::new(
+                ErrorCode::InternalError,
+                "remote access slot is unavailable",
+            )
+        })? = remote;
+        Ok(())
     }
 
     pub fn set_token(&self, token: String) -> Result<(), DomainError> {
@@ -91,6 +118,7 @@ async fn accept_loop<H: McpHost + 'static>(
     listener: tokio::net::TcpListener,
     facade: Arc<McpFacade<H>>,
     token: Arc<RwLock<String>>,
+    remote: RemoteSlot,
 ) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -102,10 +130,16 @@ async fn accept_loop<H: McpHost + 'static>(
             Ok((stream, _)) => {
                 let facade = Arc::clone(&facade);
                 let token = Arc::clone(&token);
+                let remote = Arc::clone(&remote);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let service = service_fn(move |request| {
-                        respond(request, Arc::clone(&facade), Arc::clone(&token))
+                        respond(
+                            request,
+                            Arc::clone(&facade),
+                            Arc::clone(&token),
+                            Arc::clone(&remote),
+                        )
                     });
                     // A client disconnect aborts only its own exchange (S-MCP-001); an admitted
                     // Task stays Runtime-owned, so nothing is left to settle here.
@@ -125,7 +159,27 @@ async fn respond<H: McpHost>(
     request: Request<Incoming>,
     facade: Arc<McpFacade<H>>,
     token: Arc<RwLock<String>>,
+    remote: RemoteSlot,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    // A poisoned slot serves no remote request rather than a stale configuration.
+    let remote = remote
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .filter(|remote| {
+            let hosts = request
+                .headers()
+                .get_all(header::HOST)
+                .iter()
+                .collect::<Vec<_>>();
+            match hosts.as_slice() {
+                [host] => remote.serves(host.to_str().ok()),
+                _ => false,
+            }
+        });
+    if let Some(remote) = remote {
+        return Ok(respond_remote(request, &facade, &remote).await);
+    }
     if request.uri().path() != "/mcp" {
         return Ok(empty(StatusCode::NOT_FOUND));
     }
@@ -140,12 +194,16 @@ async fn respond<H: McpHost>(
             )
         })
         .collect();
-    let body =
-        match tokio::time::timeout(BODY_READ_TIMEOUT, bounded_body(request.into_body())).await {
-            Ok(Ok(body)) => body,
-            Ok(Err(_)) => return Ok(empty(StatusCode::BAD_REQUEST)),
-            Err(_) => return Ok(empty(StatusCode::REQUEST_TIMEOUT)),
-        };
+    let body = match tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        bounded_body(request.into_body(), MCP_BODY_LIMIT_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return Ok(empty(StatusCode::BAD_REQUEST)),
+        Err(_) => return Ok(empty(StatusCode::REQUEST_TIMEOUT)),
+    };
     // A poisoned token slot admits nobody rather than a stale token.
     let accepted = token.read().map(|token| token.clone()).unwrap_or_default();
     let response = facade
@@ -158,6 +216,10 @@ async fn respond<H: McpHost>(
             &accepted,
         )
         .await;
+    Ok(facade_response(response))
+}
+
+fn facade_response(response: crate::McpResponse) -> Response<Full<Bytes>> {
     let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let built = match response.body {
         Some(body) => Response::builder()
@@ -168,18 +230,86 @@ async fn respond<H: McpHost>(
             .status(status)
             .body(Full::new(Bytes::new())),
     };
-    Ok(built.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR)))
+    built.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+/// Serves a request addressed to the public origin: the authorization server answers it, or it is
+/// an MCP call whose access token the server accepted.
+async fn respond_remote<H: McpHost>(
+    request: Request<Incoming>,
+    facade: &McpFacade<H>,
+    remote: &OAuthServer,
+) -> Response<Full<Bytes>> {
+    let method = request.method().as_str().to_owned();
+    let path = request.uri().path().to_owned();
+    let query = request.uri().query().map(str::to_owned);
+    let headers = request
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let limit = if path == "/mcp" {
+        MCP_BODY_LIMIT_BYTES
+    } else {
+        OAUTH_BODY_LIMIT_BYTES
+    };
+    let body =
+        match tokio::time::timeout(BODY_READ_TIMEOUT, bounded_body(request.into_body(), limit))
+            .await
+        {
+            Ok(Ok(body)) => body,
+            Ok(Err(_)) => return empty(StatusCode::BAD_REQUEST),
+            Err(_) => return empty(StatusCode::REQUEST_TIMEOUT),
+        };
+    if path != "/mcp" && body.len() > limit {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let outcome = remote.handle(&RemoteRequest {
+        method: &method,
+        path: &path,
+        query: query.as_deref(),
+        headers: &headers,
+        body: &body,
+    });
+    match outcome {
+        RemoteOutcome::Reply(reply) => {
+            let mut built = Response::builder().status(
+                StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            );
+            for (name, value) in reply.headers {
+                built = built.header(name, value);
+            }
+            built
+                .body(Full::new(Bytes::from(reply.body)))
+                .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        RemoteOutcome::ServeMcp => {
+            let response = facade
+                .handle_tunnel(McpRequest {
+                    method,
+                    headers,
+                    body,
+                })
+                .await;
+            facade_response(response)
+        }
+    }
 }
 
 /// Buffers at most one byte past the S-MCP-001 cap, which is enough for the facade to answer 413
 /// in its admission order without holding an oversized body.
-async fn bounded_body(mut body: Incoming) -> Result<Vec<u8>, hyper::Error> {
+async fn bounded_body(mut body: Incoming, limit: usize) -> Result<Vec<u8>, hyper::Error> {
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
         if let Ok(data) = frame?.into_data() {
-            let room = MCP_BODY_LIMIT_BYTES + 1 - bytes.len();
+            let room = limit + 1 - bytes.len();
             bytes.extend_from_slice(&data[..data.len().min(room)]);
-            if bytes.len() > MCP_BODY_LIMIT_BYTES {
+            if bytes.len() > limit {
                 break;
             }
         }
@@ -302,6 +432,105 @@ mod tests {
 
         served.stop();
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    struct NoCommit;
+
+    impl crate::OAuthPersistence for NoCommit {
+        fn commit(&self, _: &crate::OAuthRecords) -> Result<(), DomainError> {
+            Ok(())
+        }
+    }
+
+    fn raw(port: u16, request: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    /// The public origin accepts only tokens its authorization server issued, and the loopback
+    /// token only on loopback, so the tunnel never exposes the token the phone's own agents use.
+    #[test]
+    fn the_public_origin_serves_oauth_and_admits_only_issued_tokens() {
+        const ISSUED: &str = "Zr7mQ0vT3yLx8kN2bW5cJ9fH1dS4gA6eP0oU3iY7tRq";
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
+        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let records = crate::OAuthRecords {
+            clients: Vec::new(),
+            grants: vec![crate::OAuthGrant {
+                grant_id: "grant".to_owned(),
+                client_id: "client".to_owned(),
+                created_ms: 1,
+                access_hash: crate::oauth::token_hash(ISSUED),
+                access_expires_ms: u64::MAX,
+                refresh_hash: crate::oauth::token_hash("refresh"),
+                refresh_expires_ms: u64::MAX,
+                previous_refresh_hash: None,
+            }],
+        };
+        let remote = crate::OAuthServer::new(
+            crate::RemoteAccessConfig {
+                public_origin: "https://pad.example.xyz".to_owned(),
+                pin_salt: "salt".to_owned(),
+                pin_hash: crate::hash_pin(b"salt", "246813"),
+            },
+            records,
+            Arc::new(NoCommit),
+        )
+        .unwrap();
+        served.set_remote(Some(Arc::new(remote))).unwrap();
+
+        let metadata = raw(
+            port,
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: pad.example.xyz\r\nConnection: close\r\n\r\n",
+        );
+        assert!(metadata.starts_with("HTTP/1.1 200 OK\r\n"), "{metadata}");
+        assert!(metadata.contains("\"resource\":\"https://pad.example.xyz/mcp\""));
+
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),
+        }});
+        let body = serde_json::to_string(&call).unwrap();
+        let remote_call = |token: &str| {
+            raw(
+                port,
+                &format!(
+                    "POST /mcp HTTP/1.1\r\nHost: pad.example.xyz\r\nAuthorization: Bearer {token}\r\n\
+                     Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+                     MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: task_control\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        let refused = remote_call(TOKEN);
+        assert!(
+            refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{refused}"
+        );
+        assert!(
+            refused
+                .to_ascii_lowercase()
+                .contains("www-authenticate: bearer resource_metadata=")
+        );
+        let admitted = remote_call(ISSUED);
+        assert!(admitted.starts_with("HTTP/1.1 200 OK\r\n"), "{admitted}");
+        let loopback = exchange(port, "/mcp", ISSUED, "tools/call", &call);
+        assert!(
+            loopback.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{loopback}"
+        );
+        let own = exchange(port, "/mcp", TOKEN, "tools/call", &call);
+        assert!(own.starts_with("HTTP/1.1 200 OK\r\n"), "{own}");
+
+        served.set_remote(None).unwrap();
+        let off = remote_call(ISSUED);
+        assert!(off.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{off}");
+        served.stop();
     }
 
     #[test]

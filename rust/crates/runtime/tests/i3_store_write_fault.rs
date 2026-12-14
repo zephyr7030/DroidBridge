@@ -94,6 +94,10 @@ impl PersistencePort for UnwritableStore {
         Ok(RuntimeState::default())
     }
 
+    fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError> {
+        Ok(state.used_bytes)
+    }
+
     fn compare_and_commit(&self, _: u64, _: RuntimeState) -> Result<(), DomainError> {
         Err(DomainError::new(
             ErrorCode::IoError,

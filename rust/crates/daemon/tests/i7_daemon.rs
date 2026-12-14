@@ -44,6 +44,10 @@ impl ProcessFacts for NeverLive {
     fn is_same_process(&self, _pid: u32, _start_ticks: u64) -> Result<bool, DomainError> {
         Ok(false)
     }
+
+    fn process_group_exists(&self, _group: u32) -> Result<bool, DomainError> {
+        Ok(false)
+    }
 }
 
 fn observation() -> ModuleObservation {

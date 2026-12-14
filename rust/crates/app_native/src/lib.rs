@@ -3324,6 +3324,10 @@ impl ProcessFacts for ProcFacts {
             Err(error) => Err(error),
         }
     }
+
+    fn process_group_exists(&self, group: u32) -> Result<bool, DomainError> {
+        persistence::process_group_exists(group)
+    }
 }
 
 #[cfg(test)]

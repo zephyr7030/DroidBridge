@@ -42,6 +42,11 @@ impl PersistencePort for FakePersistence {
         Ok(self.snapshot())
     }
 
+    /// The fake keeps no encoding, so its accounting is the bytes the Runtime recorded.
+    fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError> {
+        Ok(state.used_bytes)
+    }
+
     fn compare_and_commit(
         &self,
         expected_revision: u64,
