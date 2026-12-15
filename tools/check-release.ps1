@@ -2,7 +2,9 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('unsigned', 'signed')][string]$Mode,
     # Signed mode only: the operator's offline key folder (droidbridge-release.p12, keystore-password.txt,
     # release-manifest-private-key.pem). Keys are passed to the signers by path and never printed.
-    [string]$KeyDirectory
+    [string]$KeyDirectory,
+    # A prerelease leaves magisk/update.json on the previous release, so existing installs are not offered it.
+    [switch]$Prerelease
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -164,6 +166,7 @@ Native 'verify-release' { java tools/ReleaseTool.java verify-release $apkDist $v
 
 # 9. The module release: checksums, contents and the committed updateJson that offers it.
 Native 'module checksums' { java tools/ReleaseTool.java sums $moduleDist $version magisk }
-Native 'verify-module' { java tools/ReleaseTool.java verify-module $moduleDist $version }
+$moduleFlag = if ($Prerelease) { @('prerelease') } else { @() }
+Native 'verify-module' { java tools/ReleaseTool.java verify-module $moduleDist $version $moduleFlag }
 
 Write-Output "RESULT PASS check-release $Mode $version at $revision -> apk-v$version $apkDist, magisk-v$version $moduleDist"

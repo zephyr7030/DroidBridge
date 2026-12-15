@@ -2,7 +2,10 @@ param(
     # The public repository's working tree; `export-public.ps1` replaces everything in it but `.git`.
     [Parameter(Mandatory = $true)][string]$PublicClone,
     # Stop after exporting and showing what would be published, without committing or publishing.
-    [switch]$DryRun
+    [switch]$DryRun,
+    # Publish both releases as GitHub prereleases: neither becomes Latest and magisk/update.json stays on
+    # the previous release, so the App update check and Magisk keep offering that one.
+    [switch]$Prerelease
 )
 # Publishes the release `check-release.ps1 -Mode signed` produced at this revision: the public tree,
 # then the module release (not Latest) and the APK release (Latest), then verifies what users and
@@ -41,7 +44,8 @@ if ($manifest.provenance.source_revision -ne $revision) {
     Fail "the signed release was built at HEAD ($($manifest.provenance.source_revision) vs $revision); rerun check-release -Mode signed"
 }
 Native 'verify-release' { java tools/ReleaseTool.java verify-release $apkDist $version signed | Out-Null }
-Native 'verify-module' { java tools/ReleaseTool.java verify-module $moduleDist $version | Out-Null }
+$moduleFlag = if ($Prerelease) { @('prerelease') } else { @() }
+Native 'verify-module' { java tools/ReleaseTool.java verify-module $moduleDist $version $moduleFlag | Out-Null }
 Pass "signed $version artifacts belong to $revision and verify"
 
 # 2. Nothing of this version is published yet.
@@ -90,18 +94,32 @@ Native 'public push' { git -C $PublicClone push -q origin HEAD:main }
 $publicRevision = (git -C $PublicClone rev-parse HEAD).Trim()
 Pass "public tree $publicRevision pushed"
 
-# 5. The module release first, so the updateJson now on main never names a missing ZIP for long;
+# 5. A prerelease is published as such and replaces nothing users are offered.
+if ($Prerelease) {
+    $previousLatest = (gh release view --repo $repository --json tagName --jq .tagName).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $previousLatest) { Fail 'the current Latest release is known' }
+    foreach ($pair in @(@($moduleTag, "DroidBridge Root $version", $moduleNotes, $moduleDist, $moduleFiles),
+            @($apkTag, "DroidBridge $version", $apkNotes, $apkDist, $apkFiles))) {
+        $tag, $title, $notesFile, $source, $names = $pair
+        Native "create $tag" {
+            gh release create $tag --repo $repository --target $publicRevision --title $title `
+                --notes-file $notesFile --prerelease --latest=false @($names | ForEach-Object { Join-Path $source $_ })
+        }
+    }
+}
+
+# 6. The module release first, so the updateJson now on main never names a missing ZIP for long;
 #    the APK release last and Latest, because the App reads releases/latest/download/release.json.
-Native "create $moduleTag" {
+if (-not $Prerelease) { Native "create $moduleTag" {
     gh release create $moduleTag --repo $repository --target $publicRevision --title "DroidBridge Root $version" `
         --notes-file $moduleNotes --latest=false @($moduleFiles | ForEach-Object { Join-Path $moduleDist $_ })
 }
 Native "create $apkTag" {
     gh release create $apkTag --repo $repository --target $publicRevision --title "DroidBridge $version" `
         --notes-file $apkNotes --latest @($apkFiles | ForEach-Object { Join-Path $apkDist $_ })
-}
+} }
 
-# 6. What users and the App download is exactly what was verified.
+# 7. What users and the App download is exactly what was verified.
 $check = Join-Path $dist 'published'
 if (Test-Path $check) { Remove-Item -Recurse -Force $check }
 New-Item -ItemType Directory -Force (Join-Path $check 'apk'), (Join-Path $check 'magisk') | Out-Null
@@ -116,6 +134,15 @@ foreach ($pair in @(@($apkDist, 'apk', $apkFiles), @($moduleDist, 'magisk', $mod
     }
 }
 Pass 'every published asset equals the verified artifact'
+if ($Prerelease) {
+    foreach ($tag in $apkTag, $moduleTag) {
+        if ((gh release view $tag --repo $repository --json isPrerelease --jq .isPrerelease).Trim() -ne 'true') { Fail "$tag is a prerelease" }
+    }
+    if ((gh release view --repo $repository --json tagName --jq .tagName).Trim() -ne $previousLatest) { Fail "Latest is still $previousLatest" }
+    Pass "both releases are prereleases; Latest is still $previousLatest and magisk/update.json is unchanged"
+    Write-Output "RESULT PASS publish-release ${version} (prerelease): $releases/$apkTag, $releases/$moduleTag, public $publicRevision"
+    return
+}
 $latest = Join-Path $check 'latest-release.json'
 Invoke-WebRequest -UseBasicParsing -OutFile $latest "https://github.com/$repository/releases/latest/download/release.json"
 if ((Get-FileHash $latest).Hash -ne (Get-FileHash (Join-Path $apkDist 'release.json')).Hash) { Fail 'the App update check reads this release.json' }

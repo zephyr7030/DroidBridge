@@ -51,7 +51,8 @@ import java.util.zip.ZipOutputStream;
  *   verify-apk-native APK app|root                 verify the exact ABI set, ELF headers and App guard payload
  *   apk-unsigned APK                               fail if the APK carries any signature
  *   verify-release DIST_DIR VERSION unsigned|signed full APK manifest/signature/checksum verification
- *   verify-module DIST_DIR VERSION                 module ZIP contents, checksums and committed update.json
+ *   verify-module DIST_DIR VERSION [prerelease]    module ZIP contents, checksums and committed update.json;
+ *                                                  a prerelease must not be what update.json offers
  * </pre>
  * Private keys are only read from the operator-supplied path and are never printed.
  */
@@ -151,8 +152,9 @@ public final class ReleaseTool {
                 verifyRelease(Path.of(args[1]), args[2], Mode.parse(args[3]));
             }
             case "verify-module" -> {
-                expectArgs(args, 3);
-                verifyModule(Path.of(args[1]), args[2]);
+                if (args.length == 4 && !"prerelease".equals(args[3])) throw new IllegalStateException("unknown verify-module flag " + args[3]);
+                if (args.length != 4) expectArgs(args, 3);
+                verifyModule(Path.of(args[1]), args[2], args.length == 4);
             }
             default -> {
                 System.err.println("usage: see ReleaseTool.java header");
@@ -581,7 +583,7 @@ public final class ReleaseTool {
         return json.append('\n').toString();
     }
 
-    private static void verifyModule(Path dist, String version) throws Exception {
+    private static void verifyModule(Path dist, String version, boolean prerelease) throws Exception {
         ReleaseConfig config = ReleaseConfig.provisioned(loadConfig());
         verifySums(dist, releaseFiles(version, "magisk"));
         try (ZipFile zip = new ZipFile(dist.resolve(moduleName(version)).toFile())) {
@@ -593,7 +595,11 @@ public final class ReleaseTool {
             check((FRONTEND_PACKAGE + "\n").equals(entryText(zip, "frontend.package")), "module installs " + FRONTEND_PACKAGE);
         }
         String committed = Files.readString(Path.of("magisk/update.json"), StandardCharsets.UTF_8);
-        check(updateJson(version).equals(committed), "committed magisk/update.json offers exactly this module release");
+        if (prerelease) {
+            check(!committed.contains("\"version\":\"" + version + "\""), "committed magisk/update.json does not offer this prerelease");
+        } else {
+            check(updateJson(version).equals(committed), "committed magisk/update.json offers exactly this module release");
+        }
         System.out.println("RESULT PASS verify-module");
     }
 

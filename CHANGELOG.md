@@ -1,6 +1,6 @@
 # Changelog / 更新日志
 
-## Unreleased
+## 0.5.10
 
 ### English
 - Fixed: DroidBridge could report ready while every command failed with `RESOURCE_LIMIT`, and a
