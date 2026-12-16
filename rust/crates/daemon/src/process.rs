@@ -116,10 +116,14 @@ impl Daemon {
         } else {
             runtime::MCP_ROOT_STABLE_PORT
         };
+        let tsnet_binary = module_root.join("bin").join("droidbridge-tsnet");
         Ok(Self {
             identity,
             module_root,
-            ingress: Mutex::new(DaemonIngress::new(SettingsStore::new(base.clone()), port)),
+            ingress: Mutex::new(
+                DaemonIngress::new(SettingsStore::new(base.clone()), port)
+                    .with_tsnet_binary(tsnet_binary),
+            ),
             base,
             sdk_int,
             store,
@@ -151,6 +155,7 @@ impl Daemon {
                 ));
             }
             self.maintain_host();
+            self.ingress().poll_remote();
             self.connect_frontend();
             self.recycle.sleep(TICK);
         }
@@ -170,6 +175,7 @@ impl Daemon {
             return;
         }
         slot.refreshed_at = now;
+        self.ingress().update_tsnet_dns(read_android_dns_servers());
         let observed = observe_module(&self.module_root, &self.identity);
         let module_ready = observed
             .as_ref()
@@ -280,10 +286,13 @@ impl Daemon {
                 .ok_or_else(invalid_payload),
             "tunnel_clear" => Ok(self.ingress().tunnel_clear()),
             "remote_settings" => Ok(self.ingress().remote_settings()),
-            "remote_configure" => match text("public_url") {
-                Some(public_url) => Ok(self.ingress().remote_configure(public_url, text("pin"))),
-                None => Err(invalid_payload()),
-            },
+            "remote_configure" => {
+                let transport = text("transport").unwrap_or("external");
+                let public_url = text("public_url").unwrap_or("");
+                Ok(self
+                    .ingress()
+                    .remote_configure(transport, public_url, text("pin")))
+            }
             "remote_set_enabled" => flag("enabled")
                 .map(|enabled| self.ingress().remote_set_enabled(enabled))
                 .ok_or_else(invalid_payload),
@@ -466,6 +475,7 @@ impl Daemon {
         if let Err(error) = reset {
             return error_payload(&error);
         }
+        let _ = self.ingress().remote_clear();
         slot.failures = 0;
         self.activate(&mut slot);
         match &slot.failure {
@@ -587,6 +597,19 @@ fn new_uuid() -> Result<UuidV4, DomainError> {
 
 fn invalid_payload() -> DomainError {
     DomainError::invalid("invalid frontend request payload")
+}
+
+fn read_android_dns_servers() -> Vec<String> {
+    let mut servers = Vec::new();
+    for key in ["net.dns1", "net.dns2", "net.dns3", "net.dns4"] {
+        if let Ok(value) = fixed_property(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && !servers.iter().any(|s| s == trimmed) {
+                servers.push(trimmed.to_owned());
+            }
+        }
+    }
+    servers
 }
 
 const fn io_error(reason: &'static str) -> DomainError {

@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class RuntimeProcessGraph(application: Application) {
     val hostController: RuntimeHostController
     val mcpSettings: McpSettingsController
+    val remoteSettings: RemoteAccessController
     val tunnelSettings: TunnelSettingsController
     val keepAliveSettings: KeepAliveSettings
     val androidExecutionRegistry: AndroidExecutionRegistry
@@ -58,6 +59,13 @@ internal class RuntimeProcessGraph(application: Application) {
             NativeMcpListener(BuildConfig.VERSION_NAME),
             mcpPort,
             AndroidMcpSettingsFileSystem(),
+        )
+        val tsnetBinary = File(application.applicationInfo.nativeLibraryDir, "libdroidbridge_tsnet.so").absolutePath
+        remoteSettings = RemoteAccessController(
+            settingsDirectory,
+            mcpPort,
+            BuildConfig.VERSION_NAME,
+            tsnetBinary,
         )
         tunnelSettings = TunnelSettingsController(
             settingsDirectory,

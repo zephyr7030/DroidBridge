@@ -6,25 +6,21 @@
 use base64::Engine as _;
 use contract::ErrorCode;
 use domain::DomainError;
-use runtime::{OAuthPersistence, OAuthRecords, RemoteAccessConfig};
+use runtime::RemoteStore;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
 };
 
 const MCP_FILE: &str = "mcp.json";
 const TUNNEL_FILE: &str = "tunnel.json";
-const REMOTE_FILE: &str = "remote.json";
 const SCHEMA_VERSION: u32 = 1;
 const TOKEN_BYTES: usize = 32;
 const MAX_API_KEY_BYTES: usize = 512;
 const MAX_SETTINGS_BYTES: u64 = 4_096;
-/// Room for the approved clients and grants the authorization server keeps at most.
-const MAX_REMOTE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,113 +62,20 @@ impl TunnelSettings {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RemoteSettings {
-    schema_version: u32,
-    pub(crate) enabled: bool,
-    pub(crate) public_origin: String,
-    pub(crate) pin_salt: String,
-    pub(crate) pin_hash: String,
-    #[serde(default)]
-    pub(crate) records: OAuthRecords,
-}
-
-impl RemoteSettings {
-    pub(crate) fn new(public_origin: String, pin_salt: String, pin_hash: String) -> Self {
-        Self {
-            schema_version: SCHEMA_VERSION,
-            enabled: false,
-            public_origin,
-            pin_salt,
-            pin_hash,
-            records: OAuthRecords::default(),
-        }
-    }
-
-    pub(crate) fn config(&self) -> RemoteAccessConfig {
-        RemoteAccessConfig {
-            public_origin: self.public_origin.clone(),
-            pin_salt: self.pin_salt.clone(),
-            pin_hash: self.pin_hash.clone(),
-        }
-    }
-
-    fn valid(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION
-            && runtime::normalize_public_origin(&self.public_origin).as_ref()
-                == Some(&self.public_origin)
-            && !self.pin_salt.is_empty()
-            && !self.pin_hash.is_empty()
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct SettingsStore {
     base: PathBuf,
-    /// Remote access records are committed by the listener's authorization server as well as by
-    /// the frontend's operations; each writes the whole file under this lock.
-    remote_lock: Arc<Mutex<()>>,
+    remote: RemoteStore,
 }
 
 impl SettingsStore {
     pub(crate) fn new(base: PathBuf) -> Self {
-        Self {
-            base,
-            remote_lock: Arc::default(),
-        }
+        let remote = RemoteStore::new(base.clone());
+        Self { base, remote }
     }
 
-    /// The committed remote access settings, or none while it is not configured.
-    pub(crate) fn remote(&self) -> Result<Option<RemoteSettings>, DomainError> {
-        let _lock = self
-            .remote_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.read_remote()
-    }
-
-    fn read_remote(&self) -> Result<Option<RemoteSettings>, DomainError> {
-        match read_bounded::<RemoteSettings>(&self.base.join(REMOTE_FILE), MAX_REMOTE_BYTES)? {
-            Some(settings) if settings.valid() => Ok(Some(settings)),
-            Some(_) => Err(DomainError::new(
-                ErrorCode::IoError,
-                "remote access settings are invalid",
-            )),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) fn commit_remote(&self, settings: &RemoteSettings) -> Result<(), DomainError> {
-        let _lock = self
-            .remote_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        write_settings(&self.base, REMOTE_FILE, settings)
-    }
-
-    pub(crate) fn clear_remote(&self) -> Result<(), DomainError> {
-        let _lock = self
-            .remote_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match fs::remove_file(self.base.join(REMOTE_FILE)) {
-            Ok(()) => sync_directory(&self.base),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(DomainError::os(
-                ErrorCode::IoError,
-                "cannot remove remote access settings",
-                &error,
-            )),
-        }
-    }
-
-    /// Where an authorization server built from `config` commits its records.
-    pub(crate) fn remote_records(&self, config: RemoteAccessConfig) -> RemoteRecordsStore {
-        RemoteRecordsStore {
-            store: self.clone(),
-            config,
-        }
+    pub(crate) fn remote_store(&self) -> RemoteStore {
+        self.remote.clone()
     }
 
     /// The committed MCP settings; a first read commits MCP disabled with a fresh token.
@@ -229,35 +132,6 @@ impl SettingsStore {
                 &error,
             )),
         }
-    }
-}
-
-/// The records of one authorization server. A server built for settings the owner has since
-/// changed commits nothing, so its grants cannot outlive the address or PIN they were issued for.
-pub(crate) struct RemoteRecordsStore {
-    store: SettingsStore,
-    config: RemoteAccessConfig,
-}
-
-impl OAuthPersistence for RemoteRecordsStore {
-    fn commit(&self, records: &OAuthRecords) -> Result<(), DomainError> {
-        let _lock = self
-            .store
-            .remote_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(mut settings) = self
-            .store
-            .read_remote()?
-            .filter(|settings| settings.enabled && settings.config() == self.config)
-        else {
-            return Err(DomainError::new(
-                ErrorCode::RevisionConflict,
-                "remote access settings changed",
-            ));
-        };
-        settings.records = records.clone();
-        write_settings(&self.store.base, REMOTE_FILE, &settings)
     }
 }
 
@@ -413,17 +287,18 @@ mod tests {
 
     #[test]
     fn a_stale_authorization_server_cannot_commit_records() {
-        use runtime::{OAuthPersistence, OAuthRecords};
+        use runtime::{OAuthPersistence, OAuthRecords, RemoteSettings};
         let (store, base) = store("remote");
-        assert_eq!(store.remote().unwrap(), None);
-        let mut settings = super::RemoteSettings::new(
+        let remote = store.remote_store();
+        assert_eq!(remote.read().unwrap(), None);
+        let mut settings = RemoteSettings::new(
             "https://pad.example.xyz".to_owned(),
             "c2FsdA==".to_owned(),
             "hash".to_owned(),
         );
         settings.enabled = true;
-        store.commit_remote(&settings).unwrap();
-        let records = store.remote_records(settings.config());
+        remote.commit(&settings).unwrap();
+        let records = remote.records_persistence(settings.config());
         let mut approved = OAuthRecords::default();
         approved.clients.push(runtime::OAuthClient {
             client_id: "c".to_owned(),
@@ -432,18 +307,18 @@ mod tests {
             registered_ms: 1,
         });
         records.commit(&approved).unwrap();
-        assert_eq!(store.remote().unwrap().unwrap().records, approved);
+        assert_eq!(remote.read().unwrap().unwrap().records, approved);
 
         settings.pin_hash = "changed".to_owned();
         settings.records = OAuthRecords::default();
-        store.commit_remote(&settings).unwrap();
+        remote.commit(&settings).unwrap();
         assert!(records.commit(&approved).is_err());
         assert_eq!(
-            store.remote().unwrap().unwrap().records,
+            remote.read().unwrap().unwrap().records,
             OAuthRecords::default()
         );
-        store.clear_remote().unwrap();
-        assert_eq!(store.remote().unwrap(), None);
+        remote.clear().unwrap();
+        assert_eq!(remote.read().unwrap(), None);
         fs::remove_dir_all(base).unwrap();
     }
 

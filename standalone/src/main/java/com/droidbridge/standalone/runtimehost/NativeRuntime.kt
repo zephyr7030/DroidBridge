@@ -8,6 +8,50 @@ internal object NativeRuntime {
     external fun nativeMcpSetToken(token: String): Boolean
     external fun nativeMcpStop(): Boolean
     external fun nativeMcpState(): String?
+    external fun nativeRemoteSettings(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+    ): String?
+    external fun nativeRemoteConfigure(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        transport: String,
+        publicUrl: String,
+        pin: String?,
+    ): String?
+    external fun nativeRemoteSetEnabled(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        enabled: Boolean,
+    ): String?
+    external fun nativeRemoteRevoke(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        clientId: String,
+    ): String?
+    external fun nativeRemoteClear(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+    ): String?
+    external fun nativeRemoteRestore(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+    ): Boolean
+    external fun nativeRemoteSuspend(): Boolean
+    external fun nativeRemoteIsEnabled(baseDir: String): Boolean
+    external fun nativeRemoteUpdateDns(serversCsv: String): Boolean
     external fun nativeTunnelStart(tunnelId: String, apiKey: String, productVersion: String): Boolean
 
     external fun nativeTunnelValidate(tunnelId: String, apiKey: String, productVersion: String): String?

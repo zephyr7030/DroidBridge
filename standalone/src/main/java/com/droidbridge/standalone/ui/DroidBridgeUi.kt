@@ -114,6 +114,9 @@ import com.droidbridge.ui.client.settledCapabilityStates
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.product.home.HomeMcpRow
+import com.droidbridge.ui.product.mcp.McpSettingsReplies
+import com.droidbridge.ui.product.mcp.RemoteReplies
+import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.standalone.ui.setup.DeviceSetup
 import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.settings.AgentType
@@ -135,6 +138,8 @@ import com.droidbridge.ui.maintenance.MaintenanceViewModel
 import com.droidbridge.ui.mcp.AgentConnectionRoute
 import com.droidbridge.ui.mcp.McpRoute
 import com.droidbridge.ui.mcp.McpViewModel
+import com.droidbridge.ui.mcp.RemoteAccessRoute
+import com.droidbridge.ui.mcp.RemoteAccessViewModel
 import com.droidbridge.ui.mcp.TunnelRoute
 import com.droidbridge.ui.mcp.TunnelViewModel
 import com.droidbridge.ui.settings.AboutRoute
@@ -165,6 +170,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class AutomationEditor(val automationId: String? = null) : NavKey
 @Serializable data object AgentConnections : NavKey
 @Serializable data object MCP : NavKey
+@Serializable data object RemoteAccess : NavKey
 @Serializable data object TunnelSetup : NavKey
 @Serializable data object Diagnostics : NavKey
 @Serializable data object Settings : NavKey
@@ -310,10 +316,12 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
             }
         }
     }
-    // Only during first setup: its last step, the agent page, finishes it and lands on Home.
-    val finishSetup: (() -> Unit)? = if (state.onboardingCompleted != true) {
+    // During first setup or when re-entering the setup guide via SetupChoice, the agent page
+    // finishes the guide and lands on Home.
+    val inSetupGuide = state.onboardingCompleted != true || SetupChoice in backStack
+    val finishSetup: (() -> Unit)? = if (inSetupGuide) {
         {
-            viewModel.completeOnboarding()
+            if (state.onboardingCompleted != true) viewModel.completeOnboarding()
             backStack.clear()
             backStack.add(Main)
         }
@@ -376,6 +384,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                 val setup = rememberDeviceSetup(state)
                 val snapshot = (state.clientState as? ClientState.Available)?.snapshot
                 val connectionEnabled = homeState.tunnel?.enabled == true ||
+                    homeState.remote?.enabled == true ||
                     homeState.projection?.mcp?.let { it != HomeMcpRow.Off } == true
                 val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted) }.orEmpty()
                 val attention = rows.filter { it.action != null && it.state !in settledCapabilityStates } +
@@ -439,28 +448,55 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                 }
             }
             entry<Capabilities> {
-                CapabilitiesScreen(state, viewModel, {
-                    // During first setup the chosen agent's page is the next step, on top of this one,
-                    // so back returns here; setup finishes on that page. Later visits just return, and
-                    // so does a setup left without a Runtime to configure anything against.
-                    val ready = (state.clientState as? ClientState.Available)?.snapshot?.readiness ==
-                        RuntimeReadiness.Ready
-                    val next = when (state.agentType.takeIf { state.onboardingCompleted != true && ready }) {
-                        AgentType.ChatGpt -> TunnelSetup
-                        AgentType.LocalMcp -> MCP
-                        else -> null
+                val ready = (state.clientState as? ClientState.Available)?.snapshot?.readiness ==
+                    RuntimeReadiness.Ready
+                val fromSetupChoice = SetupChoice in backStack
+                var selectedAgentConfigured by remember(state.agentType, ready) { mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(state.agentType, ready, fromSetupChoice) {
+                    if (!ready || !fromSetupChoice) {
+                        selectedAgentConfigured = null
+                        return@LaunchedEffect
                     }
-                    if (next != null) {
-                        backStack.add(next)
-                    } else if (state.onboardingCompleted != true) {
-                        leavingSetup = {
-                            viewModel.completeOnboarding()
+                    selectedAgentConfigured = when (state.agentType) {
+                        AgentType.Other -> runCatching { graph.client.remoteSettings() }.getOrNull()
+                            ?.let(RemoteReplies::parse)?.first?.let { it.configured && it.enabled } == true
+                        AgentType.ChatGpt -> runCatching { graph.client.tunnelSettings() }.getOrNull()
+                            ?.let(TunnelSettingsReplies::settings)?.let { it.configured && it.enabled } == true
+                        AgentType.LocalMcp -> runCatching { graph.client.mcpSettings() }.getOrNull()
+                            ?.let(McpSettingsReplies::settings)?.enabled == true
+                    }
+                }
+                val continuesToAgentConfig = ready && (
+                    state.onboardingCompleted != true ||
+                        (fromSetupChoice && selectedAgentConfigured != true)
+                    )
+                CapabilitiesScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    continuesToAgentConfig = continuesToAgentConfig,
+                    onEnter = {
+                        // First setup, or a setup guide visit whose chosen connection is not yet
+                        // configured, steps directly into that connection's configuration page.
+                        val next = when (state.agentType.takeIf { continuesToAgentConfig }) {
+                            AgentType.ChatGpt -> TunnelSetup
+                            AgentType.LocalMcp -> MCP
+                            AgentType.Other -> RemoteAccess
+                            null -> null
+                        }
+                        if (next != null) {
+                            backStack.add(next)
+                        } else if (state.onboardingCompleted != true) {
+                            leavingSetup = {
+                                viewModel.completeOnboarding()
+                                navigate(Home)
+                            }
+                        } else {
                             navigate(Home)
                         }
-                    } else {
-                        navigate(Home)
-                    }
-                }, { backStack.removeLastOrNull() }, navigate)
+                    },
+                    onBack = { backStack.removeLastOrNull() },
+                    navigate = navigate,
+                )
             }
             entry<TaskDetail> { key ->
                 TaskDetailRoute(viewModel { TaskDetailViewModel(graph.tasks, key.taskId) }) { backStack.removeLastOrNull() }
@@ -482,6 +518,17 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                     viewModel = viewModel { McpViewModel(graph.client) },
                     openMcp = { backStack.add(MCP) },
                     openTunnel = { backStack.add(TunnelSetup) },
+                    openRemote = { backStack.add(RemoteAccess) },
+                ) { backStack.removeLastOrNull() }
+            }
+            entry<RemoteAccess> {
+                val context = LocalContext.current
+                RemoteAccessRoute(
+                    viewModel = viewModel { RemoteAccessViewModel(graph.client) },
+                    notificationsUnavailable = (state.clientState as? ClientState.Available)
+                        ?.snapshot?.grants?.get("android.notifications")?.state == AvailabilityState.Unavailable,
+                    shouldRequestNotifications = { shouldRequestPostNotifications(context) },
+                    finishSetup = finishSetup,
                 ) { backStack.removeLastOrNull() }
             }
             entry<MCP> {
@@ -650,6 +697,7 @@ private fun WelcomeScreen(start: () -> Unit) {
 private fun CapabilitiesScreen(
     state: AppUiState,
     viewModel: AppViewModel,
+    continuesToAgentConfig: Boolean,
     onEnter: () -> Unit,
     onBack: () -> Unit,
     navigate: (NavKey) -> Unit,
@@ -702,7 +750,7 @@ private fun CapabilitiesScreen(
                     stringResource(
                         when {
                             blocked -> AppR.string.capabilities_enter_anyway
-                            state.onboardingCompleted != true -> AppR.string.action_continue
+                            continuesToAgentConfig -> AppR.string.action_continue
                             else -> AppR.string.capabilities_enter
                         },
                     ),

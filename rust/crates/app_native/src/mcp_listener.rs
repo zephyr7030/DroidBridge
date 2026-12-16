@@ -10,9 +10,11 @@ use jni::{
 };
 use runtime::{
     MCP_DEBUG_PORT, MCP_STABLE_PORT, McpArtifactReply, McpFacade, McpHost, McpListener, PortFuture,
+    RemoteAccessManager, RemoteStore, RemoteTransport,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
+    path::PathBuf,
     ptr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -25,7 +27,134 @@ const MAX_HOST_CALLS: usize = 16;
 /// its slot until it finishes, so an unbounded wait would hang every client behind it.
 const HOST_SLOT_WAIT: Duration = Duration::from_secs(10);
 
-static LISTENER: Mutex<Option<McpListener>> = Mutex::new(None);
+struct IngressState {
+    listener: Option<McpListener>,
+    local_token: Option<String>,
+    remote: Option<RemoteAccessManager>,
+    port: Option<u16>,
+    product_version: Option<String>,
+    tsnet_binary: Option<PathBuf>,
+    tsnet_dns: Vec<String>,
+}
+
+impl IngressState {
+    const fn new() -> Self {
+        Self {
+            listener: None,
+            local_token: None,
+            remote: None,
+            port: None,
+            product_version: None,
+            tsnet_binary: None,
+            tsnet_dns: Vec::new(),
+        }
+    }
+
+    fn ensure_remote(
+        &mut self,
+        base_dir: &str,
+        port: u16,
+        product_version: &str,
+        tsnet_binary: Option<PathBuf>,
+    ) -> &mut RemoteAccessManager {
+        self.port = Some(port);
+        self.product_version = Some(product_version.to_owned());
+        if let Some(binary) = tsnet_binary {
+            self.tsnet_binary = Some(binary);
+        }
+        let base = PathBuf::from(base_dir);
+        let recreate = self
+            .remote
+            .as_ref()
+            .is_none_or(|manager| manager.store().base() != base.as_path());
+        if recreate {
+            let mut manager = RemoteAccessManager::new(RemoteStore::new(base));
+            manager.set_tsnet_binary(self.tsnet_binary.clone());
+            manager.update_tsnet_dns(self.tsnet_dns.clone());
+            self.remote = Some(manager);
+        } else if let Some(manager) = self.remote.as_mut() {
+            manager.set_tsnet_binary(self.tsnet_binary.clone());
+        }
+        self.remote.as_mut().expect("remote manager initialized")
+    }
+
+    fn listener_running(&self) -> bool {
+        self.listener
+            .as_ref()
+            .is_some_and(|listener| listener.state() == "running")
+    }
+
+    fn stop_listener(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            listener.stop();
+        }
+    }
+
+    fn reconcile_listener(&mut self) -> Result<(), DomainError> {
+        let token = self.local_token.clone();
+        let remote = self
+            .remote
+            .as_ref()
+            .and_then(RemoteAccessManager::active_server);
+        let remote_enabled = self
+            .remote
+            .as_ref()
+            .is_some_and(RemoteAccessManager::is_enabled);
+        if token.is_none() && !remote_enabled {
+            self.stop_listener();
+            return Ok(());
+        }
+        if let Some(listener) = &self.listener {
+            if listener.state() == "running" {
+                let updated = listener
+                    .set_token(token.clone())
+                    .and_then(|()| listener.set_remote(remote.clone()));
+                if updated.is_ok() {
+                    return Ok(());
+                }
+                self.stop_listener();
+            } else {
+                self.stop_listener();
+            }
+        }
+        let port = self
+            .port
+            .ok_or_else(|| DomainError::invalid("MCP port is not configured"))?;
+        let product_version = self
+            .product_version
+            .clone()
+            .ok_or_else(|| DomainError::invalid("MCP product version is not configured"))?;
+        let facade = kotlin_facade(product_version)?;
+        let listener = McpListener::start(port, token, facade)?;
+        if let Err(error) = listener.set_remote(remote) {
+            listener.stop();
+            return Err(error);
+        }
+        self.listener = Some(listener);
+        Ok(())
+    }
+
+    fn reconcile_tsnet(&mut self) {
+        let Some(port) = self.port else {
+            return;
+        };
+        if let Some(manager) = self.remote.as_mut() {
+            manager.reconcile_tsnet(
+                port,
+                Arc::new(|| {
+                    if let Ok(mut state) = ingress_slot() {
+                        if let Some(manager) = state.remote.as_mut() {
+                            manager.reconcile();
+                        }
+                        let _ = state.reconcile_listener();
+                    }
+                }),
+            );
+        }
+    }
+}
+
+static INGRESS: Mutex<IngressState> = Mutex::new(IngressState::new());
 
 /// The Kotlin HostController, which submits to the APK Runtime.
 pub(crate) struct KotlinMcpHost {
@@ -248,24 +377,30 @@ mod bridge {
     }
 }
 
-fn listener_slot() -> Result<std::sync::MutexGuard<'static, Option<McpListener>>, DomainError> {
-    LISTENER
+fn ingress_slot() -> Result<std::sync::MutexGuard<'static, IngressState>, DomainError> {
+    INGRESS
         .lock()
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "MCP listener slot is unavailable"))
 }
 
-fn start_listener(port: jint, token: String, product_version: String) -> Result<(), DomainError> {
-    let port = u16::try_from(port)
+fn validate_port(port: jint) -> Result<u16, DomainError> {
+    u16::try_from(port)
         .ok()
         .filter(|port| *port == MCP_STABLE_PORT || *port == MCP_DEBUG_PORT)
-        .ok_or_else(|| DomainError::invalid("MCP port is not a build endpoint"))?;
-    let mut slot = listener_slot()?;
-    if let Some(previous) = slot.take() {
-        previous.stop();
-    }
-    let facade = kotlin_facade(product_version)?;
-    *slot = Some(McpListener::start(port, token, facade)?);
-    Ok(())
+        .ok_or_else(|| DomainError::invalid("MCP port is not a build endpoint"))
+}
+
+fn start_listener(port: jint, token: String, product_version: String) -> Result<(), DomainError> {
+    let port = validate_port(port)?;
+    let mut state = ingress_slot()?;
+    state.port = Some(port);
+    state.product_version = Some(product_version);
+    state.local_token = Some(token);
+    state.reconcile_listener()
+}
+
+fn remote_error_json(code: &str) -> String {
+    json!({"schema_version": 1, "error": code}).to_string()
 }
 
 /// Binds the build endpoint, replacing any previous listener, and returns once it is live.
@@ -305,9 +440,14 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     match env
         .with_env(|owned| -> jni::errors::Result<jboolean> {
             let token = token.mutf8_chars(owned)?.to_str().into_owned();
-            let updated = listener_slot().and_then(|slot| match slot.as_ref() {
-                Some(listener) => listener.set_token(token),
-                None => Ok(()),
+            let updated = ingress_slot().and_then(|mut state| {
+                if state.local_token.is_some() {
+                    state.local_token = Some(token.clone());
+                    if let Some(listener) = &state.listener {
+                        listener.set_token(Some(token))?;
+                    }
+                }
+                Ok(())
             });
             Ok(if updated.is_ok() { JNI_TRUE } else { JNI_FALSE })
         })
@@ -323,18 +463,21 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     _env: EnvUnowned,
     _class: JClass,
 ) -> jboolean {
-    match listener_slot() {
-        Ok(mut slot) => {
-            if let Some(listener) = slot.take() {
-                listener.stop();
+    match ingress_slot() {
+        Ok(mut state) => {
+            state.local_token = None;
+            if state.reconcile_listener().is_ok() {
+                JNI_TRUE
+            } else {
+                state.stop_listener();
+                JNI_FALSE
             }
-            JNI_TRUE
         }
         Err(_) => JNI_FALSE,
     }
 }
 
-/// The observed listener: `stopped`, `running`, or `failed` when its slot cannot be read.
+/// The observed Local MCP listener: `stopped`, `running`, or `failed` when its slot cannot be read.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeMcpState(
     mut env: EnvUnowned,
@@ -342,8 +485,11 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
 ) -> jstring {
     match env
         .with_env(|owned| -> jni::errors::Result<jstring> {
-            let state = match listener_slot() {
-                Ok(slot) => slot.as_ref().map_or("stopped", McpListener::state),
+            let state = match ingress_slot() {
+                Ok(state) => state
+                    .listener
+                    .as_ref()
+                    .map_or("stopped", McpListener::local_state),
                 Err(_) => "failed",
             };
             Ok(owned.new_string(state)?.into_raw())
@@ -352,6 +498,350 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     {
         Outcome::Ok(value) => value,
         Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+fn optional_path(owned: &mut jni::Env<'_>, value: JString) -> jni::errors::Result<Option<PathBuf>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let raw = value.mutf8_chars(owned)?.to_str().into_owned();
+    Ok((!raw.is_empty()).then(|| PathBuf::from(raw)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteSettings(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let listener_running = state.listener_running();
+                    state
+                        .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
+                        .settings_json(listener_running, port)
+                        .to_string()
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteConfigure(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+    transport: JString,
+    public_url: JString,
+    pin: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            initialize_host_bridge(owned)?;
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let transport_raw = transport.mutf8_chars(owned)?.to_str().into_owned();
+            let public_url = public_url.mutf8_chars(owned)?.to_str().into_owned();
+            let pin = if pin.is_null() {
+                None
+            } else {
+                Some(pin.mutf8_chars(owned)?.to_str().into_owned())
+            };
+            let reply = match (
+                RemoteTransport::from_wire(&transport_raw),
+                validate_port(port).and_then(|port| Ok((port, ingress_slot()?))),
+            ) {
+                (None, _) => remote_error_json("INVALID_TRANSPORT"),
+                (Some(transport), Ok((port, mut state))) => {
+                    let configured = state
+                        .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
+                        .configure(transport, &public_url, pin.as_deref());
+                    match configured {
+                        Ok(settings) => {
+                            let _ = state.reconcile_listener();
+                            state.reconcile_tsnet();
+                            let listener_running = state.listener_running();
+                            state
+                                .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
+                                .status_json(Some(settings), listener_running, port)
+                                .to_string()
+                        }
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                (_, Err(_)) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteSetEnabled(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+    enabled: jboolean,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            initialize_host_bridge(owned)?;
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let enabled = enabled != JNI_FALSE;
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let updated = state
+                        .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
+                        .set_enabled(enabled);
+                    match updated {
+                        Ok(settings) => {
+                            let _ = state.reconcile_listener();
+                            state.reconcile_tsnet();
+                            let listener_running = state.listener_running();
+                            state
+                                .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
+                                .status_json(Some(settings), listener_running, port)
+                                .to_string()
+                        }
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteRevoke(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+    client_id: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let client_id = client_id.mutf8_chars(owned)?.to_str().into_owned();
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let listener_running = state.listener_running();
+                    let manager = state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
+                    match manager.revoke(&client_id) {
+                        Ok(settings) => manager
+                            .status_json(settings, listener_running, port)
+                            .to_string(),
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteClear(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let cleared = state
+                        .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
+                        .clear();
+                    match cleared {
+                        Ok(()) => {
+                            let _ = state.reconcile_listener();
+                            let listener_running = state.listener_running();
+                            state
+                                .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
+                                .status_json(None, listener_running, port)
+                                .to_string()
+                        }
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteRestore(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+) -> jboolean {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jboolean> {
+            initialize_host_bridge(owned)?;
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let active = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let enabled = {
+                        let manager = state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
+                        manager.reconcile();
+                        manager.is_enabled()
+                    };
+                    if enabled {
+                        let ok = state.reconcile_listener().is_ok() && state.listener_running();
+                        state.reconcile_tsnet();
+                        ok
+                    } else {
+                        let _ = state.reconcile_listener();
+                        state.reconcile_tsnet();
+                        false
+                    }
+                }
+                Err(_) => false,
+            };
+            Ok(if active { JNI_TRUE } else { JNI_FALSE })
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => JNI_FALSE,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteUpdateDns(
+    mut env: EnvUnowned,
+    _class: JClass,
+    servers_csv: JString,
+) -> jboolean {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jboolean> {
+            let csv = servers_csv.mutf8_chars(owned)?.to_str().into_owned();
+            let servers = csv
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let ok = ingress_slot()
+                .map(|mut state| {
+                    state.tsnet_dns = servers.clone();
+                    if let Some(manager) = state.remote.as_mut() {
+                        manager.update_tsnet_dns(servers);
+                    }
+                })
+                .is_ok();
+            Ok(if ok { JNI_TRUE } else { JNI_FALSE })
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => JNI_FALSE,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteSuspend(
+    _env: EnvUnowned,
+    _class: JClass,
+) -> jboolean {
+    match ingress_slot() {
+        Ok(mut state) => {
+            if let Some(manager) = state.remote.as_mut() {
+                manager.suspend();
+            }
+            if state.reconcile_listener().is_ok() {
+                JNI_TRUE
+            } else {
+                state.stop_listener();
+                JNI_FALSE
+            }
+        }
+        Err(_) => JNI_FALSE,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteIsEnabled(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+) -> jboolean {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jboolean> {
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let enabled = RemoteStore::new(PathBuf::from(base_dir))
+                .read()
+                .ok()
+                .flatten()
+                .is_some_and(|settings| settings.enabled);
+            Ok(if enabled { JNI_TRUE } else { JNI_FALSE })
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => JNI_FALSE,
     }
 }
 

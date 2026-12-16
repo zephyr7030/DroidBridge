@@ -10,8 +10,8 @@
     <string name="agent_chatgpt_body">通过 OpenAI 官方安全隧道连接网页版 ChatGPT。</string>
     <string name="agent_local_mcp">本地 MCP</string>
     <string name="agent_local_mcp_body">本机或连接到手机的电脑上的 AI 应用，通过本机 MCP 地址调用。</string>
-    <string name="agent_other">其他智能体</string>
-    <string name="agent_other_body">暂未开放。</string>
+    <string name="agent_other">远程智能体（Gemini、Claude 等）</string>
+    <string name="agent_other_body">通过内置 Tailscale（免域名）或自定义 HTTPS 隧道连接 Gemini、Claude 等 OAuth 智能体。</string>
     <string name="autostart_confirm_body">如果你已在刚才的页面允许本应用自启动或后台运行，请在这里确认。系统不会把这项设置告诉应用。</string>
     <string name="autostart_confirm_title">已经允许自启动了吗？</string>
     <string name="capabilities_enter">进入 DroidBridge</string>
@@ -29,7 +29,7 @@
     <string name="route_accessibility_body">无需 root，功能有限</string>
     <string name="route_badge_installed">已安装</string>
     <string name="route_shizuku">Shizuku</string>
-    <string name="route_shizuku_body">免 root，重启后需重新激活</string>
+    <string name="route_shizuku_body">免 root（亦支持 Root 启动的 Shizuku）；非 root 重启后需重新激活</string>
     <string name="setup_choice_description">之后可在设置中更改</string>
     <string name="setup_choice_start">下一步</string>
     <string name="setup_choice_title">权限和连接方式</string>
@@ -45,7 +45,7 @@
     <string name="updates_install_apk">安装更新</string>
     <string name="updates_title">更新</string>
     <string name="updates_up_to_date">已是最新版本</string>
-    <string name="welcome_description">DroidBridge·卓爱桥：让 AI 智能体操作你的手机，简单配置即可上手</string>
+    <string name="welcome_description">DroidBridge·卓爱桥：让本地与远程 AI 智能体操作你的手机，简单配置即可上手</string>
     <string name="welcome_start_setup">开始设置</string>
     <string name="updates_error_busy">当前仍有操作未结束，请等待完成后重试。</string>
     <string name="updates_error_runtime">运行时暂不可用，请查看状态与诊断。</string>

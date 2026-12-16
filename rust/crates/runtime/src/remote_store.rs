@@ -1,0 +1,797 @@
+//! Single-authority storage and runtime manager for remote access (`remote.json` + optional
+//! embedded Tailscale `tsnet` helper).
+//!
+//! Both the root daemon and the standalone APK `:runtime` process share this store so the OAuth
+//! authorization server, embedded `tsnet` helper, and user settings mutations serialize on one
+//! authority and one file format.
+
+use crate::{
+    OAuthPersistence, OAuthRecords, OAuthServer, RemoteAccessConfig, TsnetHandle, TsnetMode,
+    TsnetPhase, clear_tsnet_state, tsnet_state_dir,
+};
+use contract::ErrorCode;
+use domain::DomainError;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+const REMOTE_FILE: &str = "remote.json";
+const SCHEMA_VERSION: u32 = 1;
+/// Room for the approved clients and grants the authorization server keeps at most.
+const MAX_REMOTE_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTransport {
+    #[default]
+    External,
+    TailscaleFunnel,
+    TailscaleTailnet,
+}
+
+impl RemoteTransport {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "external" => Some(Self::External),
+            "tailscale_funnel" => Some(Self::TailscaleFunnel),
+            "tailscale_tailnet" => Some(Self::TailscaleTailnet),
+            _ => None,
+        }
+    }
+
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::External => "external",
+            Self::TailscaleFunnel => "tailscale_funnel",
+            Self::TailscaleTailnet => "tailscale_tailnet",
+        }
+    }
+
+    pub fn tsnet_mode(self) -> Option<TsnetMode> {
+        match self {
+            Self::External => None,
+            Self::TailscaleFunnel => Some(TsnetMode::Funnel),
+            Self::TailscaleTailnet => Some(TsnetMode::Tailnet),
+        }
+    }
+
+    pub fn is_tailscale(self) -> bool {
+        self.tsnet_mode().is_some()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteSettings {
+    schema_version: u32,
+    pub enabled: bool,
+    #[serde(default)]
+    pub transport: RemoteTransport,
+    pub public_origin: String,
+    pub pin_salt: String,
+    pub pin_hash: String,
+    #[serde(default)]
+    pub records: OAuthRecords,
+}
+
+impl RemoteSettings {
+    pub fn new(public_origin: String, pin_salt: String, pin_hash: String) -> Self {
+        Self::with_transport(RemoteTransport::External, public_origin, pin_salt, pin_hash)
+    }
+
+    pub fn with_transport(
+        transport: RemoteTransport,
+        public_origin: String,
+        pin_salt: String,
+        pin_hash: String,
+    ) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            enabled: false,
+            transport,
+            public_origin,
+            pin_salt,
+            pin_hash,
+            records: OAuthRecords::default(),
+        }
+    }
+
+    pub fn has_origin(&self) -> bool {
+        !self.public_origin.is_empty()
+    }
+
+    pub fn config(&self) -> RemoteAccessConfig {
+        RemoteAccessConfig {
+            public_origin: self.public_origin.clone(),
+            pin_salt: self.pin_salt.clone(),
+            pin_hash: self.pin_hash.clone(),
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let origin_ok = if self.transport.is_tailscale() && self.public_origin.is_empty() {
+            true
+        } else {
+            crate::normalize_public_origin(&self.public_origin).as_ref()
+                == Some(&self.public_origin)
+        };
+        self.schema_version == SCHEMA_VERSION
+            && origin_ok
+            && !self.pin_salt.is_empty()
+            && !self.pin_hash.is_empty()
+    }
+}
+
+/// Serializes every read and write of `remote.json` in one directory.
+#[derive(Clone)]
+pub struct RemoteStore {
+    base: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+impl RemoteStore {
+    pub fn new(base: PathBuf) -> Self {
+        Self {
+            base,
+            lock: Arc::default(),
+        }
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    /// The committed remote access settings, or none while it is not configured.
+    pub fn read(&self) -> Result<Option<RemoteSettings>, DomainError> {
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.read_unlocked()
+    }
+
+    fn read_unlocked(&self) -> Result<Option<RemoteSettings>, DomainError> {
+        match read_bounded::<RemoteSettings>(&self.base.join(REMOTE_FILE), MAX_REMOTE_BYTES)? {
+            Some(settings) if settings.valid() => Ok(Some(settings)),
+            Some(_) => Err(DomainError::new(
+                ErrorCode::IoError,
+                "remote access settings are invalid",
+            )),
+            None => Ok(None),
+        }
+    }
+
+    pub fn commit(&self, settings: &RemoteSettings) -> Result<(), DomainError> {
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        write_owner_only(&self.base, REMOTE_FILE, settings)
+    }
+
+    /// Commits the Tailscale-assigned origin when remote access is enabled in Tailscale mode.
+    pub fn commit_tsnet_origin(&self, origin: &str) -> Result<bool, DomainError> {
+        let Some(normalized) = crate::normalize_public_origin(origin) else {
+            return Ok(false);
+        };
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut settings) = self.read_unlocked()? else {
+            return Ok(false);
+        };
+        if !settings.enabled || !settings.transport.is_tailscale() {
+            return Ok(false);
+        }
+        if settings.public_origin == normalized {
+            return Ok(false);
+        }
+        if !settings.public_origin.is_empty() {
+            settings.records = OAuthRecords::default();
+        }
+        settings.public_origin = normalized;
+        write_owner_only(&self.base, REMOTE_FILE, &settings)?;
+        Ok(true)
+    }
+
+    pub fn clear(&self) -> Result<(), DomainError> {
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        match fs::remove_file(self.base.join(REMOTE_FILE)) {
+            Ok(()) => sync_directory(&self.base),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(DomainError::os(
+                ErrorCode::IoError,
+                "cannot remove remote access settings",
+                &error,
+            )),
+        }
+    }
+
+    /// Where an authorization server built from `config` commits its records.
+    pub fn records_persistence(&self, config: RemoteAccessConfig) -> RemoteRecordsStore {
+        RemoteRecordsStore {
+            store: self.clone(),
+            config,
+        }
+    }
+}
+
+/// The records of one authorization server. A server built for settings the owner has since
+/// changed commits nothing, so its grants cannot outlive the address or PIN they were issued for.
+pub struct RemoteRecordsStore {
+    store: RemoteStore,
+    config: RemoteAccessConfig,
+}
+
+impl OAuthPersistence for RemoteRecordsStore {
+    fn commit(&self, records: &OAuthRecords) -> Result<(), DomainError> {
+        let _lock = self
+            .store
+            .lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(mut settings) = self
+            .store
+            .read_unlocked()?
+            .filter(|settings| settings.enabled && settings.config() == self.config)
+        else {
+            return Err(DomainError::new(
+                ErrorCode::RevisionConflict,
+                "remote access settings changed",
+            ));
+        };
+        settings.records = records.clone();
+        write_owner_only(&self.store.base, REMOTE_FILE, &settings)
+    }
+}
+
+/// Owns the active `OAuthServer`, optional `TsnetHandle`, and all mutations over one `RemoteStore`.
+pub struct RemoteAccessManager {
+    store: RemoteStore,
+    running: Option<(Arc<OAuthServer>, RemoteAccessConfig)>,
+    failed: bool,
+    tsnet_binary: Option<PathBuf>,
+    tsnet_dns: Vec<String>,
+    tsnet: Option<TsnetHandle>,
+    tsnet_start_error: Option<String>,
+}
+
+impl RemoteAccessManager {
+    pub fn new(store: RemoteStore) -> Self {
+        Self {
+            store,
+            running: None,
+            failed: false,
+            tsnet_binary: None,
+            tsnet_dns: Vec::new(),
+            tsnet: None,
+            tsnet_start_error: None,
+        }
+    }
+
+    pub fn store(&self) -> &RemoteStore {
+        &self.store
+    }
+
+    pub fn set_tsnet_binary(&mut self, binary: Option<PathBuf>) {
+        self.tsnet_binary = binary;
+    }
+
+    pub fn update_tsnet_dns(&mut self, servers: Vec<String>) {
+        if self.tsnet_dns == servers {
+            return;
+        }
+        self.tsnet_dns = servers;
+        if let Some(handle) = &self.tsnet {
+            handle.update_dns(&self.tsnet_dns);
+        }
+    }
+
+    /// Reconciles the in-memory `OAuthServer` with `remote.json`, keeping the running server while
+    /// its public origin and PIN hash are unchanged.
+    pub fn reconcile(&mut self) -> Option<Arc<OAuthServer>> {
+        let settings = match self.store.read() {
+            Ok(settings) => settings.filter(|settings| settings.enabled && settings.has_origin()),
+            Err(_) => {
+                self.running = None;
+                self.failed = true;
+                return None;
+            }
+        };
+        self.failed = false;
+        match settings {
+            None => self.running = None,
+            Some(settings) => {
+                let config = settings.config();
+                if self
+                    .running
+                    .as_ref()
+                    .is_none_or(|(_, running)| *running != config)
+                {
+                    let records = self.store.records_persistence(config.clone());
+                    match OAuthServer::new(config.clone(), settings.records, Arc::new(records)) {
+                        Ok(server) => self.running = Some((Arc::new(server), config)),
+                        Err(_) => {
+                            self.running = None;
+                            self.failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.active_server()
+    }
+
+    /// Starts, keeps, or stops the embedded `tsnet` helper to match the committed `remote.json`.
+    pub fn reconcile_tsnet(&mut self, port: u16, on_origin_committed: Arc<dyn Fn() + Send + Sync>) {
+        let desired = self
+            .store
+            .read()
+            .ok()
+            .flatten()
+            .filter(|settings| settings.enabled)
+            .and_then(|settings| settings.transport.tsnet_mode());
+        let Some(mode) = desired else {
+            self.tsnet = None;
+            self.tsnet_start_error = None;
+            return;
+        };
+        let target = format!("http://127.0.0.1:{port}");
+        if self
+            .tsnet
+            .as_ref()
+            .is_some_and(|handle| handle.mode() == mode && handle.target() == target && !handle.is_failed())
+        {
+            self.tsnet_start_error = None;
+            return;
+        }
+        self.tsnet = None;
+        let Some(binary) = self.tsnet_binary.clone() else {
+            self.tsnet_start_error = Some("embedded Tailscale helper is not installed".to_owned());
+            return;
+        };
+        let state_dir = tsnet_state_dir(self.store.base());
+        let store = self.store.clone();
+        let on_origin = Arc::new(move |origin: String| {
+            let _ = store.commit_tsnet_origin(&origin);
+            on_origin_committed();
+        });
+        match TsnetHandle::start(&binary, &state_dir, &target, mode, &self.tsnet_dns, on_origin) {
+            Ok(handle) => {
+                self.tsnet = Some(handle);
+                self.tsnet_start_error = None;
+            }
+            Err(error) => {
+                self.tsnet_start_error = Some(error);
+            }
+        }
+    }
+
+    /// Stops serving without modifying committed settings (used when the host Service suspends).
+    pub fn suspend(&mut self) {
+        self.tsnet = None;
+        self.tsnet_start_error = None;
+        self.running = None;
+        self.failed = false;
+    }
+
+    pub fn active_server(&self) -> Option<Arc<OAuthServer>> {
+        self.running.as_ref().map(|(server, _)| Arc::clone(server))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.store
+            .read()
+            .ok()
+            .flatten()
+            .is_some_and(|settings| settings.enabled)
+    }
+
+    /// Commits the transport, address (required for `External`), and PIN when given; a first
+    /// configuration needs a PIN and turns remote access on.
+    pub fn configure(
+        &mut self,
+        transport: RemoteTransport,
+        public_url: &str,
+        pin: Option<&str>,
+    ) -> Result<RemoteSettings, &'static str> {
+        let external_origin = if transport == RemoteTransport::External {
+            Some(crate::normalize_public_origin(public_url).ok_or("INVALID_URL")?)
+        } else {
+            None
+        };
+        if pin.is_some_and(|pin| !crate::valid_pin(pin)) {
+            return Err("INVALID_PIN");
+        }
+        let current = self.store.read().map_err(|_| "IO_ERROR")?;
+        let settings = match (current, pin) {
+            (Some(mut current), pin) => {
+                let next_origin = match external_origin {
+                    Some(origin) => origin,
+                    None => {
+                        if current.transport.is_tailscale() {
+                            current.public_origin.clone()
+                        } else {
+                            String::new()
+                        }
+                    }
+                };
+                if current.public_origin != next_origin {
+                    current.public_origin = next_origin;
+                    current.records = OAuthRecords::default();
+                }
+                current.transport = transport;
+                if let Some(pin) = pin {
+                    current.pin_salt = crate::random_token();
+                    current.pin_hash = crate::hash_pin(current.pin_salt.as_bytes(), pin);
+                }
+                current
+            }
+            (None, Some(pin)) => {
+                let salt = crate::random_token();
+                let hash = crate::hash_pin(salt.as_bytes(), pin);
+                let mut created = RemoteSettings::with_transport(
+                    transport,
+                    external_origin.unwrap_or_default(),
+                    salt,
+                    hash,
+                );
+                created.enabled = true;
+                created
+            }
+            (None, None) => return Err("PIN_REQUIRED"),
+        };
+        if !settings.transport.is_tailscale() {
+            self.tsnet = None;
+            self.tsnet_start_error = None;
+        }
+        self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
+        self.reconcile();
+        Ok(settings)
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) -> Result<RemoteSettings, &'static str> {
+        let mut settings = match self.store.read() {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return Err("NOT_CONFIGURED"),
+            Err(_) => return Err("IO_ERROR"),
+        };
+        if settings.enabled != enabled {
+            settings.enabled = enabled;
+            self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
+        }
+        if !enabled {
+            self.tsnet = None;
+            self.tsnet_start_error = None;
+        }
+        self.reconcile();
+        Ok(settings)
+    }
+
+    /// Revokes one approved client and every token it holds.
+    pub fn revoke(&mut self, client_id: &str) -> Result<Option<RemoteSettings>, &'static str> {
+        if let Some((server, _)) = &self.running {
+            server.revoke_client(client_id).map_err(|_| "IO_ERROR")?;
+        } else {
+            let mut settings = match self.store.read() {
+                Ok(Some(settings)) => settings,
+                Ok(None) => return Err("NOT_CONFIGURED"),
+                Err(_) => return Err("IO_ERROR"),
+            };
+            if crate::remove_client(&mut settings.records, client_id) {
+                self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
+            }
+        }
+        self.store.read().map_err(|_| "IO_ERROR")
+    }
+
+    pub fn clear(&mut self) -> Result<(), &'static str> {
+        self.tsnet = None;
+        self.tsnet_start_error = None;
+        self.store.clear().map_err(|_| "IO_ERROR")?;
+        clear_tsnet_state(self.store.base()).map_err(|_| "IO_ERROR")?;
+        self.reconcile();
+        Ok(())
+    }
+
+    pub fn settings_json(&self, listener_running: bool, port: u16) -> Value {
+        match self.store.read() {
+            Ok(settings) => self.status_json(settings, listener_running, port),
+            Err(_) => json!({"schema_version": SCHEMA_VERSION, "error": "IO_ERROR"}),
+        }
+    }
+
+    pub fn status_json(
+        &self,
+        settings: Option<RemoteSettings>,
+        listener_running: bool,
+        port: u16,
+    ) -> Value {
+        let tsnet_available = self
+            .tsnet_binary
+            .as_ref()
+            .is_some_and(|binary| binary.is_file());
+        let Some(settings) = settings else {
+            return json!({
+                "schema_version": SCHEMA_VERSION,
+                "configured": false,
+                "enabled": false,
+                "transport": RemoteTransport::TailscaleFunnel.as_wire(),
+                "tsnet_available": tsnet_available,
+                "state": "off",
+                "tunnel_target": format!("http://127.0.0.1:{port}"),
+                "clients": [],
+            });
+        };
+        let running = self
+            .running
+            .as_ref()
+            .filter(|(_, config)| *config == settings.config());
+        let tsnet_status = self.tsnet.as_ref().map(TsnetHandle::status);
+        let state = if !settings.enabled {
+            "off"
+        } else if settings.transport.is_tailscale() {
+            match &tsnet_status {
+                Some(status) => match status.phase {
+                    TsnetPhase::Starting => "starting",
+                    TsnetPhase::NeedsLogin => "needs_login",
+                    TsnetPhase::FunnelUnavailable => "funnel_unavailable",
+                    TsnetPhase::Running => {
+                        if listener_running && running.is_some() {
+                            "running"
+                        } else if self.failed {
+                            "failed"
+                        } else {
+                            "starting"
+                        }
+                    }
+                    TsnetPhase::Stopped | TsnetPhase::Failed => "failed",
+                },
+                None => "failed",
+            }
+        } else if self.failed || !listener_running || running.is_none() {
+            "failed"
+        } else {
+            "running"
+        };
+        let clients = match running {
+            Some((server, _)) => server.clients(),
+            None => crate::client_summaries(&settings.records, &HashMap::new()),
+        };
+        let mut reply = json!({
+            "schema_version": SCHEMA_VERSION,
+            "configured": true,
+            "enabled": settings.enabled,
+            "transport": settings.transport.as_wire(),
+            "tsnet_available": tsnet_available,
+            "state": state,
+            "tunnel_target": format!("http://127.0.0.1:{port}"),
+            "clients": clients,
+        });
+        if !settings.public_origin.is_empty() {
+            reply["public_origin"] = Value::from(settings.public_origin.clone());
+            reply["endpoint"] = Value::from(format!("{}/mcp", settings.public_origin));
+        } else if let Some(origin) = tsnet_status.as_ref().and_then(|s| s.origin.as_ref()) {
+            reply["public_origin"] = Value::from(origin.clone());
+            reply["endpoint"] = Value::from(format!("{origin}/mcp"));
+        }
+        if let Some(auth_url) = tsnet_status.as_ref().and_then(|s| s.auth_url.as_ref()) {
+            reply["auth_url"] = Value::from(auth_url.clone());
+        }
+        if let Some(enable_url) = tsnet_status.as_ref().and_then(|s| s.enable_url.as_ref()) {
+            reply["enable_url"] = Value::from(enable_url.clone());
+        }
+        if let Some(detail) = tsnet_status
+            .as_ref()
+            .and_then(|s| s.detail.as_ref())
+            .or(self.tsnet_start_error.as_ref())
+        {
+            reply["tsnet_detail"] = Value::from(detail.clone());
+        }
+        reply
+    }
+}
+
+fn read_bounded<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+    bound: u64,
+) -> Result<Option<T>, DomainError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(DomainError::os(
+                ErrorCode::IoError,
+                "cannot open settings",
+                &error,
+            ));
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file
+            .metadata()
+            .map_err(|error| {
+                DomainError::os(ErrorCode::IoError, "cannot inspect settings", &error)
+            })?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "settings are readable by others",
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(bound + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read settings", &error))?;
+    if bytes.len() as u64 > bound {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "settings exceed their bound",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "settings are not valid JSON"))
+}
+
+fn write_owner_only<T: Serialize>(base: &Path, name: &str, value: &T) -> Result<(), DomainError> {
+    let body = serde_json::to_vec(value)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "settings encoding failed"))?;
+    let temporary = base.join(format!(".{name}.tmp"));
+    let target = base.join(name);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(&body)?;
+            file.sync_all()
+        })
+        .and_then(|()| replace_file(&temporary, &target));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(DomainError::os(
+            ErrorCode::IoError,
+            "cannot commit settings",
+            &error,
+        ));
+    }
+    sync_directory(base)
+}
+
+#[cfg(unix)]
+fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(temporary, target)
+}
+
+#[cfg(not(unix))]
+fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+    if target.exists() {
+        fs::remove_file(target)?;
+    }
+    fs::rename(temporary, target)
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> Result<(), DomainError> {
+    fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| {
+            DomainError::os(ErrorCode::IoError, "cannot sync settings directory", &error)
+        })
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_path: &Path) -> Result<(), DomainError> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RemoteAccessManager, RemoteSettings, RemoteStore, RemoteTransport};
+    use crate::{OAuthClient, OAuthPersistence, OAuthRecords};
+    use std::fs;
+
+    fn temp_store(label: &str) -> (RemoteStore, std::path::PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "droidbridge-remote-store-{label}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        (RemoteStore::new(base.clone()), base)
+    }
+
+    #[test]
+    fn stale_authorization_server_cannot_commit_records() {
+        let (store, base) = temp_store("stale");
+        assert_eq!(store.read().unwrap(), None);
+        let mut settings = RemoteSettings::new(
+            "https://pad.example.xyz".to_owned(),
+            "c2FsdA==".to_owned(),
+            "hash".to_owned(),
+        );
+        settings.enabled = true;
+        store.commit(&settings).unwrap();
+        let records = store.records_persistence(settings.config());
+        let mut approved = OAuthRecords::default();
+        approved.clients.push(OAuthClient {
+            client_id: "c".to_owned(),
+            client_name: None,
+            redirect_uris: vec!["https://client.example/cb".to_owned()],
+            registered_ms: 1,
+        });
+        records.commit(&approved).unwrap();
+        assert_eq!(store.read().unwrap().unwrap().records, approved);
+
+        settings.pin_hash = "changed".to_owned();
+        settings.records = OAuthRecords::default();
+        store.commit(&settings).unwrap();
+        assert!(records.commit(&approved).is_err());
+        assert_eq!(
+            store.read().unwrap().unwrap().records,
+            OAuthRecords::default()
+        );
+        store.clear().unwrap();
+        assert_eq!(store.read().unwrap(), None);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn manager_configures_external_and_tailscale_transports_and_commits_origin() {
+        let (store, base) = temp_store("manager");
+        let mut manager = RemoteAccessManager::new(store.clone());
+        assert_eq!(
+            manager.configure(RemoteTransport::External, "https://phone.example.com/", None),
+            Err("PIN_REQUIRED")
+        );
+        let configured = manager
+            .configure(
+                RemoteTransport::TailscaleFunnel,
+                "",
+                Some("246813"),
+            )
+            .unwrap();
+        assert!(configured.enabled);
+        assert_eq!(configured.transport, RemoteTransport::TailscaleFunnel);
+        assert!(configured.public_origin.is_empty());
+        assert!(manager.active_server().is_none());
+
+        assert!(
+            store
+                .commit_tsnet_origin("https://droidbridge.tail123.ts.net/")
+                .unwrap()
+        );
+        assert!(manager.reconcile().is_some());
+        let updated = store.read().unwrap().unwrap();
+        assert_eq!(updated.public_origin, "https://droidbridge.tail123.ts.net");
+
+        // Switching to External requires a valid URL and revokes previous Tailscale approvals.
+        let external = manager
+            .configure(RemoteTransport::External, "https://phone.example.com/", None)
+            .unwrap();
+        assert_eq!(external.transport, RemoteTransport::External);
+        assert_eq!(external.public_origin, "https://phone.example.com");
+        assert_eq!(
+            manager.status_json(Some(external), true, 8765)["state"],
+            "running"
+        );
+
+        // Create a dummy tsnet dir to prove clear() removes it cleanly.
+        let tsnet_dir = base.join("tsnet");
+        fs::create_dir_all(&tsnet_dir).unwrap();
+        fs::write(tsnet_dir.join("tailscaled.state"), b"state").unwrap();
+        manager.clear().unwrap();
+        assert!(!tsnet_dir.exists());
+        assert!(!manager.is_enabled());
+        fs::remove_dir_all(base).unwrap();
+    }
+}

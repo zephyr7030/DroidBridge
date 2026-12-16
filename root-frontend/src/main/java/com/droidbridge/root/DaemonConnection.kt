@@ -120,25 +120,26 @@ class DaemonConnection(
     override suspend fun clearTunnel(): String = request("tunnel_clear").toString()
 
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
-    suspend fun remoteSettings(): String = request("remote_settings").toString()
+    override suspend fun remoteSettings(): String = request("remote_settings").toString()
 
-    /** Saves the public address, and the PIN when one is given; null keeps the current PIN. */
-    suspend fun configureRemote(publicUrl: String, pin: String?): String =
+    /** Saves the transport, public address, and the PIN when one is given; null keeps the current PIN. */
+    override suspend fun configureRemote(publicUrl: String, pin: String?, transport: String): String =
         request(
             "remote_configure",
             buildJsonObject {
+                put("transport", transport)
                 put("public_url", publicUrl)
                 if (pin != null) put("pin", pin)
             },
         ).toString()
 
-    suspend fun setRemoteEnabled(enabled: Boolean): String =
+    override suspend fun setRemoteEnabled(enabled: Boolean): String =
         request("remote_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
 
-    suspend fun revokeRemoteClient(clientId: String): String =
+    override suspend fun revokeRemoteClient(clientId: String): String =
         request("remote_revoke", buildJsonObject { put("client_id", clientId) }).toString()
 
-    suspend fun clearRemote(): String = request("remote_clear").toString()
+    override suspend fun clearRemote(): String = request("remote_clear").toString()
 
     override suspend fun maintenanceState(): String = request("maintenance_state").toString()
 

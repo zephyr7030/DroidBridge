@@ -159,6 +159,19 @@ class DroidBridgeClient(
 
     override suspend fun clearTunnel(): String = mcpCall(IDroidBridgeRuntime::clearTunnel)
 
+    override suspend fun remoteSettings(): String = mcpCall(IDroidBridgeRuntime::getRemoteSettings)
+
+    override suspend fun configureRemote(publicUrl: String, pin: String?, transport: String): String =
+        mcpCall { it.configureRemote(transport, publicUrl, pin) }
+
+    override suspend fun setRemoteEnabled(enabled: Boolean): String =
+        mcpCall { it.setRemoteEnabled(enabled) }
+
+    override suspend fun revokeRemoteClient(clientId: String): String =
+        mcpCall { it.revokeRemoteClient(clientId) }
+
+    override suspend fun clearRemote(): String = mcpCall(IDroidBridgeRuntime::clearRemote)
+
     /** The S-UI-017 `{schema_version,blocker,cleanup}` reply or `{error}`. */
     override suspend fun maintenanceState(): String = mcpCall(IDroidBridgeRuntime::getMaintenanceState)
 

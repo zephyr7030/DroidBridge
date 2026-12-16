@@ -1,35 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">DroidBridge Root</string>
-    <string name="remote_access_title">Remote access</string>
-    <string name="remote_authorized_at">Authorized %1$s</string>
-    <string name="remote_clear">Turn off and forget</string>
-    <string name="remote_clear_body">The public address, the PIN and every approved client are deleted. Clients have to be approved again.</string>
-    <string name="remote_clear_title">Forget remote access?</string>
-    <string name="remote_clients_empty">No client is approved yet. Add the connector address in your agent and enter the PIN on the page it opens.</string>
-    <string name="remote_clients_title">Approved clients</string>
-    <string name="remote_copied">Connector address copied</string>
-    <string name="remote_copy">Copy</string>
-    <string name="remote_enabled">Remote access</string>
-    <string name="remote_endpoint">Connector address</string>
-    <string name="remote_error_failed">The request failed. Check that the root module is running, then try again.</string>
-    <string name="remote_error_invalid_pin">The PIN must be 6 to 64 characters.</string>
-    <string name="remote_error_invalid_url">Enter an HTTPS address without a path, such as https://phone.example.com.</string>
-    <string name="remote_error_io">The settings could not be saved.</string>
-    <string name="remote_error_pin_required">Set a PIN.</string>
-    <string name="remote_intro">Let agents such as Gemini reach this phone through your own HTTPS address. You need a tunnel to this phone, for example Cloudflare Tunnel, whose service is %1$s. Do not let the tunnel rewrite the Host header. Each agent asks for the PIN once on its authorization page.</string>
-    <string name="remote_last_used">last call %1$s</string>
-    <string name="remote_pin">PIN</string>
-    <string name="remote_pin_keep">PIN (leave empty to keep it)</string>
-    <string name="remote_public_url">Public address</string>
-    <string name="remote_revoke">Revoke</string>
-    <string name="remote_revoke_body">%1$s can no longer reach this phone until it is approved again.</string>
-    <string name="remote_revoke_title">Revoke this client?</string>
-    <string name="remote_save">Save</string>
-    <string name="remote_saved_url_changed">A new address revokes every approved client.</string>
-    <string name="remote_state_failed">Not serving. Turn local MCP off and on, or check Diagnostics.</string>
-    <string name="remote_state_local_mcp_off">Turn on local MCP first: remote access is served by the same endpoint.</string>
-    <string name="remote_state_off">Off</string>
-    <string name="remote_state_running">On</string>
-    <string name="remote_unnamed_client">Unnamed client</string>
 </resources>

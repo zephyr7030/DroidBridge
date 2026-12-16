@@ -48,6 +48,11 @@ fun AgentConnectionRoute(
         state.tunnelFailed -> R.string.state_error
         else -> tunnelStatusLabel(state.tunnelSettings)
     }
+    val remoteLabel = when {
+        settings == null -> null
+        state.remoteFailed -> R.string.state_error
+        else -> remoteStateLabel(state.remoteSettings)
+    }
     Scaffold(
         modifier = Modifier.testTag("route:AgentConnections"),
         topBar = {
@@ -74,7 +79,7 @@ fun AgentConnectionRoute(
             item { WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp) }
             item { WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel) }
             if (openRemote != null) {
-                item { WayRow(R.string.agent_remote_access, R.drawable.ic_language, null, "agent:remote", openRemote) }
+                item { WayRow(R.string.agent_remote_access, R.drawable.ic_language, remoteLabel, "agent:remote", openRemote) }
             }
         }
     }
@@ -109,6 +114,7 @@ internal fun agentConnectionLabel(summary: AgentConnectionSummary): String = whe
                 when (agent) {
                     ConnectedAgent.LocalMcp -> R.string.home_mcp
                     ConnectedAgent.ChatGpt -> R.string.agent_name_chatgpt
+                    ConnectedAgent.RemoteAccess -> R.string.agent_name_remote
                 },
             )
         }

@@ -39,6 +39,8 @@ Require ((& $ninja --version | Select-Object -First 1) -eq '1.12.1') 'Ninja vers
 Require ((& rustc +1.98.0 --version) -match '^rustc 1\.98\.0 ') 'Rust 1.98.0 required'
 Require ((& cargo +1.98.0 --version) -match '^cargo 1\.98\.0 ') 'Cargo 1.98.0 required'
 Require ((& cargo ndk --version) -match 'cargo-ndk 4\.1\.2') 'cargo-ndk 4.1.2 required'
+$goBin = if ($env:GO_BIN -and (Test-Path $env:GO_BIN)) { $env:GO_BIN } elseif (Test-Path 'C:\Program Files\Go\bin\go.exe') { 'C:\Program Files\Go\bin\go.exe' } else { 'go' }
+Require ((& $goBin version) -match '^go version go1\.27\.5 ') 'Go 1.27.5 required'
 
 $wf = @(& "$PSScriptRoot/bootstrap-winflexbison.ps1")
 Require ($wf.Count -gt 0) 'WinFlexBison bootstrap returned no verified record'

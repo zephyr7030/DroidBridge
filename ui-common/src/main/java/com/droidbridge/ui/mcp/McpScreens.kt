@@ -54,6 +54,8 @@ import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.McpSetupPrompt
+import com.droidbridge.ui.product.mcp.RemoteReplies
+import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
@@ -68,6 +70,8 @@ data class McpUiState(
     val tunnelSettings: TunnelSettingsView? = null,
     /** A tunnel read that failed is not the same fact as a tunnel that is not configured. */
     val tunnelFailed: Boolean = false,
+    val remoteSettings: RemoteSettings? = null,
+    val remoteFailed: Boolean = false,
     val loading: Boolean = true,
     val failed: Boolean = false,
     /** Present only after an explicit Reveal; dropped with this route's ViewModel. */
@@ -91,11 +95,14 @@ class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
         viewModelScope.launch {
             val settings = runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings)
             val tunnelSettings = runCatching { client.tunnelSettings() }.getOrNull()?.let(TunnelSettingsReplies::settings)
+            val remoteSettings = runCatching { client.remoteSettings() }.getOrNull()?.let(RemoteReplies::parse)?.first
             mutableState.update { current ->
                 current.copy(
                     settings = settings ?: current.settings,
                     tunnelSettings = tunnelSettings ?: current.tunnelSettings,
                     tunnelFailed = tunnelSettings == null,
+                    remoteSettings = remoteSettings ?: current.remoteSettings,
+                    remoteFailed = remoteSettings == null,
                     loading = false,
                     failed = settings == null,
                 )
@@ -132,6 +139,8 @@ class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
                     settings = settings ?: current.settings,
                     tunnelSettings = current.tunnelSettings,
                     tunnelFailed = current.tunnelFailed,
+                    remoteSettings = current.remoteSettings,
+                    remoteFailed = current.remoteFailed,
                     loading = false,
                     failed = settings == null,
                     revealedToken = if (remask || settings == null) null else current.revealedToken,

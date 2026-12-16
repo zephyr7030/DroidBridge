@@ -18,7 +18,9 @@ mod mcp_listener;
 mod network;
 mod oauth;
 mod ports;
+mod remote_store;
 mod state;
+mod tsnet;
 mod tunnel;
 mod vertical;
 mod visual;
@@ -43,7 +45,9 @@ pub use mcp_listener::McpListener;
 pub use network::*;
 pub use oauth::*;
 pub use ports::*;
+pub use remote_store::*;
 pub use state::*;
+pub use tsnet::*;
 pub use tunnel::{
     TunnelClient, TunnelDiagnostics, TunnelError, TunnelRuntime, validate_tunnel_credentials,
 };

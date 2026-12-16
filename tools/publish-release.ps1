@@ -31,7 +31,7 @@ $moduleTag = "magisk-v$version"
 $dist = Join-Path $root "build/release/$version-signed"
 $apkDist = Join-Path $dist 'apk'
 $moduleDist = Join-Path $dist 'magisk'
-$apkFiles = @("droidbridge-$version-arm64-v8a.apk", 'release.json', 'release.json.sig', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
+$apkFiles = @("droidbridge-$version-arm64-v8a.apk", "droidbridge-$version-x86_64.apk", 'release.json', 'release.json.sig', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
 $moduleFiles = @("droidbridge-magisk-$version.zip", 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
 
 # 1. The signed artifacts are this revision's, complete and still verifiable.
@@ -66,9 +66,9 @@ New-Item -ItemType Directory -Force $notes | Out-Null
 $apkNotes = Join-Path $notes 'apk.md'
 $moduleNotes = Join-Path $notes 'magisk.md'
 [IO.File]::WriteAllText($apkNotes, @"
-**DroidBridge $version, the App for phones without root.** Install ``droidbridge-$version-arm64-v8a.apk`` (the name is historical: this one APK carries both the arm64-v8a and the x86_64 libraries). For the root edition, see [``$moduleTag``]($releases/$moduleTag).
+**DroidBridge $version, the App for phones without root.** Install ``droidbridge-$version-arm64-v8a.apk`` on ARM64 phones, or ``droidbridge-$version-x86_64.apk`` on x86_64 devices/emulators. For the root edition, see [``$moduleTag``]($releases/$moduleTag).
 
-**卓爱桥 $version，面向未 Root 手机的 App。** 安装 ``droidbridge-$version-arm64-v8a.apk``（文件名沿用旧名：这个 APK 同时包含 arm64-v8a 和 x86_64 库）。Root 版请见 [``$moduleTag``]($releases/$moduleTag)。
+**卓爱桥 $version，面向未 Root 手机的 App。** 主流手机安装 ``droidbridge-$version-arm64-v8a.apk``，x86_64 设备或模拟器安装 ``droidbridge-$version-x86_64.apk``。Root 版请见 [``$moduleTag``]($releases/$moduleTag)。
 
 $body
 "@.Replace("`r", ''), [Text.UTF8Encoding]::new($false))

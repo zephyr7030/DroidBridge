@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -185,9 +186,10 @@ fun TunnelRoute(
     var pluginConfirmed by rememberSaveable { mutableStateOf(false) }
     var connectedOnce by rememberSaveable { mutableStateOf(false) }
     var confirmPlugin by remember { mutableStateOf(false) }
-    // The desktop-browser note is shown once per visit, before any link is followed, and can be
-    // reopened from the top bar.
-    var showIntro by rememberSaveable { mutableStateOf(true) }
+    // The desktop-browser note opens automatically only before first configuration, and can
+    // always be reopened from the top bar.
+    var showIntro by rememberSaveable { mutableStateOf(false) }
+    var introInitialized by rememberSaveable { mutableStateOf(false) }
     val connect: (String, String) -> Unit = { id, key ->
         viewModel.configureAndEnable(id, key) { success ->
             if (success) {
@@ -404,6 +406,14 @@ fun TunnelRoute(
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.warning_notification_visibility_limited)) },
                             leadingContent = { RowIcon(R.drawable.ic_notifications_off) },
+                            trailingContent = {
+                                TextButton(onClick = {
+                                    context.startActivity(
+                                        Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName),
+                                    )
+                                }) { Text(stringResource(R.string.action_open_settings)) }
+                            },
                             modifier = Modifier.testTag("tunnel:notification_warning"),
                         )
                     }
@@ -603,8 +613,14 @@ fun TunnelRoute(
     LaunchedEffect(Unit) { viewModel.refresh() }
     LaunchedEffect(creationReady) { if (creationReady) connectedOnce = true }
     LaunchedEffect(settings) {
-        if (enforceFirstSetupOrder == null && settings != null) {
-            enforceFirstSetupOrder = !settings.configured
+        if (settings != null) {
+            if (enforceFirstSetupOrder == null) {
+                enforceFirstSetupOrder = !settings.configured
+            }
+            if (!introInitialized) {
+                introInitialized = true
+                if (!settings.configured) showIntro = true
+            }
         }
     }
     LaunchedEffect(settings?.enabled) {

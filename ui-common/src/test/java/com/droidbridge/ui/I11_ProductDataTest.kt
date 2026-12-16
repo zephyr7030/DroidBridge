@@ -140,6 +140,47 @@ class I11_ProductDataTest {
         // A failed read hides nothing that was read, and only states unreadable when nothing is known up.
         assertEquals(AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false), HomeProjection.agentConnections(HomeMcpRow.Off, true, true))
         assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(HomeMcpRow.Off, false, true))
+        assertEquals(
+            AgentConnectionSummary(listOf(ConnectedAgent.RemoteAccess), unreadable = false),
+            HomeProjection.agentConnections(HomeMcpRow.Off, false, false, remoteRunning = true),
+        )
+        assertEquals(
+            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt, ConnectedAgent.RemoteAccess), unreadable = false),
+            HomeProjection.agentConnections(HomeMcpRow.Running, true, false, remoteRunning = true),
+        )
+    }
+
+    @Test
+    fun remoteRepliesParseSettingsAndErrorsAndGenerateSixDigitPin() {
+        val (settings, error) = com.droidbridge.ui.product.mcp.RemoteReplies.parse(
+            """{"schema_version":1,"configured":true,"enabled":true,"state":"running","public_origin":"https://phone.example.com","endpoint":"https://phone.example.com/mcp","tunnel_target":"http://127.0.0.1:8765","clients":[{"client_id":"c1","client_name":"Gemini","redirect_host":"gemini.google.com","authorized_ms":100,"last_used_ms":200}]}""",
+        )
+        assertEquals(null, error)
+        assertEquals(true, settings?.configured)
+        assertEquals("running", settings?.state)
+        assertEquals("https://phone.example.com/mcp", settings?.endpoint)
+        assertEquals("http://127.0.0.1:8765", settings?.tunnelTarget)
+        assertEquals(1, settings?.clients?.size)
+        assertEquals("Gemini", settings?.clients?.first()?.name)
+
+        val (failedSettings, code) = com.droidbridge.ui.product.mcp.RemoteReplies.parse(
+            """{"schema_version":1,"error":"INVALID_PIN"}""",
+        )
+        assertEquals(null, failedSettings)
+        assertEquals("INVALID_PIN", code)
+
+        val (tsSettings, tsErr) = com.droidbridge.ui.product.mcp.RemoteReplies.parse(
+            """{"schema_version":1,"configured":true,"enabled":true,"transport":"tailscale_funnel","tsnet_available":true,"state":"funnel_unavailable","enable_url":"https://login.tailscale.com/f/funnel?node=n123","tunnel_target":"http://127.0.0.1:8765","clients":[]}""",
+        )
+        assertEquals(null, tsErr)
+        assertEquals("tailscale_funnel", tsSettings?.transport)
+        assertEquals(true, tsSettings?.tsnetAvailable)
+        assertEquals("funnel_unavailable", tsSettings?.state)
+        assertEquals("https://login.tailscale.com/f/funnel?node=n123", tsSettings?.enableUrl)
+
+        val pin = com.droidbridge.ui.product.mcp.RemotePinGenerator.sixDigit()
+        assertEquals(6, pin.length)
+        assertTrue(pin.all(Char::isDigit))
     }
 
     @Test

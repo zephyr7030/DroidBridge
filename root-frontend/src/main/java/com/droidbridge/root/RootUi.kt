@@ -58,6 +58,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.droidbridge.ui.R
+import com.droidbridge.ui.mcp.RemoteAccessRoute
+import com.droidbridge.ui.mcp.RemoteAccessViewModel
 import com.droidbridge.ui.automation.AutomationDetailRoute
 import com.droidbridge.ui.automation.AutomationDetailViewModel
 import com.droidbridge.ui.automation.AutomationEditorRoute

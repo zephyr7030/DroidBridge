@@ -68,4 +68,19 @@ if(Test-Path 'rust/crates'){
     Require (-not (Test-Path 'rust/Cargo.lock')) 'placeholder Cargo.lock forbidden before first Rust crate'
 }
 
+if(Test-Path 'go/tsnet-helper'){
+    Require (Test-Path 'go/tsnet-helper/go.mod') 'go/tsnet-helper/go.mod missing'
+    Require (Test-Path 'go/tsnet-helper/go.sum') 'go/tsnet-helper/go.sum missing'
+    $goMod = Get-Content 'go/tsnet-helper/go.mod' -Raw
+    RequireText $goMod 'tailscale.com v1.106.6' 'pinned tailscale.com v1.106.6 in go.mod'
+    $goBin = if ($env:GO_BIN -and (Test-Path $env:GO_BIN)) { $env:GO_BIN } elseif (Test-Path 'C:\Program Files\Go\bin\go.exe') { 'C:\Program Files\Go\bin\go.exe' } else { 'go' }
+    Push-Location 'go/tsnet-helper'
+    try {
+        & $goBin list -mod=readonly -m all | Out-Null
+        if($LASTEXITCODE -ne 0){ throw 'DEPENDENCY_CHECK_FAILED: Go -mod=readonly verification failed' }
+    } finally {
+        Pop-Location
+    }
+}
+
 Write-Output 'Dependency/version/feature policy checks OK'

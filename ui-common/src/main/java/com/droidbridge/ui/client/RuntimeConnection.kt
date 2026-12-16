@@ -32,6 +32,22 @@ interface RuntimeConnection {
 
     suspend fun clearTunnel(): String
 
+    /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
+    suspend fun remoteSettings(): String
+
+    /** Saves the transport, public address (for external), and PIN when given; null keeps the current PIN. */
+    suspend fun configureRemote(
+        publicUrl: String,
+        pin: String?,
+        transport: String = "external",
+    ): String
+
+    suspend fun setRemoteEnabled(enabled: Boolean): String
+
+    suspend fun revokeRemoteClient(clientId: String): String
+
+    suspend fun clearRemote(): String
+
     /** The S-UI-017 `{schema_version,blocker,cleanup}` reply or `{error}`. */
     suspend fun maintenanceState(): String
 

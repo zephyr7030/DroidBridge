@@ -65,6 +65,8 @@ import com.droidbridge.ui.product.home.HomeMcpRow
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
+import com.droidbridge.ui.product.mcp.RemoteReplies
+import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
@@ -100,7 +102,8 @@ fun HomeUiState.agentSummary(): AgentConnectionSummary? = projection?.let {
     HomeProjection.agentConnections(
         mcp = it.mcp,
         tunnelRunning = tunnel?.state == TunnelRuntimeState.Running,
-        readFailed = mcpFailed || tunnelFailed,
+        readFailed = mcpFailed || tunnelFailed || remoteFailed,
+        remoteRunning = remote?.state == "running",
     )
 }
 
@@ -112,6 +115,8 @@ data class HomeUiState(
     /** The tunnel is the other connection way; the one agent-connection row states whether either is up. */
     val tunnel: TunnelSettingsView? = null,
     val tunnelFailed: Boolean = false,
+    val remote: RemoteSettings? = null,
+    val remoteFailed: Boolean = false,
     /** Executions a lost instance left running, when that authority has answered. */
     val strandedExecutions: Int? = null,
     val strandedReadFailed: Boolean = false,
@@ -135,16 +140,20 @@ class HomeViewModel(
             val ended = async { tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) }
             val mcp = async { runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings) }
             val tunnel = async { runCatching { client.tunnelSettings() }.getOrNull() }
+            val remote = async { runCatching { client.remoteSettings() }.getOrNull()?.let(RemoteReplies::parse)?.first }
             val stranded = async { runCatching { client.strandedExecutions() }.getOrNull() }
             val activeTasks = active.await() as? PublicResult.Success
             val endedTasks = ended.await() as? PublicResult.Success
             val settings = mcp.await()
             val tunnelSettings = tunnel.await()?.let(TunnelSettingsReplies::settings)
+            val remoteSettings = remote.await()
             val strandedExecutions = stranded.await()?.coerceAtLeast(0)
             mutableState.update { current ->
                 val tunnelFacts = current.copy(
                     tunnel = tunnelSettings ?: current.tunnel,
                     tunnelFailed = tunnelSettings == null,
+                    remote = remoteSettings ?: current.remote,
+                    remoteFailed = remoteSettings == null,
                     strandedExecutions = strandedExecutions ?: current.strandedExecutions,
                     strandedReadFailed = strandedExecutions == null,
                 )

@@ -18,6 +18,11 @@ interface IDroidBridgeRuntime {
     String configureTunnel(String tunnelId, String apiKey);
     String setTunnelEnabled(boolean enabled);
     String clearTunnel();
+    String getRemoteSettings();
+    String configureRemote(String transport, String publicUrl, String pin);
+    String setRemoteEnabled(boolean enabled);
+    String revokeRemoteClient(String clientId);
+    String clearRemote();
     String getMaintenanceState();
     String getDiagnosticsSnapshot();
     String resetRuntimeData();

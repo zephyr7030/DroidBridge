@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
@@ -40,10 +43,13 @@ class DroidBridgeService : Service() {
     private lateinit var shizukuController: ShizukuController
     private lateinit var mediaProjection: MediaProjectionVisualController
     private lateinit var mcpSettings: McpSettingsController
+    private lateinit var remoteSettings: RemoteAccessController
     private lateinit var tunnelSettings: TunnelSettingsController
     private lateinit var keepAliveSettings: KeepAliveSettings
     @Volatile private var tunnelEnabled = false
     @Volatile private var mcpEnabled = false
+    @Volatile private var remoteEnabled = false
+    private var dnsMonitor: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeTaskCount = 0L
     @Volatile private var latestStartId = 0
@@ -164,6 +170,36 @@ class DroidBridgeService : Service() {
             return this@DroidBridgeService.tunnelSettings.clear(::setTunnelForeground)
         }
 
+        override fun getRemoteSettings(): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.settings()
+        }
+
+        override fun configureRemote(transport: String?, publicUrl: String?, pin: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.configure(
+                requireNotNull(transport),
+                publicUrl.orEmpty(),
+                pin,
+                ::setRemoteForeground,
+            )
+        }
+
+        override fun setRemoteEnabled(enabled: Boolean): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.setEnabled(enabled, ::setRemoteForeground)
+        }
+
+        override fun revokeRemoteClient(clientId: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.revoke(requireNotNull(clientId))
+        }
+
+        override fun clearRemote(): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
+        }
+
         override fun getMaintenanceState(): String {
             verifyCaller()
             return hostController.maintenanceState()
@@ -199,7 +235,12 @@ class DroidBridgeService : Service() {
 
         override fun resetRuntimeData(): String {
             verifyCaller()
-            return hostController.resetRuntimeData().also { publishHint(PROJECTION_CONTEXT) }
+            val reply = hostController.resetRuntimeData()
+            if (runCatching { JSONObject(reply).optBoolean("reset", false) }.getOrDefault(false)) {
+                this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
+            }
+            publishHint(PROJECTION_CONTEXT)
+            return reply
         }
 
         override fun getUpdateMaintenance(): String {
@@ -229,6 +270,7 @@ class DroidBridgeService : Service() {
         val graph = (application as DroidBridgeApplication).requireRuntimeGraph()
         hostController = graph.hostController
         mcpSettings = graph.mcpSettings
+        remoteSettings = graph.remoteSettings
         tunnelSettings = graph.tunnelSettings
         keepAliveSettings = graph.keepAliveSettings
         hostController.setHintSink(::publishHint)
@@ -272,6 +314,11 @@ class DroidBridgeService : Service() {
             mcpEnabled = enabled
             publishKeepAlive()
         }
+        remoteSettings.enabledObserver = { enabled ->
+            remoteEnabled = enabled
+            publishKeepAlive()
+        }
+        startDnsMonitor()
         hostController.setGuardScopeSink(shizukuController::onGuardScopeReplaced)
         startRuntime()
     }
@@ -307,7 +354,10 @@ class DroidBridgeService : Service() {
      */
     private fun restoreMcpForUi(intent: Intent?) {
         if (intent?.action != ACTION_UI_BIND) return
-        scope.launch { mcpSettings.restore(::setMcpForeground) }
+        scope.launch {
+            mcpSettings.restore(::setMcpForeground)
+            remoteSettings.restore(::setRemoteForeground)
+        }
     }
 
     /**
@@ -317,6 +367,11 @@ class DroidBridgeService : Service() {
     private fun setMcpForeground(active: Boolean) {
         if (active) startService(Intent(this, DroidBridgeService::class.java))
         foregroundReasons.set(ForegroundReason.SpecialUse, active, MCP_FOREGROUND_OWNER)
+    }
+
+    private fun setRemoteForeground(active: Boolean) {
+        if (active) startService(Intent(this, DroidBridgeService::class.java))
+        foregroundReasons.set(ForegroundReason.SpecialUse, active, REMOTE_FOREGROUND_OWNER)
     }
 
     /**
@@ -335,6 +390,7 @@ class DroidBridgeService : Service() {
         // The wake follows a Runtime the system ended, so restoring returns a listener it ran;
         // a boot still never opens one.
         mcpSettings.restore(::setMcpForeground)
+        remoteSettings.restore(::setRemoteForeground)
         foregroundReasons.set(ForegroundReason.SpecialUse, false, KEEPALIVE_WAKE_OWNER)
     }
 
@@ -344,7 +400,36 @@ class DroidBridgeService : Service() {
      */
     private fun publishKeepAlive() {
         val allowed = keepAliveSettings.state().getOrNull()?.enabled == true
-        shizukuController.setKeepAliveWanted(allowed && (tunnelEnabled || mcpEnabled))
+        shizukuController.setKeepAliveWanted(allowed && (tunnelEnabled || mcpEnabled || remoteEnabled))
+    }
+
+    /** Supplies Android's active network DNS servers to the embedded `tsnet` helper (no `/etc/resolv.conf`). */
+    private fun startDnsMonitor() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val push: (LinkProperties?) -> Unit = { props ->
+            val servers = props?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
+            remoteSettings.updateDns(servers)
+        }
+        runCatching { push(manager.getLinkProperties(manager.activeNetwork)) }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runCatching { push(manager.getLinkProperties(network)) }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                push(linkProperties)
+            }
+        }
+        runCatching {
+            manager.registerDefaultNetworkCallback(callback)
+            dnsMonitor = callback
+        }
+    }
+
+    private fun stopDnsMonitor() {
+        val callback = dnsMonitor ?: return
+        dnsMonitor = null
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
     }
 
     private fun setTunnelForeground(active: Boolean) {
@@ -438,9 +523,12 @@ class DroidBridgeService : Service() {
     override fun onDestroy() {
         events.kill()
         // The listener never outlives its foreground keeper; the committed preference stays.
+        stopDnsMonitor()
         mcpSettings.suspendListener()
+        remoteSettings.suspend(::setRemoteForeground)
         tunnelSettings.enabledObserver = null
         mcpSettings.enabledObserver = null
+        remoteSettings.enabledObserver = null
         tunnelSettings.suspendRuntime(::setTunnelForeground)
         mediaProjection.stop()
         shizukuController.stop()
@@ -500,6 +588,7 @@ class DroidBridgeService : Service() {
         const val EXTRA_AUTOMATION_PHASE = "automation_phase"
         private const val KEEPALIVE_WAKE_OWNER = "keepalive_wake"
         private const val MCP_FOREGROUND_OWNER = "mcp"
+        private const val REMOTE_FOREGROUND_OWNER = "remote"
         private const val TUNNEL_FOREGROUND_OWNER = "tunnel"
         private const val TASK_FOREGROUND_OWNER = "task"
         private const val AUTOMATION_WAKE_OWNER = "automation_wake"

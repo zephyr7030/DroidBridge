@@ -47,9 +47,10 @@ Native 'unsigned release build' {
 }
 Pass 'release APKs and stable module built with locked dependencies'
 
-$standaloneApk = 'standalone/build/outputs/apk/release/standalone-release-unsigned.apk'
+$standaloneArm64Apk = 'standalone/build/outputs/apk/release/standalone-arm64-v8a-release-unsigned.apk'
+$standaloneX86_64Apk = 'standalone/build/outputs/apk/release/standalone-x86_64-release-unsigned.apk'
 $frontendApk = 'root-frontend/build/outputs/apk/release/root-frontend-release-unsigned.apk'
-foreach ($apk in $standaloneApk, $frontendApk) {
+foreach ($apk in $standaloneArm64Apk, $standaloneX86_64Apk, $frontendApk) {
     if (-not (Test-Path $apk)) { Fail "unsigned release APK exists at $apk" }
 }
 
@@ -72,40 +73,44 @@ function Read-Identity([string]$apk, [string]$expectedPackage) {
     }
     return @($name, $code)
 }
-$version, $versionCode = Read-Identity $standaloneApk 'com.droidbridge.standalone'
+$version, $versionCode = Read-Identity $standaloneArm64Apk 'com.droidbridge.standalone'
+$x86Version, $x86Code = Read-Identity $standaloneX86_64Apk 'com.droidbridge.standalone'
 $frontendVersion, $frontendCode = Read-Identity $frontendApk 'com.droidbridge.root'
-if ($frontendVersion -ne $version -or $frontendCode -ne $versionCode) {
-    Fail "both editions carry one version ($version/$versionCode vs $frontendVersion/$frontendCode)"
+if ($x86Version -ne $version -or $x86Code -ne $versionCode -or $frontendVersion -ne $version -or $frontendCode -ne $versionCode) {
+    Fail "all editions and ABIs carry one version ($version/$versionCode vs x86_64 $x86Version/$x86Code vs root $frontendVersion/$frontendCode)"
 }
-Pass "release identities com.droidbridge.standalone and com.droidbridge.root $version ($versionCode), min 33, target/compile 37"
+Pass "release identities com.droidbridge.standalone (arm64-v8a, x86_64) and com.droidbridge.root $version ($versionCode), min 33, target/compile 37"
 
-# 4. The App ships ARM64 and x86_64 Runtime/guard binaries; the root edition remains ARM64.
-Native 'App native payload' { java tools/ReleaseTool.java verify-apk-native $standaloneApk app }
+# 4. The App ships split ARM64 and x86_64 APKs; the root edition remains ARM64.
+Native 'App arm64-v8a native payload' { java tools/ReleaseTool.java verify-apk-native $standaloneArm64Apk app-arm64 }
+Native 'App x86_64 native payload' { java tools/ReleaseTool.java verify-apk-native $standaloneX86_64Apk app-x86_64 }
 Native 'root frontend native payload' { java tools/ReleaseTool.java verify-apk-native $frontendApk root }
 $staging = 'root-frontend/build/generated/magiskModule/stable'
-foreach ($binary in 'bin/droidbridged', 'bin/droidbridge-supervisor', 'bin/droidbridge-exec-guard', 'module.prop', 'frontend.package') {
+foreach ($binary in 'bin/droidbridged', 'bin/droidbridge-supervisor', 'bin/droidbridge-exec-guard', 'bin/droidbridge-tsnet', 'module.prop', 'frontend.package') {
     if (-not (Test-Path (Join-Path $staging $binary))) { Fail "module staging contains $binary" }
 }
 if (Test-Path (Join-Path $staging 'frontend.apk')) { Fail 'stable staging carries no frontend before it is signed' }
-Pass 'App ARM64/x86_64 and root ARM64 native payloads verify; module executables are staged'
+Pass 'App split ARM64/x86_64 and root ARM64 native payloads verify; module executables are staged'
 
-# 5. APK signing (signed mode) or unsigned candidates. One key signs both editions' APKs.
+# 5. APK signing (signed mode) or unsigned candidates. One key signs all APKs.
 $dist = Join-Path $root "build/release/$version-$Mode"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 $apkDist = Join-Path $dist 'apk'
 $moduleDist = Join-Path $dist 'magisk'
 New-Item -ItemType Directory -Force $apkDist, $moduleDist | Out-Null
-$apk = Join-Path $apkDist "droidbridge-$version-arm64-v8a.apk"
+$apkArm64 = Join-Path $apkDist "droidbridge-$version-arm64-v8a.apk"
+$apkX86_64 = Join-Path $apkDist "droidbridge-$version-x86_64.apk"
 $frontend = Join-Path $dist 'frontend.apk'
 if ($Mode -eq 'unsigned') {
-    Copy-Item $standaloneApk $apk
+    Copy-Item $standaloneArm64Apk $apkArm64
+    Copy-Item $standaloneX86_64Apk $apkX86_64
     Copy-Item $frontendApk $frontend
     $manifestKey = 'tools/fixtures/release/manifest-test-private-key.pem'
 } else {
     $keystore = Join-Path $KeyDirectory 'droidbridge-release.p12'
     $passwordFile = Join-Path $KeyDirectory 'keystore-password.txt'
     $configured = (Get-Content release-config.properties | Where-Object { $_ -like 'apk_signer_sha256=*' }).Split('=')[1]
-    foreach ($pair in @(@($standaloneApk, $apk), @($frontendApk, $frontend))) {
+    foreach ($pair in @(@($standaloneArm64Apk, $apkArm64), @($standaloneX86_64Apk, $apkX86_64), @($frontendApk, $frontend))) {
         $unsigned, $signed = $pair
         Native "apksigner sign $unsigned" {
             & (Join-Path $buildTools 'apksigner.bat') sign --ks $keystore --ks-key-alias droidbridge-release `

@@ -1,0 +1,374 @@
+//! Bounded subprocess supervisor for the embedded Go `tsnet` reverse-proxy helper.
+//!
+//! The helper handles only Tailscale/Funnel TLS termination and Host-preserving HTTP forwarding to
+//! the local loopback `McpListener`; all OAuth 2.1, PIN, token and MCP authority remains in Rust.
+
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const STOP_GRACE: Duration = Duration::from_secs(2);
+const STOP_POLL: Duration = Duration::from_millis(25);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TsnetMode {
+    Funnel,
+    Tailnet,
+}
+
+impl TsnetMode {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            Self::Funnel => "funnel",
+            Self::Tailnet => "tailnet",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TsnetPhase {
+    Starting,
+    NeedsLogin,
+    FunnelUnavailable,
+    Running,
+    Stopped,
+    Failed,
+}
+
+impl TsnetPhase {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::NeedsLogin => "needs_login",
+            Self::FunnelUnavailable => "funnel_unavailable",
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TsnetStatus {
+    pub phase: TsnetPhase,
+    pub auth_url: Option<String>,
+    pub enable_url: Option<String>,
+    pub origin: Option<String>,
+    pub detail: Option<String>,
+}
+
+impl Default for TsnetStatus {
+    fn default() -> Self {
+        Self {
+            phase: TsnetPhase::Starting,
+            auth_url: None,
+            enable_url: None,
+            origin: None,
+            detail: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct HelperEvent {
+    event: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    auth_url: Option<String>,
+    #[serde(default)]
+    enable_url: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// Owns one running `tsnet` helper child process and guarantees bounded cleanup on stop or drop.
+pub struct TsnetHandle {
+    mode: TsnetMode,
+    target: String,
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    status: Arc<Mutex<TsnetStatus>>,
+    stopping: Arc<AtomicBool>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl TsnetHandle {
+    pub fn start(
+        binary: &Path,
+        state_dir: &Path,
+        target: &str,
+        mode: TsnetMode,
+        dns_servers: &[String],
+        on_origin: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Self, String> {
+        if !binary.is_file() {
+            return Err("tsnet helper binary is unavailable".to_owned());
+        }
+        let mut command = Command::new(binary);
+        command
+            .arg("--state-dir")
+            .arg(state_dir)
+            .arg("--target")
+            .arg(target)
+            .arg("--mode")
+            .arg(mode.as_arg())
+            .arg("--hostname")
+            .arg("droidbridge");
+        if !dns_servers.is_empty() {
+            command.arg("--dns").arg(dns_servers.join(","));
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("cannot start tsnet helper: {error}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "tsnet helper stdout unavailable".to_owned())?;
+        let status = Arc::new(Mutex::new(TsnetStatus::default()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let status_for_reader = Arc::clone(&status);
+        let stopping_for_reader = Arc::clone(&stopping);
+        let reader = thread::Builder::new()
+            .name("droidbridge-tsnet-reader".to_owned())
+            .spawn(move || {
+                read_events(stdout, status_for_reader, stopping_for_reader, on_origin);
+            })
+            .map_err(|error| format!("cannot watch tsnet helper: {error}"))?;
+
+        Ok(Self {
+            mode,
+            target: target.to_owned(),
+            child: Mutex::new(Some(child)),
+            stdin: Mutex::new(stdin),
+            status,
+            stopping,
+            reader: Some(reader),
+        })
+    }
+
+    pub fn mode(&self) -> TsnetMode {
+        self.mode
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn status(&self) -> TsnetStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn is_failed(&self) -> bool {
+        matches!(self.status().phase, TsnetPhase::Failed | TsnetPhase::Stopped)
+    }
+
+    pub fn update_dns(&self, servers: &[String]) {
+        let payload = json!({"cmd": "set_dns", "servers": servers}).to_string();
+        let mut guard = self.stdin.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stdin) = guard.as_mut() {
+            let _ = stdin.write_all(payload.as_bytes());
+            let _ = stdin.write_all(b"\n");
+            let _ = stdin.flush();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        {
+            let mut guard = self.stdin.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(mut stdin) = guard.take() {
+                let _ = stdin.write_all(b"{\"cmd\":\"stop\"}\n");
+                let _ = stdin.flush();
+            }
+        }
+        {
+            let mut guard = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(mut child) = guard.take() {
+                let deadline = Instant::now() + STOP_GRACE;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if Instant::now() < deadline => thread::sleep(STOP_POLL),
+                        _ => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for TsnetHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn read_events(
+    stdout: impl std::io::Read,
+    status: Arc<Mutex<TsnetStatus>>,
+    stopping: Arc<AtomicBool>,
+    on_origin: Arc<dyn Fn(String) + Send + Sync>,
+) {
+    let reader = BufReader::new(stdout);
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let Ok(event) = serde_json::from_str::<HelperEvent>(&line) else {
+            continue;
+        };
+        let mut ready_origin: Option<String> = None;
+        {
+            let mut current = status.lock().unwrap_or_else(PoisonError::into_inner);
+            match event.event.as_str() {
+                "starting" => {
+                    current.phase = TsnetPhase::Starting;
+                    current.detail = None;
+                }
+                "needs_login" => {
+                    current.phase = TsnetPhase::NeedsLogin;
+                    current.auth_url = event.auth_url;
+                    current.detail = None;
+                }
+                "funnel_unavailable" => {
+                    current.phase = TsnetPhase::FunnelUnavailable;
+                    current.origin = event.origin.and_then(|o| crate::normalize_public_origin(&o));
+                    current.enable_url = event.enable_url.filter(|u| !u.is_empty());
+                    current.detail = event.detail;
+                }
+                "running" => {
+                    let normalized = event.origin.and_then(|o| crate::normalize_public_origin(&o));
+                    current.phase = TsnetPhase::Running;
+                    current.auth_url = None;
+                    current.enable_url = None;
+                    current.detail = None;
+                    current.origin = normalized.clone();
+                    ready_origin = normalized;
+                }
+                "stopped" => {
+                    current.phase = TsnetPhase::Stopped;
+                }
+                "error" => {
+                    current.phase = TsnetPhase::Failed;
+                    current.detail = event.detail;
+                }
+                _ => {}
+            }
+        }
+        // Invoke callback off the reader thread so stop() joining reader can never deadlock on parent locks.
+        if let Some(origin) = ready_origin {
+            let callback = Arc::clone(&on_origin);
+            let _ = thread::Builder::new()
+                .name("droidbridge-tsnet-origin".to_owned())
+                .spawn(move || callback(origin));
+        }
+    }
+    if !stopping.load(Ordering::SeqCst) {
+        let mut current = status.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(current.phase, TsnetPhase::Stopped | TsnetPhase::Failed) {
+            current.phase = TsnetPhase::Failed;
+            if current.detail.is_none() {
+                current.detail = Some("tsnet helper exited unexpectedly".to_owned());
+            }
+        }
+    }
+}
+
+/// Removes the private `tsnet` state directory, ignoring `NotFound`.
+pub fn clear_tsnet_state(base: &Path) -> Result<(), std::io::Error> {
+    let dir = base.join("tsnet");
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn tsnet_state_dir(base: &Path) -> PathBuf {
+    base.join("tsnet")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TsnetPhase, TsnetStatus, read_events};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::AtomicBool,
+        mpsc,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn parses_helper_lifecycle_events_and_notifies_origin() {
+        let input = concat!(
+            "{\"event\":\"starting\",\"mode\":\"funnel\"}\n",
+            "{\"event\":\"needs_login\",\"mode\":\"funnel\",\"auth_url\":\"https://login.tailscale.com/a/xyz\"}\n",
+            "{\"event\":\"funnel_unavailable\",\"mode\":\"funnel\",\"origin\":\"https://droidbridge.tail123.ts.net\",\"enable_url\":\"https://login.tailscale.com/f/funnel?node=n123\",\"detail\":\"Funnel is not enabled\"}\n",
+            "{\"event\":\"running\",\"mode\":\"funnel\",\"origin\":\"https://droidbridge.tail123.ts.net/\"}\n",
+            "{\"event\":\"stopped\",\"mode\":\"funnel\"}\n",
+        );
+        let status = Arc::new(Mutex::new(TsnetStatus::default()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        read_events(
+            input.as_bytes(),
+            Arc::clone(&status),
+            stopping,
+            Arc::new(move |origin| {
+                let _ = tx.send(origin);
+            }),
+        );
+        let discovered = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(discovered, "https://droidbridge.tail123.ts.net");
+        let final_status = status.lock().unwrap().clone();
+        assert_eq!(final_status.phase, TsnetPhase::Stopped);
+        assert_eq!(
+            final_status.origin.as_deref(),
+            Some("https://droidbridge.tail123.ts.net")
+        );
+        assert_eq!(final_status.auth_url, None);
+    }
+
+    #[test]
+    fn unexpected_eof_marks_status_failed() {
+        let input = "{\"event\":\"starting\",\"mode\":\"funnel\"}\n";
+        let status = Arc::new(Mutex::new(TsnetStatus::default()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        read_events(
+            input.as_bytes(),
+            Arc::clone(&status),
+            stopping,
+            Arc::new(|_| {}),
+        );
+        let final_status = status.lock().unwrap().clone();
+        assert_eq!(final_status.phase, TsnetPhase::Failed);
+        assert!(final_status.detail.is_some());
+    }
+}

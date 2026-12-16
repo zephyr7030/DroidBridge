@@ -35,10 +35,12 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Remote access, while the owner has it on: requests that name its public origin are its.
 type RemoteSlot = Arc<RwLock<Option<Arc<OAuthServer>>>>;
+/// Loopback bearer token, present only while Local MCP is enabled.
+type TokenSlot = Arc<RwLock<Option<String>>>;
 
 pub struct McpListener {
     runtime: tokio::runtime::Runtime,
-    token: Arc<RwLock<String>>,
+    token: TokenSlot,
     remote: RemoteSlot,
 }
 
@@ -46,7 +48,7 @@ impl McpListener {
     /// Binds the IPv4 loopback endpoint and returns only once it accepts connections.
     pub fn start<H: McpHost + 'static>(
         port: u16,
-        token: String,
+        token: Option<String>,
         facade: McpFacade<H>,
     ) -> Result<Self, DomainError> {
         let listener = StdTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
@@ -56,7 +58,7 @@ impl McpListener {
 
     pub fn serve<H: McpHost + 'static>(
         listener: StdTcpListener,
-        token: String,
+        token: Option<String>,
         facade: McpFacade<H>,
     ) -> Result<Self, DomainError> {
         listener
@@ -97,7 +99,7 @@ impl McpListener {
         Ok(())
     }
 
-    pub fn set_token(&self, token: String) -> Result<(), DomainError> {
+    pub fn set_token(&self, token: Option<String>) -> Result<(), DomainError> {
         *self.token.write().map_err(|_| {
             DomainError::new(ErrorCode::InternalError, "MCP token slot is unavailable")
         })? = token;
@@ -106,6 +108,22 @@ impl McpListener {
 
     pub fn state(&self) -> &'static str {
         "running"
+    }
+
+    /// `running` only while Local MCP is enabled on this listener, `stopped` while it serves
+    /// remote access only, or `failed` if the token slot was poisoned.
+    pub fn local_state(&self) -> &'static str {
+        match self.token.read() {
+            Ok(slot) if slot.is_some() => "running",
+            Ok(_) => "stopped",
+            Err(_) => "failed",
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        let local_off = self.token.read().is_ok_and(|slot| slot.is_none());
+        let remote_off = self.remote.read().is_ok_and(|slot| slot.is_none());
+        local_off && remote_off
     }
 
     /// Closes the listening socket and every open exchange; admitted Runtime work is unaffected.
@@ -117,7 +135,7 @@ impl McpListener {
 async fn accept_loop<H: McpHost + 'static>(
     listener: tokio::net::TcpListener,
     facade: Arc<McpFacade<H>>,
-    token: Arc<RwLock<String>>,
+    token: TokenSlot,
     remote: RemoteSlot,
 ) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -158,7 +176,7 @@ async fn accept_loop<H: McpHost + 'static>(
 async fn respond<H: McpHost>(
     request: Request<Incoming>,
     facade: Arc<McpFacade<H>>,
-    token: Arc<RwLock<String>>,
+    token: TokenSlot,
     remote: RemoteSlot,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     // A poisoned slot serves no remote request rather than a stale configuration.
@@ -180,6 +198,10 @@ async fn respond<H: McpHost>(
     if let Some(remote) = remote {
         return Ok(respond_remote(request, &facade, &remote).await);
     }
+    // A poisoned or cleared token slot admits no local request.
+    let Some(accepted) = token.read().ok().and_then(|slot| slot.clone()) else {
+        return Ok(empty(StatusCode::NOT_FOUND));
+    };
     if request.uri().path() != "/mcp" {
         return Ok(empty(StatusCode::NOT_FOUND));
     }
@@ -204,8 +226,6 @@ async fn respond<H: McpHost>(
         Ok(Err(_)) => return Ok(empty(StatusCode::BAD_REQUEST)),
         Err(_) => return Ok(empty(StatusCode::REQUEST_TIMEOUT)),
     };
-    // A poisoned token slot admits nobody rather than a stale token.
-    let accepted = token.read().map(|token| token.clone()).unwrap_or_default();
     let response = facade
         .handle(
             McpRequest {
@@ -396,7 +416,7 @@ mod tests {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
         assert_eq!(served.state(), "running");
 
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
@@ -415,7 +435,7 @@ mod tests {
         assert_eq!(body["result"]["isError"], false);
 
         // Rotation replaces the accepted token for the very next request.
-        served.set_token(ROTATED.to_owned()).unwrap();
+        served.set_token(Some(ROTATED.to_owned())).unwrap();
         let refused = exchange(port, "/mcp", TOKEN, "tools/call", &call);
         assert!(
             refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
@@ -458,7 +478,7 @@ mod tests {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
         let records = crate::OAuthRecords {
             clients: Vec::new(),
             grants: vec![crate::OAuthGrant {
@@ -534,11 +554,78 @@ mod tests {
     }
 
     #[test]
+    fn remote_access_runs_without_local_mcp_and_refuses_loopback_calls() {
+        const ISSUED: &str = "Zr7mQ0vT3yLx8kN2bW5cJ9fH1dS4gA6eP0oU3iY7tRq";
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
+        let served = McpListener::serve(listener, None, facade).unwrap();
+        assert_eq!(served.local_state(), "stopped");
+        assert!(served.is_idle());
+
+        let records = crate::OAuthRecords {
+            clients: Vec::new(),
+            grants: vec![crate::OAuthGrant {
+                grant_id: "grant".to_owned(),
+                client_id: "client".to_owned(),
+                created_ms: 1,
+                access_hash: crate::oauth::token_hash(ISSUED),
+                access_expires_ms: u64::MAX,
+                refresh_hash: crate::oauth::token_hash("refresh"),
+                refresh_expires_ms: u64::MAX,
+                previous_refresh_hash: None,
+            }],
+        };
+        let remote = crate::OAuthServer::new(
+            crate::RemoteAccessConfig {
+                public_origin: "https://pad.example.xyz".to_owned(),
+                pin_salt: "salt".to_owned(),
+                pin_hash: crate::hash_pin(b"salt", "246813"),
+            },
+            records,
+            Arc::new(NoCommit),
+        )
+        .unwrap();
+        served.set_remote(Some(Arc::new(remote))).unwrap();
+        assert!(!served.is_idle());
+        assert_eq!(served.local_state(), "stopped");
+
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),
+        }});
+        let loopback = exchange(port, "/mcp", TOKEN, "tools/call", &call);
+        assert!(
+            loopback.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{loopback}"
+        );
+
+        let body = serde_json::to_string(&call).unwrap();
+        let admitted = raw(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: pad.example.xyz\r\nAuthorization: Bearer {ISSUED}\r\n\
+                 Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+                 MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: task_control\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(admitted.starts_with("HTTP/1.1 200 OK\r\n"), "{admitted}");
+
+        // Turning Local MCP on dynamically keeps the same listener and admits loopback calls.
+        served.set_token(Some(TOKEN.to_owned())).unwrap();
+        assert_eq!(served.local_state(), "running");
+        let own = exchange(port, "/mcp", TOKEN, "tools/call", &call);
+        assert!(own.starts_with("HTTP/1.1 200 OK\r\n"), "{own}");
+        served.stop();
+    }
+
+    #[test]
     fn a_silent_connection_is_closed_by_the_header_timeout() {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
 
         let mut silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         silent

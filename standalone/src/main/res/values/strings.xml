@@ -10,8 +10,8 @@
     <string name="agent_chatgpt_body">Connect ChatGPT on the web through the official OpenAI secure tunnel.</string>
     <string name="agent_local_mcp">Local MCP</string>
     <string name="agent_local_mcp_body">AI apps on this phone, or on a computer connected to it, use the local MCP endpoint.</string>
-    <string name="agent_other">Other agents</string>
-    <string name="agent_other_body">Not available yet.</string>
+    <string name="agent_other">Remote agents (Gemini, Claude, etc.)</string>
+    <string name="agent_other_body">Connect Gemini, Claude, and other OAuth agents with built-in Tailscale (no domain needed) or your own HTTPS tunnel.</string>
     <string name="autostart_confirm_body">If you allowed this app to start automatically or run in the background on that page, confirm it here. Android does not report this setting back to apps.</string>
     <string name="autostart_confirm_title">Did you allow autostart?</string>
     <string name="capabilities_enter">Enter DroidBridge</string>
@@ -29,7 +29,7 @@
     <string name="route_accessibility_body">No root. Limited features</string>
     <string name="route_badge_installed">Installed</string>
     <string name="route_shizuku">Shizuku</string>
-    <string name="route_shizuku_body">No root. Reactivate after each reboot</string>
+    <string name="route_shizuku_body">No root needed (also supports root-started Shizuku). Reactivate after reboot if non-root.</string>
     <string name="setup_choice_description">You can change these later in Settings</string>
     <string name="setup_choice_start">Next</string>
     <string name="setup_choice_title">Permissions and connection</string>
@@ -45,7 +45,7 @@
     <string name="updates_install_apk">Install update</string>
     <string name="updates_title">Updates</string>
     <string name="updates_up_to_date">Up to date</string>
-    <string name="welcome_description">A local execution bridge that lets an AI client operate this device through a small, explicit tool surface.</string>
+    <string name="welcome_description">Let local and remote AI agents operate this phone through a small, explicit tool surface.</string>
     <string name="welcome_start_setup">Start setup</string>
     <string name="updates_error_busy">Another operation is still active. Wait for it to finish, then try again.</string>
     <string name="updates_error_runtime">The runtime is unavailable. Check its status and diagnostics.</string>

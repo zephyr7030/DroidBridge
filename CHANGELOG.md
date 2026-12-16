@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.6.0
+
+### English
+- **Remote access (OAuth 2.1) on both App and Root editions**: the non-root App edition now ships the full OAuth 2.1 remote MCP connector (formerly Root-only) backed by a shared Rust `RemoteStore` and shared `RemoteAccessScreen`, with a one-tap 6-digit pairing PIN generator, foreground service protection, Shizuku keep-alive, and live status in Home and Agent Connections.
+- **Built-in Tailscale (`tsnet`) tunnel on both editions**: connect Gemini, Claude, and other OAuth agents with zero custom domain setup via **Public Funnel** (`https://<device>.<tailnet>.ts.net/mcp` with automatic HTTPS) or **Tailnet-only** mode, while keeping Android's single VPN slot free and retaining full support for custom external tunnels (Cloudflare Tunnel, reverse proxies, etc.).
+- **Decoupled local & remote listener**: remote access now runs cleanly even when Local MCP is turned off (refusing loopback static-token calls while serving authorized remote OAuth requests).
+- **Onboarding & split-ABI APKs**: first-launch setup now enables the **Remote agents (Gemini, Claude, etc.)** path directly into remote access configuration, refreshes Shizuku descriptions, and ships separate `arm64-v8a` and `x86_64` App APKs to keep download sizes compact.
+
+### 中文
+- **App 版与 Root 版全面支持 OAuth 2.1 远程访问**：非 Root App 版现已接入完整的 OAuth 2.1 远程 MCP 连接器（与 Root 版共用同一套 Rust `RemoteStore` 与共享 `RemoteAccessScreen`），新增一键生成 6 位配对码、前台服务与 Shizuku 保活，以及首页/智能体连接页实时状态展示。
+- **双端内置 Tailscale（`tsnet`）免域名隧道**：支持**公网 Funnel**（免购域名、自动签发 HTTPS 证书获得 `https://<device>.<tailnet>.ts.net/mcp`，适配 Gemini、Claude 等云端智能体）与**仅 Tailnet 内网**模式，且**不占用 Android 唯一 VPN 槽位**；同时完整保留自定义外部隧道（Cloudflare Tunnel、自建反代等）。
+- **本地 MCP 与远程监听解耦**：关闭本地 MCP 时远程访问仍可独立运行（拒绝本机 loopback 静态 token 请求，仅放行匹配公网 Host 的 OAuth/MCP 请求）。
+- **引导页同步与分 ABI 打包**：首次引导页正式启用**远程智能体（Gemini、Claude 等）**入口并直达远程访问配置，同步更新 Shizuku 引导文案；App 版改为分别发布 `arm64-v8a` 与 `x86_64` APK 以精简下载体积。
+
 ## 0.5.12
 
 ### English

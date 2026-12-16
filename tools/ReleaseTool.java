@@ -249,6 +249,10 @@ public final class ReleaseTool {
         return "droidbridge-" + version + "-arm64-v8a.apk";
     }
 
+    private static String apkX86_64Name(String version) {
+        return "droidbridge-" + version + "-x86_64.apk";
+    }
+
     private static String moduleName(String version) {
         return "droidbridge-magisk-" + version + ".zip";
     }
@@ -260,7 +264,7 @@ public final class ReleaseTool {
     /** The fixed, sorted file set one edition's release publishes besides SHA256SUMS.txt. */
     private static List<String> releaseFiles(String version, String edition) {
         List<String> names = new ArrayList<>(switch (edition) {
-            case "apk" -> List.of(apkName(version), "release.json", "release.json.sig", "THIRD_PARTY_NOTICES.txt");
+            case "apk" -> List.of(apkName(version), apkX86_64Name(version), "release.json", "release.json.sig", "THIRD_PARTY_NOTICES.txt");
             case "magisk" -> List.of(moduleName(version), "THIRD_PARTY_NOTICES.txt");
             default -> throw new IllegalStateException("edition must be apk or magisk");
         });
@@ -502,10 +506,13 @@ public final class ReleaseTool {
         verifySums(dist, releaseFiles(version, "apk"));
 
         Path apk = dist.resolve(apkName(version));
-        verifyApkNative(apk, "app");
+        Path apkX86_64 = dist.resolve(apkX86_64Name(version));
+        verifyApkNative(apk, "app-arm64");
+        verifyApkNative(apkX86_64, "app-x86_64");
         if (mode == Mode.UNSIGNED) {
             requireUnsignedApk(apk);
-            System.out.println("PASS APK carries no signature");
+            requireUnsignedApk(apkX86_64);
+            System.out.println("PASS APKs carry no signature");
         }
         System.out.println("RESULT PASS verify-release " + mode.name().toLowerCase());
     }
@@ -513,8 +520,10 @@ public final class ReleaseTool {
     private static void verifyApkNative(Path apk, String edition) throws IOException {
         Map<String, Integer> machines = switch (edition) {
             case "app" -> Map.of("arm64-v8a", 183, "x86_64", 62);
+            case "app-arm64" -> Map.of("arm64-v8a", 183);
+            case "app-x86_64" -> Map.of("x86_64", 62);
             case "root" -> Map.of("arm64-v8a", 183);
-            default -> throw new IllegalStateException("native edition must be app or root");
+            default -> throw new IllegalStateException("native edition must be app, app-arm64, app-x86_64, or root");
         };
         TreeSet<String> abis = new TreeSet<>();
         try (ZipFile zip = new ZipFile(apk.toFile())) {
@@ -539,9 +548,9 @@ public final class ReleaseTool {
                 check(actualMachine == machine, "ELF machine matches " + entry.getName());
             }
             check(abis.equals(new TreeSet<>(machines.keySet())), "exact native ABI set " + machines.keySet());
-            if (edition.equals("app")) {
+            if (edition.startsWith("app")) {
                 for (String abi : abis) {
-                    for (String library : List.of("libapp_native.so", "libdroidbridge_exec_guard.so")) {
+                    for (String library : List.of("libapp_native.so", "libdroidbridge_exec_guard.so", "libdroidbridge_tsnet.so")) {
                         check(zip.getEntry("lib/" + abi + "/" + library) != null,
                                 "App carries " + abi + "/" + library);
                     }
@@ -588,7 +597,7 @@ public final class ReleaseTool {
         verifySums(dist, releaseFiles(version, "magisk"));
         try (ZipFile zip = new ZipFile(dist.resolve(moduleName(version)).toFile())) {
             for (String binary : List.of("bin/droidbridged", "bin/droidbridge-supervisor", "bin/droidbridge-exec-guard",
-                    "customize.sh", "service.sh", "uninstall.sh", "frontend.sh", "frontend.apk")) {
+                    "bin/droidbridge-tsnet", "customize.sh", "service.sh", "uninstall.sh", "frontend.sh", "frontend.apk")) {
                 check(zip.getEntry(binary) != null, "module carries " + binary);
             }
             check(moduleProp(config, version).equals(entryText(zip, "module.prop")), "module.prop names this release and its updateJson");
