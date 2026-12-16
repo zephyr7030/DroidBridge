@@ -45,7 +45,7 @@
 |---|---|---|
 | **ChatGPT** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
 | **本地 MCP** | 同一台手机上的智能体，或通过 `adb forward` 连接的电脑 | `127.0.0.1:8765/mcp`（Root 版为 8766 端口）上的 Streamable HTTP，使用 Bearer 令牌。 |
-| **远程访问**（Root 版） | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 你自己的隧道（例如 Cloudflare Tunnel）通到本地 MCP 端口。每个智能体用 PIN 授权一次，得到自己可单独吊销的令牌。 |
+| **远程访问** | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用 PIN 授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
 ## 智能体能做什么
 
 | 工具 | 覆盖范围 |
@@ -111,7 +111,7 @@
 | 看屏幕 / 点击 / 输入 | 无障碍服务 | ✓（输入：仅 ASCII¹） | ✓ |
 | 截屏 | 屏幕捕获授权 | ✓ | ✓ |
 | 通知 | 通知使用权 | 通知使用权 | ✓ |
-| Shell 命令 | 应用身份 | 应用和 Shell 身份 | Root 身份 |
+| Shell 命令 | 应用身份 | 应用和 Shell 身份（Shizuku 以 Root 启动时为 Root） | Root 身份 |
 | 抓包 / 注入 | — | — | ✓ |
 | 后台保活 | 电池与自启动设置 | 保持到下次重启 | 独立运行，重启后自动恢复 |
 
@@ -121,7 +121,7 @@
 
 ## 系统要求
 
-- Android 13 到 17，**arm64-v8a** 设备。卓爱桥 App 还带有 **x86_64** 库，可在 x86_64 模拟器上运行；Root 版仅支持 arm64-v8a。
+- Android 13 到 17，**arm64-v8a** 设备（模拟器与 ChromeOS 可使用独立的 **x86_64** APK）；Root 版仅支持 arm64-v8a。
 - 连接 ChatGPT：需要支持网页开发者模式的套餐（Plus 及以上），以及在 OpenAI 平台创建的安全隧道和 Runtime API Key。
 - 可选：[Shizuku](https://shizuku.rikka.app/)，以及 [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU) 或 [APatch](https://github.com/bmax121/APatch)，用于 Root 版。
 
@@ -129,7 +129,7 @@
 
 **卓爱桥**
 
-1. 在[最新版本](https://github.com/zephyr7030/DroidBridge/releases/latest)（标签 `apk-v<版本>`）下载 `droidbridge-<版本>-arm64-v8a.apk` 并安装。文件名沿用旧名：这个 APK 同时包含 arm64-v8a 和 x86_64 库，两种设备都能安装。
+1. 在[最新版本](https://github.com/zephyr7030/DroidBridge/releases/latest)（标签 `apk-v<版本>`）按设备架构下载并安装：ARM64 手机下载 `droidbridge-<版本>-arm64-v8a.apk`，x86_64 设备或模拟器下载 `droidbridge-<版本>-x86_64.apk`。
 2. 打开卓爱桥，首次启动引导会让你选择智能体类型，并逐项完成权限设置。
 
 版本附带 `SHA256SUMS.txt` 和签名的 `release.json`，App 的 **更新** 页会用签名校验自身更新。
@@ -150,12 +150,23 @@
    再在 [ChatGPT 插件页](https://chatgpt.com/plugins) 点 **添加 → 创建 MCP 应用**，用你的隧道连接，认证选 **无**。App 页面上有这两个页面的链接。
 4. 让 ChatGPT 使用卓爱桥，第一次调用会显示在 App 里。
 
-## 连接 Gemini 等远程智能体（Root 版）
+## 连接 Gemini 等远程智能体
 
-1. 用你自己的 HTTPS 地址接到手机，例如在自己的域名上建一条 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)，服务地址填 `http://127.0.0.1:8766`，不要改写 Host 头。
-2. 开启 **本地 MCP**，再打开 **智能体连接 → 远程访问**，填入地址（例如 `https://phone.example.com`）和 6 到 64 个字符的 PIN，保存。
-3. 在智能体里添加连接器，地址填页面上显示的 **连接器地址**（`https://phone.example.com/mcp`）。它会在你的地址上打开授权页，输入 PIN 即可。
-4. 已授权的智能体会列在这个页面上，显示最近一次调用，每个都可以单独吊销。连续输错 5 次 PIN 会锁定授权 15 分钟。
+**卓爱桥**与 **Root 版**均支持远程访问，且无需开启**本地 MCP**。
+
+**方式一：内置 Tailscale（推荐，无需自有域名或安装 Tailscale App）：**
+
+1. 打开 **智能体连接 → 远程访问**，云端智能体（如 Gemini）选择 **Tailscale Funnel（公网 HTTPS）**，仅限同一 Tailnet 内的智能体选择 **仅 Tailnet**。内置节点在用户空间运行，不占用 Android 的 VPN 槽位。
+2. 首次配置会自动生成 6 位配对码（也可重新生成或自定义）。保存后登录 Tailscale 账号，如提示未启用 Funnel 按引导一键启用即可。
+3. 在智能体里添加连接器，填入页面显示的**连接器地址**（`https://<设备>.<tailnet>.ts.net/mcp`），在打开的授权页输入配对码即可。
+
+**方式二：自定义外部隧道（例如 Cloudflare Tunnel）：**
+
+1. 用你自己的 HTTPS 地址接到手机（例如在自有域名上配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)），服务地址填 `http://127.0.0.1:8765`（Root 版为 `8766`），不要改写 `Host` 头。
+2. 打开 **智能体连接 → 远程访问**，选择 **自定义外部隧道**，填入公网 HTTPS 地址（例如 `https://phone.example.com`），使用或修改配对码后保存。
+3. 在智能体里添加页面显示的**连接器地址**（`https://phone.example.com/mcp`），在授权页输入配对码即可。
+
+已授权的智能体会列在这个页面上，显示最近一次调用，每个都可以单独吊销。连续输错 5 次配对码会锁定授权 15 分钟。
 
 ## 连接本地智能体
 
@@ -194,14 +205,14 @@
 - 智能体获得的权限**恰好**等于你在手机上授予的权限，没有额外的远程权限层可能配错。请只连接你信任的智能体。
 - ChatGPT 隧道只通过 TLS 与 `api.openai.com` 通信，使用固定的 WebPKI 根证书库。
 - 本地 MCP 只监听本机回环地址，必须携带令牌。
-- 远程访问（Root 版）只服务你配置的地址，那里不接受本地令牌；智能体在你输入 PIN 后获得自己的令牌，手机上只保存 PIN 和令牌的哈希。访问令牌有效 1 小时，刷新令牌 30 天；同一个刷新令牌被用两次时，会吊销该智能体。
+- 远程访问只服务你配置的地址（或内置 Tailscale 分配的主机名；内置节点运行在用户空间，不占用系统 VPN 槽位），那里不接受本地令牌；智能体在你输入配对码后获得自己的令牌，手机上只保存配对码和令牌的哈希。访问令牌有效 1 小时，刷新令牌 30 天；同一个刷新令牌被用两次时，会吊销该智能体。
 - 系统 `input` 命令无法输入的文字（例如中文、Emoji）会通过剪贴板粘贴：写入时标记为敏感内容，粘贴后恢复你原来的剪贴板。
 
 发现安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 从源码构建
 
-构建需要固定版本的工具链（JDK 17、Android SDK 37、NDK 29、Rust 1.98），目前脚本面向 Windows + PowerShell 7：
+构建需要固定版本的工具链（JDK 17、Android SDK 37、NDK 29、Rust 1.98、Go 1.27.5），目前脚本面向 Windows + PowerShell 7：
 
 ```bash
 ./gradlew :standalone:assembleDebug :root-frontend:assembleDebugMagiskModule
@@ -227,4 +238,4 @@ ChromeOS 所需的 x86_64 版本，以及更新失败诊断。
 
 卓爱桥以 [Apache License 2.0](LICENSE) 授权。第三方组件及其许可证见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
 
-卓爱桥是独立项目，与 OpenAI、Anthropic、Google、Magisk、Shizuku 均无隶属或背书关系。文中产品名称归各自所有者所有。
+卓爱桥是独立项目，与 OpenAI、Anthropic、Google、Tailscale、Magisk、Shizuku 均无隶属或背书关系。文中产品名称归各自所有者所有。

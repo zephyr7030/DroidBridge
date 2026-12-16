@@ -27,6 +27,7 @@ adb shell dumpsys activity exit-info com.droidbridge.standalone
 | `rust/crates/app_native` | JNI library for the App-hosted Runtime and the ChatGPT tunnel client |
 | `rust/crates/daemon`, `supervisor` | The root daemon and its supervisor shipped in the Magisk module |
 | `rust/crates/contract`, `domain`, `persistence` | Public contract, admission rules and the canonical store |
+| `go/tsnet-helper/` | Embedded Tailscale (`tsnet`) helper binary for Remote Access |
 | `magisk/` | Magisk module scripts and the framework helper sources |
 | `tools/` | Release tooling, notice generation and toolchain checks |
 
@@ -35,7 +36,7 @@ adb shell dumpsys activity exit-info com.droidbridge.standalone
 The toolchain is pinned. On Windows with PowerShell 7:
 
 1. Install JDK 17, the Android SDK (platform 37, Build Tools 36.0.0, NDK 29.0.14206865,
-   CMake 3.31.6), Rust 1.98.0 and `cargo-ndk` 4.1.2.
+   CMake 3.31.6), Rust 1.98.0, `cargo-ndk` 4.1.2 and Go 1.27.5.
 2. Set `sdk.dir` in `local.properties`.
 3. Build libpcap once: `pwsh tools/build-libpcap.ps1`.
 4. Check the toolchain: `pwsh tools/check-toolchain.ps1`.
