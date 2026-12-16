@@ -15,6 +15,7 @@ internal object NativeRuntime {
     external fun nativeTunnelState(): String?
     external fun nativeTunnelLastCall(): Long
     external fun nativeTunnelLastError(): String?
+    external fun nativeTunnelDiagnostics(): String?
     external fun nativeMaintenanceState(canonicalBase: String): String?
     external fun nativeResetRuntimeHostToApk(canonicalBase: String): String?
     external fun nativeResetRuntimeData(canonicalBase: String): String?

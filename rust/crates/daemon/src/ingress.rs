@@ -7,7 +7,8 @@ use crate::settings::{
     RemoteSettings, SettingsStore, TunnelSettings, valid_api_key, valid_tunnel_id,
 };
 use runtime::{
-    McpFacade, McpHost, McpListener, OAuthServer, RemoteAccessConfig, TunnelClient, TunnelRuntime,
+    McpFacade, McpHost, McpListener, OAuthServer, RemoteAccessConfig, TunnelClient,
+    TunnelDiagnostics, TunnelRuntime,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -25,6 +26,7 @@ pub(crate) struct DaemonIngress<H> {
     listener_failed: bool,
     tunnel: Option<(TunnelRuntime, TunnelSettings)>,
     tunnel_failed: bool,
+    tunnel_diagnostics: TunnelDiagnostics,
     remote: Option<(Arc<OAuthServer>, RemoteAccessConfig)>,
     remote_failed: bool,
 }
@@ -40,6 +42,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
             listener_failed: false,
             tunnel: None,
             tunnel_failed: false,
+            tunnel_diagnostics: TunnelDiagnostics::new(),
             remote: None,
             remote_failed: false,
         }
@@ -489,7 +492,10 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
                 )
                 .map_err(|_| ())
             })
-            .and_then(|client| TunnelRuntime::start(client).map_err(|_| ()));
+            .and_then(|client| {
+                TunnelRuntime::start_with_diagnostics(client, self.tunnel_diagnostics.clone())
+                    .map_err(|_| ())
+            });
         match started {
             Ok(tunnel) => self.tunnel = Some((tunnel, settings)),
             Err(()) => self.tunnel_failed = true,
@@ -501,6 +507,17 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
             listener.stop();
         }
         self.listener_failed = false;
+    }
+
+    pub(crate) fn tunnel_diagnostics(&self) -> Value {
+        match &self.tunnel {
+            Some((tunnel, _)) => tunnel.diagnostics_snapshot(),
+            None => self.tunnel_diagnostics.snapshot(
+                if self.tunnel_failed { "failed" } else { "stopped" },
+                0,
+                None,
+            ),
+        }
     }
 
     fn stop_tunnel(&mut self) {

@@ -369,6 +369,7 @@ impl Daemon {
         {
             snapshot["status"] = result.clone();
         }
+        snapshot["tunnel"] = self.ingress().tunnel_diagnostics();
         snapshot
     }
 

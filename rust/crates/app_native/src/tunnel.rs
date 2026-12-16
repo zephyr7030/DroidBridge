@@ -6,10 +6,16 @@ use jni::{
     objects::{JClass, JString},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong, jstring},
 };
-use runtime::{TunnelClient, TunnelError, TunnelRuntime, validate_tunnel_credentials};
-use std::{ptr, sync::Mutex};
+use runtime::{
+    TunnelClient, TunnelDiagnostics, TunnelError, TunnelRuntime, validate_tunnel_credentials,
+};
+use std::{
+    ptr,
+    sync::{LazyLock, Mutex},
+};
 
 static TUNNEL: Mutex<Option<TunnelRuntime>> = Mutex::new(None);
+static TUNNEL_DIAGNOSTICS: LazyLock<TunnelDiagnostics> = LazyLock::new(TunnelDiagnostics::new);
 
 fn tunnel_slot() -> Result<std::sync::MutexGuard<'static, Option<TunnelRuntime>>, TunnelError> {
     TUNNEL.lock().map_err(|_| TunnelError::RuntimeUnavailable)
@@ -35,7 +41,10 @@ fn start_tunnel(
     let facade = kotlin_facade(product_version.clone())
         .map_err(|_| TunnelError::InvalidConfig("MCP product version is invalid"))?;
     let client = TunnelClient::new(facade, &tunnel_id, &api_key, &product_version)?;
-    *slot = Some(TunnelRuntime::start(client)?);
+    *slot = Some(TunnelRuntime::start_with_diagnostics(
+        client,
+        TUNNEL_DIAGNOSTICS.clone(),
+    )?);
     Ok(())
 }
 
@@ -158,4 +167,27 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
         .ok()
         .and_then(|slot| slot.as_ref().map(TunnelRuntime::last_call_epoch_ms))
         .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeTunnelDiagnostics(
+    mut env: EnvUnowned,
+    _class: JClass,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            let snapshot = match tunnel_slot() {
+                Ok(slot) => match slot.as_ref() {
+                    Some(tunnel) => tunnel.diagnostics_snapshot(),
+                    None => TUNNEL_DIAGNOSTICS.snapshot("stopped", 0, None),
+                },
+                Err(_) => TUNNEL_DIAGNOSTICS.snapshot("failed", 0, None),
+            };
+            Ok(owned.new_string(snapshot.to_string())?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
 }

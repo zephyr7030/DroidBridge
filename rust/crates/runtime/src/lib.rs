@@ -44,7 +44,9 @@ pub use network::*;
 pub use oauth::*;
 pub use ports::*;
 pub use state::*;
-pub use tunnel::{TunnelClient, TunnelError, TunnelRuntime, validate_tunnel_credentials};
+pub use tunnel::{
+    TunnelClient, TunnelDiagnostics, TunnelError, TunnelRuntime, validate_tunnel_credentials,
+};
 pub use vertical::*;
 pub use visual::*;
 pub use visual_input::*;

@@ -333,6 +333,9 @@ internal class RuntimeHostController(
         } else {
             null
         }
+        val tunnel = runCatching {
+            NativeRuntime.nativeTunnelDiagnostics()?.let { Json.parseToJsonElement(it).jsonObject }
+        }.getOrNull()
         return buildJsonObject {
             put("schema_version", 1)
             put("session", buildJsonObject {
@@ -341,6 +344,7 @@ internal class RuntimeHostController(
                 if (!session.started) put("start_failure", session.startFailure)
             })
             status?.let { put("status", it) }
+            tunnel?.let { put("tunnel", it) }
         }.toString()
     }
 

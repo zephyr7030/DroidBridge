@@ -8,8 +8,9 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, hash_map::DefaultHasher},
+    collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
     fmt,
     hash::{Hash, Hasher},
     sync::{
@@ -51,6 +52,328 @@ const HEADER_WIRE_VERSION: &str = "x-tunnel-client-wire-protocol-version";
 const HEADER_INSTANCE_ID: &str = "x-tunnel-client-instance-id";
 const HEADER_SERVER_INFO: &str = "x-tunnel-mcp-server-info";
 const HEADER_SHARD_TOKEN: &str = "x-tunnel-shard-token";
+const DIAGNOSTICS_EVENT_LIMIT: usize = 64;
+
+#[derive(Clone, Debug, Default)]
+pub struct TunnelDiagnostics {
+    inner: Arc<Mutex<TunnelDiagnosticsState>>,
+}
+
+#[derive(Debug, Default)]
+struct TunnelDiagnosticsState {
+    instance_id_prefix: Option<String>,
+    started_at_ms: Option<i64>,
+    last_poll_at_ms: Option<i64>,
+    last_poll_status: Option<u16>,
+    polls_ok: u64,
+    polls_commands: u64,
+    polls_error: u64,
+    handle_tunnel_entered: u64,
+    responses_ok: u64,
+    responses_error: u64,
+    commands_dropped: u64,
+    events: VecDeque<TunnelDiagnosticEvent>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TunnelDiagnosticEvent {
+    at_ms: i64,
+    kind: &'static str,
+    instance_id_prefix: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rpc_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempts: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backoff_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+impl TunnelDiagnostics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn push(&self, mut mutate: impl FnMut(&mut TunnelDiagnosticsState), event: Option<TunnelDiagnosticEvent>) {
+        if let Ok(mut state) = self.inner.lock() {
+            mutate(&mut state);
+            if let Some(event) = event {
+                if state.events.len() >= DIAGNOSTICS_EVENT_LIMIT {
+                    state.events.pop_front();
+                }
+                state.events.push_back(event);
+            }
+        }
+    }
+
+    fn event(kind: &'static str, instance_id: Uuid) -> TunnelDiagnosticEvent {
+        TunnelDiagnosticEvent {
+            at_ms: now_epoch_ms(),
+            kind,
+            instance_id_prefix: instance_prefix(instance_id),
+            request_ref: None,
+            rpc_method: None,
+            http_status: None,
+            command_count: None,
+            attempts: None,
+            elapsed_ms: None,
+            backoff_ms: None,
+            error: None,
+            reason: None,
+        }
+    }
+
+    fn record_started(&self, instance_id: Uuid) {
+        let event = Self::event("started", instance_id);
+        let at = event.at_ms;
+        let prefix = event.instance_id_prefix.clone();
+        self.push(
+            |state| {
+                state.instance_id_prefix = Some(prefix.clone());
+                state.started_at_ms = Some(at);
+            },
+            Some(event),
+        );
+    }
+
+    fn record_stopped(&self, instance_id: Uuid) {
+        let event = Self::event("stopped", instance_id);
+        self.push(|_| {}, Some(event));
+    }
+
+    fn record_poll_ok(
+        &self,
+        instance_id: Uuid,
+        status: u16,
+        command_count: usize,
+        elapsed: Duration,
+        became_ready: bool,
+    ) {
+        let now = now_epoch_ms();
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        if became_ready {
+            let mut ready_event = Self::event("poll_ready", instance_id);
+            ready_event.at_ms = now;
+            ready_event.http_status = Some(status);
+            ready_event.elapsed_ms = Some(elapsed_ms);
+            self.push(|_| {}, Some(ready_event));
+        }
+        let commands_event = if command_count > 0 {
+            let mut event = Self::event("poll_commands", instance_id);
+            event.at_ms = now;
+            event.http_status = Some(status);
+            event.command_count = Some(command_count);
+            event.elapsed_ms = Some(elapsed_ms);
+            Some(event)
+        } else {
+            None
+        };
+        self.push(
+            |state| {
+                state.polls_ok = state.polls_ok.saturating_add(1);
+                state.polls_commands = state.polls_commands.saturating_add(command_count as u64);
+                state.last_poll_at_ms = Some(now);
+                state.last_poll_status = Some(status);
+            },
+            commands_event,
+        );
+    }
+
+    fn record_poll_error(
+        &self,
+        instance_id: Uuid,
+        error: &TunnelError,
+        elapsed: Duration,
+        backoff: Duration,
+    ) {
+        let now = now_epoch_ms();
+        let status = match error {
+            TunnelError::ControlPlaneStatus { status, .. } => Some(*status),
+            _ => None,
+        };
+        let mut event = Self::event("poll_error", instance_id);
+        event.at_ms = now;
+        event.http_status = status;
+        event.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        event.backoff_ms = Some(u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX));
+        event.error = Some(error.token());
+        event.reason = error.holds_tunnel().then_some("holds_tunnel");
+        self.push(
+            |state| {
+                state.polls_error = state.polls_error.saturating_add(1);
+                state.last_poll_at_ms = Some(now);
+                state.last_poll_status = status;
+            },
+            Some(event),
+        );
+    }
+
+    fn record_command_received(
+        &self,
+        instance_id: Uuid,
+        request_id: &str,
+        rpc_method: Option<String>,
+    ) {
+        let mut event = Self::event("command_received", instance_id);
+        event.request_ref = Some(redacted_ref(request_id));
+        event.rpc_method = rpc_method;
+        self.push(|_| {}, Some(event));
+    }
+
+    fn record_handle_enter(&self, instance_id: Uuid, request_id: &str, rpc_method: Option<String>) {
+        let mut event = Self::event("handle_tunnel_enter", instance_id);
+        event.request_ref = Some(redacted_ref(request_id));
+        event.rpc_method = rpc_method;
+        self.push(
+            |state| {
+                state.handle_tunnel_entered = state.handle_tunnel_entered.saturating_add(1);
+            },
+            Some(event),
+        );
+    }
+
+    fn record_handle_exit(
+        &self,
+        instance_id: Uuid,
+        request_id: &str,
+        status: u16,
+        elapsed: Duration,
+    ) {
+        let mut event = Self::event("handle_tunnel_exit", instance_id);
+        event.request_ref = Some(redacted_ref(request_id));
+        event.http_status = Some(status);
+        event.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        self.push(|_| {}, Some(event));
+    }
+
+    fn record_response_posted(
+        &self,
+        instance_id: Uuid,
+        request_id: &str,
+        status: u16,
+        attempts: usize,
+        elapsed: Duration,
+    ) {
+        let mut event = Self::event("response_posted", instance_id);
+        event.request_ref = Some(redacted_ref(request_id));
+        event.http_status = Some(status);
+        event.attempts = Some(attempts);
+        event.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        self.push(
+            |state| {
+                state.responses_ok = state.responses_ok.saturating_add(1);
+            },
+            Some(event),
+        );
+    }
+
+    fn record_response_failed(
+        &self,
+        instance_id: Uuid,
+        request_id: &str,
+        error: &TunnelError,
+        attempts: usize,
+        elapsed: Duration,
+    ) {
+        let mut event = Self::event("response_failed", instance_id);
+        event.request_ref = Some(redacted_ref(request_id));
+        event.http_status = match error {
+            TunnelError::ControlPlaneStatus { status, .. } => Some(*status),
+            _ => None,
+        };
+        event.attempts = Some(attempts);
+        event.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        event.error = Some(error.token());
+        self.push(
+            |state| {
+                state.responses_error = state.responses_error.saturating_add(1);
+            },
+            Some(event),
+        );
+    }
+
+    fn record_command_dropped(
+        &self,
+        instance_id: Uuid,
+        request_id: Option<&str>,
+        reason: &'static str,
+    ) {
+        let mut event = Self::event("command_dropped", instance_id);
+        event.request_ref = request_id.map(redacted_ref);
+        event.reason = Some(reason);
+        self.push(
+            |state| {
+                state.commands_dropped = state.commands_dropped.saturating_add(1);
+            },
+            Some(event),
+        );
+    }
+
+    /// A secret-free snapshot suitable for diagnostic exports: never includes credentials, tunnel
+    /// IDs, shard tokens, raw request IDs or MCP payloads.
+    pub fn snapshot(
+        &self,
+        state_name: &str,
+        last_call_epoch_ms: i64,
+        last_error: Option<String>,
+    ) -> Value {
+        let Ok(state) = self.inner.lock() else {
+            return json!({"schema_version": 1, "state": state_name, "events": []});
+        };
+        let mut object = serde_json::Map::new();
+        object.insert("schema_version".to_owned(), Value::from(1));
+        object.insert("state".to_owned(), Value::from(state_name));
+        if let Some(prefix) = &state.instance_id_prefix {
+            object.insert("instance_id_prefix".to_owned(), Value::from(prefix.clone()));
+        }
+        if let Some(started_at_ms) = state.started_at_ms {
+            object.insert("started_at_ms".to_owned(), Value::from(started_at_ms));
+        }
+        if let Some(last_poll_at_ms) = state.last_poll_at_ms {
+            object.insert("last_poll_at_ms".to_owned(), Value::from(last_poll_at_ms));
+        }
+        if let Some(last_poll_status) = state.last_poll_status {
+            object.insert("last_poll_status".to_owned(), Value::from(last_poll_status));
+        }
+        if last_call_epoch_ms > 0 {
+            object.insert(
+                "last_call_epoch_ms".to_owned(),
+                Value::from(last_call_epoch_ms),
+            );
+        }
+        if let Some(last_error) = last_error {
+            object.insert("last_error".to_owned(), Value::from(last_error));
+        }
+        object.insert(
+            "counters".to_owned(),
+            json!({
+                "polls_ok": state.polls_ok,
+                "polls_commands": state.polls_commands,
+                "polls_error": state.polls_error,
+                "handle_tunnel_entered": state.handle_tunnel_entered,
+                "responses_ok": state.responses_ok,
+                "responses_error": state.responses_error,
+                "commands_dropped": state.commands_dropped,
+            }),
+        );
+        object.insert(
+            "events".to_owned(),
+            serde_json::to_value(&state.events).unwrap_or_else(|_| Value::Array(Vec::new())),
+        );
+        Value::Object(object)
+    }
+}
 
 /// The tunnel's HTTP transport carries the Runtime's one pinned Rustls configuration (S-NET-002)
 /// instead of reqwest's default policy. The default is the Android platform verifier, whose
@@ -157,10 +480,20 @@ pub struct TunnelRuntime {
     failed: Arc<AtomicBool>,
     last_call_epoch_ms: Arc<AtomicI64>,
     last_error: Arc<Mutex<Option<String>>>,
+    instance_id: Uuid,
+    diagnostics: TunnelDiagnostics,
 }
 
 impl TunnelRuntime {
     pub fn start<H: McpHost + 'static>(client: TunnelClient<H>) -> Result<Self, TunnelError> {
+        Self::start_with_diagnostics(client, TunnelDiagnostics::new())
+    }
+
+    pub fn start_with_diagnostics<H: McpHost + 'static>(
+        mut client: TunnelClient<H>,
+        diagnostics: TunnelDiagnostics,
+    ) -> Result<Self, TunnelError> {
+        client.diagnostics = diagnostics.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("droidbridge-tunnel")
@@ -174,6 +507,8 @@ impl TunnelRuntime {
         let refused = Arc::clone(&failed);
         let last_call_epoch_ms = Arc::clone(&client.last_call_epoch_ms);
         let last_error = Arc::clone(&client.last_error);
+        let instance_id = client.instance_id;
+        diagnostics.record_started(instance_id);
         runtime.spawn(async move { client.run(receiver, readiness, refused).await });
         Ok(Self {
             runtime,
@@ -182,7 +517,17 @@ impl TunnelRuntime {
             failed,
             last_call_epoch_ms,
             last_error,
+            instance_id,
+            diagnostics,
         })
+    }
+
+    pub fn diagnostics_snapshot(&self) -> Value {
+        self.diagnostics.snapshot(
+            self.state(),
+            self.last_call_epoch_ms(),
+            self.last_error(),
+        )
     }
 
     pub fn state(&self) -> &'static str {
@@ -206,6 +551,7 @@ impl TunnelRuntime {
     }
 
     pub fn stop(self) {
+        self.diagnostics.record_stopped(self.instance_id);
         let _ = self.shutdown.send(true);
         self.runtime.shutdown_timeout(Duration::from_secs(2));
     }
@@ -290,6 +636,7 @@ pub struct TunnelClient<H> {
     post_timeout: Duration,
     last_call_epoch_ms: Arc<AtomicI64>,
     last_error: Arc<Mutex<Option<String>>>,
+    diagnostics: TunnelDiagnostics,
 }
 
 impl<H> Clone for TunnelClient<H> {
@@ -304,6 +651,7 @@ impl<H> Clone for TunnelClient<H> {
             post_timeout: self.post_timeout,
             last_call_epoch_ms: Arc::clone(&self.last_call_epoch_ms),
             last_error: Arc::clone(&self.last_error),
+            diagnostics: self.diagnostics.clone(),
         }
     }
 }
@@ -403,6 +751,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             post_timeout: RESPONSE_POST_TIMEOUT,
             last_call_epoch_ms: Arc::new(AtomicI64::new(0)),
             last_error: Arc::new(Mutex::new(None)),
+            diagnostics: TunnelDiagnostics::new(),
         })
     }
 
@@ -471,19 +820,30 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                 }
                 result = self.poll_once() => result,
             };
-            let (received_at, batch) = match poll {
+            let (received_at, status, batch) = match poll {
                 Ok(result) => {
                     failure_count = 0;
                     refused.store(false, Ordering::SeqCst);
-                    ready.store(true, Ordering::SeqCst);
+                    let became_ready = !ready.swap(true, Ordering::SeqCst);
                     self.record_error(None, poll_started.elapsed());
+                    self.diagnostics.record_poll_ok(
+                        self.instance_id,
+                        result.1,
+                        result.2.len(),
+                        poll_started.elapsed(),
+                        became_ready,
+                    );
                     result
                 }
                 Err(error) => {
-                    self.record_error(Some(&error), poll_started.elapsed());
+                    let elapsed = poll_started.elapsed();
+                    self.record_error(Some(&error), elapsed);
                     if error.holds_tunnel() {
                         stop_commands(&mut commands).await;
                     }
+                    let delay = self.next_delay(&error, failure_count.saturating_add(1));
+                    self.diagnostics
+                        .record_poll_error(self.instance_id, &error, elapsed, delay);
                     if !self
                         .hold(&error, &ready, &refused, &mut failure_count, &mut shutdown)
                         .await
@@ -494,6 +854,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                     continue;
                 }
             };
+            let _ = status;
             for command in batch {
                 let client = self.clone();
                 let permits = Arc::clone(&permits);
@@ -504,6 +865,17 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                     client.process_command(command, received_at).await
                 });
             }
+        }
+    }
+
+    fn next_delay(&self, error: &TunnelError, next_failure_count: u32) -> Duration {
+        let backoff = retry_delay(next_failure_count, self.instance_id, error.retry_after());
+        if error.holds_tunnel() {
+            OPERATOR_RETRY
+        } else if error.poll_retryable() {
+            backoff
+        } else {
+            UNEXPECTED_STATUS_RETRY.max(backoff)
         }
     }
 
@@ -519,14 +891,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
     ) -> bool {
         ready.store(false, Ordering::SeqCst);
         *failure_count = failure_count.saturating_add(1);
-        let backoff = retry_delay(*failure_count, self.instance_id, error.retry_after());
-        let delay = if error.holds_tunnel() {
-            OPERATOR_RETRY
-        } else if error.poll_retryable() {
-            backoff
-        } else {
-            UNEXPECTED_STATUS_RETRY.max(backoff)
-        };
+        let delay = self.next_delay(error, *failure_count);
         refused.store(!error.poll_retryable(), Ordering::SeqCst);
         tokio::select! {
             changed = shutdown.changed() => !(changed.is_err() || *shutdown.borrow()),
@@ -541,7 +906,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         }
     }
 
-    async fn poll_once(&self) -> Result<(Instant, Vec<Value>), TunnelError> {
+    async fn poll_once(&self) -> Result<(Instant, u16, Vec<Value>), TunnelError> {
         let mut poll_url = self.poll_url.clone();
         poll_url
             .query_pairs_mut()
@@ -557,7 +922,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         let received_at = Instant::now();
         let status = response.status().as_u16();
         if status == 204 {
-            return Ok((received_at, Vec::new()));
+            return Ok((received_at, status, Vec::new()));
         }
         if status != 200 {
             return Err(status_error(&response));
@@ -566,27 +931,54 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         let envelope: PollEnvelope = serde_json::from_slice(&bytes).map_err(|_| {
             TunnelError::InvalidControlPlaneResponse("poll body is not a command envelope")
         })?;
-        Ok((received_at, envelope.commands))
+        Ok((received_at, status, envelope.commands))
     }
 
     async fn process_command(&self, raw: Value, received_at: Instant) -> Result<(), TunnelError> {
+        let raw_request_id = raw
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
         let Some(command_type) = raw.get("command_type").and_then(Value::as_str) else {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                raw_request_id.as_deref(),
+                "missing_command_type",
+            );
             return Ok(());
         };
         match command_type {
             "jsonrpc" => {
                 let Ok(command) = serde_json::from_value::<JsonRpcCommand>(raw) else {
+                    self.diagnostics.record_command_dropped(
+                        self.instance_id,
+                        raw_request_id.as_deref(),
+                        "invalid_jsonrpc_command",
+                    );
                     return Ok(());
                 };
                 self.process_jsonrpc(command, received_at).await
             }
             "session_termination" => {
                 let Ok(command) = serde_json::from_value::<SessionTerminationCommand>(raw) else {
+                    self.diagnostics.record_command_dropped(
+                        self.instance_id,
+                        raw_request_id.as_deref(),
+                        "invalid_session_termination",
+                    );
                     return Ok(());
                 };
                 self.process_session_termination(command, received_at).await
             }
-            _ => Ok(()),
+            _ => {
+                self.diagnostics.record_command_dropped(
+                    self.instance_id,
+                    raw_request_id.as_deref(),
+                    "unknown_command_type",
+                );
+                Ok(())
+            }
         }
     }
 
@@ -596,9 +988,19 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         received_at: Instant,
     ) -> Result<(), TunnelError> {
         let Some(base) = command.base(received_at) else {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                (!command.request_id.is_empty()).then_some(command.request_id.as_str()),
+                "invalid_command_base",
+            );
             return Ok(());
         };
         let Some(message) = command.jsonrpc.as_object() else {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                Some(&base.request_id),
+                "invalid_jsonrpc_body",
+            );
             return Ok(());
         };
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
@@ -607,21 +1009,37 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                 .get("id")
                 .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
         {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                Some(&base.request_id),
+                "invalid_jsonrpc_envelope",
+            );
             return Ok(());
         }
-        let received_epoch_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-            .unwrap_or(0);
+        let rpc_method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .and_then(safe_rpc_method);
+        self.diagnostics.record_command_received(
+            self.instance_id,
+            &base.request_id,
+            rpc_method.clone(),
+        );
+        let received_epoch_ms = now_epoch_ms();
         self.last_call_epoch_ms
             .store(received_epoch_ms, Ordering::SeqCst);
         let rpc_id = message.get("id").cloned();
         let notification = rpc_id.is_none();
         let deadline = base.deadline;
+        let request_id_for_deadline = base.request_id.clone();
         let client = self.clone();
         let execute = async move {
             if base.channel != "main" {
+                client.diagnostics.record_command_dropped(
+                    client.instance_id,
+                    Some(&base.request_id),
+                    "unsupported_channel",
+                );
                 let response = if notification {
                     TunnelResponse::ack(&base, 400, "notify_ack")
                 } else {
@@ -645,6 +1063,12 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                 "Accept",
                 "application/json, text/event-stream",
             );
+            client.diagnostics.record_handle_enter(
+                client.instance_id,
+                &base.request_id,
+                rpc_method,
+            );
+            let started = Instant::now();
             let response = client
                 .facade
                 .handle_tunnel(McpRequest {
@@ -657,6 +1081,12 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                     })?,
                 })
                 .await;
+            client.diagnostics.record_handle_exit(
+                client.instance_id,
+                &base.request_id,
+                response.status,
+                started.elapsed(),
+            );
             let payload = if notification {
                 TunnelResponse::ack(&base, response.status, "notify_ack")
             } else {
@@ -670,7 +1100,14 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             };
             client.post_response(&base, payload, notification).await
         };
-        run_before_deadline(deadline, execute).await
+        if !run_before_deadline(deadline, execute).await? {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                Some(&request_id_for_deadline),
+                "deadline_expired",
+            );
+        }
+        Ok(())
     }
 
     async fn process_session_termination(
@@ -679,18 +1116,43 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         received_at: Instant,
     ) -> Result<(), TunnelError> {
         let Some(base) = command.base(received_at) else {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                (!command.request_id.is_empty()).then_some(command.request_id.as_str()),
+                "invalid_command_base",
+            );
             return Ok(());
         };
         if !has_nonempty_header(&command.headers, "Mcp-Session-Id") {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                Some(&base.request_id),
+                "missing_session_id",
+            );
             return Ok(());
         }
+        self.diagnostics.record_command_received(
+            self.instance_id,
+            &base.request_id,
+            Some("session_termination".to_owned()),
+        );
         let status = if base.channel == "main" { 405 } else { 400 };
         let response = TunnelResponse::ack(&base, status, "session_termination_response");
+        let deadline = base.deadline;
+        let request_id_for_deadline = base.request_id.clone();
         let client = self.clone();
-        run_before_deadline(base.deadline, async move {
+        if !run_before_deadline(deadline, async move {
             client.post_response(&base, response, false).await
         })
-        .await
+        .await?
+        {
+            self.diagnostics.record_command_dropped(
+                self.instance_id,
+                Some(&request_id_for_deadline),
+                "deadline_expired",
+            );
+        }
+        Ok(())
     }
 
     async fn post_response(
@@ -699,6 +1161,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
         payload: TunnelResponse,
         notification: bool,
     ) -> Result<(), TunnelError> {
+        let started = Instant::now();
         let body = serde_json::to_vec(&payload).map_err(|_| {
             TunnelError::InvalidControlPlaneResponse("tunnel response cannot be encoded")
         })?;
@@ -721,7 +1184,15 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                 Ok(response) => response,
                 Err(error) => {
                     if attempt == RESPONSE_ATTEMPTS || notification {
-                        return Err(TunnelError::Transport(error));
+                        let error = TunnelError::Transport(error);
+                        self.diagnostics.record_response_failed(
+                            self.instance_id,
+                            &base.request_id,
+                            &error,
+                            attempt,
+                            started.elapsed(),
+                        );
+                        return Err(error);
                     }
                     failure_count += 1;
                     tokio::time::sleep(retry_delay(failure_count, self.instance_id, None)).await;
@@ -730,6 +1201,13 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             };
             let status = response.status().as_u16();
             if status == 200 || status == 404 {
+                self.diagnostics.record_response_posted(
+                    self.instance_id,
+                    &base.request_id,
+                    status,
+                    attempt,
+                    started.elapsed(),
+                );
                 return Ok(());
             }
             let error = status_error(&response);
@@ -739,6 +1217,13 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                 matches!(status, 408 | 429 | 502 | 503 | 504)
             };
             if !retryable || attempt == RESPONSE_ATTEMPTS {
+                self.diagnostics.record_response_failed(
+                    self.instance_id,
+                    &base.request_id,
+                    &error,
+                    attempt,
+                    started.elapsed(),
+                );
                 return Err(error);
             }
             failure_count += 1;
@@ -749,9 +1234,15 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             ))
             .await;
         }
-        Err(TunnelError::InvalidControlPlaneResponse(
-            "response retries were exhausted",
-        ))
+        let error = TunnelError::InvalidControlPlaneResponse("response retries were exhausted");
+        self.diagnostics.record_response_failed(
+            self.instance_id,
+            &base.request_id,
+            &error,
+            RESPONSE_ATTEMPTS,
+            started.elapsed(),
+        );
+        Err(error)
     }
 }
 
@@ -1006,17 +1497,45 @@ fn jsonrpc_failure(id: Value, message: &str, with_provenance: bool) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": error})
 }
 
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+fn instance_prefix(instance_id: Uuid) -> String {
+    let hex = instance_id.simple().to_string();
+    hex[..8].to_owned()
+}
+
+fn redacted_ref(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
+fn safe_rpc_method(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 48 || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 async fn run_before_deadline(
     deadline: Option<Instant>,
     future: impl Future<Output = Result<(), TunnelError>>,
-) -> Result<(), TunnelError> {
+) -> Result<bool, TunnelError> {
     match deadline {
-        Some(deadline) if deadline <= Instant::now() => Ok(()),
+        Some(deadline) if deadline <= Instant::now() => Ok(false),
         Some(deadline) => match tokio::time::timeout_at(deadline, future).await {
-            Ok(result) => result,
-            Err(_) => Ok(()),
+            Ok(result) => result.map(|()| true),
+            Err(_) => Ok(false),
         },
-        None => future.await,
+        None => future.await.map(|()| true),
     }
 }
 
@@ -1749,5 +2268,146 @@ mod tests {
         .expect("an unanswered response POST must not hold the command forever");
         assert!(matches!(outcome, Err(TunnelError::Transport(error)) if error.is_timeout()));
         drop(held.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn diagnostics_record_poll_handle_and_response_without_leaking_secrets() {
+        let mut cmd = command(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "context", "arguments": {"action": "status", "secret_payload": "TOP_SECRET_VALUE"}}
+        }));
+        cmd["request_id"] = Value::from("req_sensitive_correlation_id_12345");
+        cmd["shard_token"] = Value::from("shard_secret_token_98765");
+        let cmd_body = json!({"commands": [cmd]}).to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/", listener.local_addr().unwrap());
+        let response_posted = Arc::new(AtomicBool::new(false));
+        let posted_flag = Arc::clone(&response_posted);
+        let server = thread::spawn(move || {
+            let mut polls = 0usize;
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let req = read_request(&mut stream);
+                if req.path.contains("/response") {
+                    posted_flag.store(true, Ordering::SeqCst);
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{}}"
+                    )
+                    .unwrap();
+                    break;
+                }
+                polls += 1;
+                if polls == 1 {
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                } else if polls == 2 {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{cmd_body}",
+                        cmd_body.len()
+                    )
+                    .unwrap();
+                } else {
+                    thread::sleep(Duration::from_millis(50));
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let client = client(&base_url);
+        let diagnostics = client.diagnostics.clone();
+        diagnostics.record_started(client.instance_id);
+        let (shutdown, receiver) = watch::channel(false);
+        let ready = Arc::new(AtomicBool::new(false));
+        let refused = Arc::new(AtomicBool::new(false));
+        let running = {
+            let (ready, refused) = (Arc::clone(&ready), Arc::clone(&refused));
+            tokio::spawn(async move { client.run(receiver, ready, refused).await })
+        };
+
+        wait_for(|| response_posted.load(Ordering::SeqCst)).await;
+        wait_for(|| {
+            diagnostics.snapshot("running", 1234, None)["counters"]["responses_ok"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        })
+        .await;
+        let _ = shutdown.send(true);
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = server.join();
+
+        let snap = diagnostics.snapshot("running", 1234, None);
+        let rendered = snap.to_string();
+        assert!(!rendered.contains("test-api-key"));
+        assert!(!rendered.contains("tunnel_0123456789abcdefghijklmnopqrstuv"));
+        assert!(!rendered.contains("shard_secret_token_98765"));
+        assert!(!rendered.contains("req_sensitive_correlation_id_12345"));
+        assert!(!rendered.contains("TOP_SECRET_VALUE"));
+
+        let counters = snap["counters"].as_object().unwrap();
+        assert!(counters["polls_ok"].as_u64().unwrap() >= 2);
+        assert_eq!(counters["polls_commands"].as_u64().unwrap(), 1);
+        assert_eq!(counters["handle_tunnel_entered"].as_u64().unwrap(), 1);
+        assert_eq!(counters["responses_ok"].as_u64().unwrap(), 1);
+
+        let kinds: Vec<&str> = snap["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["kind"].as_str().unwrap())
+            .collect();
+        assert!(kinds.contains(&"started"));
+        assert!(kinds.contains(&"poll_ready"));
+        assert!(kinds.contains(&"poll_commands"));
+        assert!(kinds.contains(&"command_received"));
+        assert!(kinds.contains(&"handle_tunnel_enter"));
+        assert!(kinds.contains(&"handle_tunnel_exit"));
+        assert!(kinds.contains(&"response_posted"));
+        let expected_ref = redacted_ref("req_sensitive_correlation_id_12345");
+        assert!(snap["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "handle_tunnel_enter"
+                && event["request_ref"] == expected_ref
+                && event["rpc_method"] == "tools/call"));
+    }
+
+    #[test]
+    fn diagnostics_ring_is_bounded_and_idle_polls_do_not_evict_events() {
+        let diagnostics = TunnelDiagnostics::new();
+        let id = Uuid::new_v4();
+        diagnostics.record_started(id);
+        diagnostics.record_command_received(id, "req-first", Some("tools/call".to_owned()));
+        for _ in 0..200 {
+            diagnostics.record_poll_ok(id, 204, 0, Duration::from_millis(5), false);
+        }
+        let snap = diagnostics.snapshot("running", 0, None);
+        assert_eq!(snap["counters"]["polls_ok"].as_u64().unwrap(), 200);
+        assert_eq!(snap["events"].as_array().unwrap().len(), 2);
+
+        for i in 0..100 {
+            diagnostics.record_command_received(id, &format!("req-{i}"), Some("tools/call".to_owned()));
+        }
+        let bounded = diagnostics.snapshot("running", 0, None);
+        assert_eq!(
+            bounded["events"].as_array().unwrap().len(),
+            DIAGNOSTICS_EVENT_LIMIT
+        );
     }
 }

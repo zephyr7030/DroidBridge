@@ -1,5 +1,20 @@
 # Changelog / 更新日志
 
+## 0.5.11
+
+### English
+- Diagnostics export (`Settings → Diagnostics → Export diagnostics`) now includes a sanitized
+  `live_snapshot.tunnel` section for the ChatGPT Secure MCP Tunnel on both editions: lifecycle
+  counters and a bounded 64-event ring covering poll status, command arrival with redacted request
+  references, `handle_tunnel()` entry/exit, response submission outcomes, and reconnect/error
+  transitions, without recording credentials, tunnel IDs, shard tokens, or MCP payloads (#4).
+
+### 中文
+- 诊断导出（**设置 → 诊断 → 导出诊断信息**）在两个版本中均新增脱敏的 `live_snapshot.tunnel`
+  段，用于排查 ChatGPT 安全 MCP 隧道问题：记录轮询/命令/响应计数及最近 64 条有界事件（轮询状态、
+  带脱敏请求引用哈希的命令到达、`handle_tunnel()` 进出、响应回传结果与重连/错误切换），不记录
+  凭据、隧道 ID、shard token 或 MCP 参数内容（#4）。
+
 ## 0.5.10
 
 ### English
