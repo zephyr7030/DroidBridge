@@ -18,6 +18,7 @@ internal object ShizukuNativeLauncher {
         program: String,
         arguments: Array<String>,
         cwd: String,
+        targetUid: Int,
         proofFd: Int,
         stdinFd: Int,
         stdoutFd: Int,

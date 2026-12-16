@@ -15,6 +15,7 @@ internal data class ShizukuGuardedPlan(
     val cwd: String,
     val deadlineMs: Long,
     val stdoutLimit: Int,
+    val targetUid: Int = ShizukuLaunchPolicy.SHELL_UID,
 )
 
 internal data class ShizukuGuardedInvocation(
@@ -55,6 +56,17 @@ internal object ShizukuGuardedPlanCodec {
                 requireKeys(objectValue)
                 ShizukuGuardedPlan(guardPath, listOf("--probe-child"), "/", 5_000, 8_192)
             }
+            "root_guard_probe" -> {
+                requireKeys(objectValue)
+                ShizukuGuardedPlan(
+                    guardPath,
+                    listOf("--probe-child"),
+                    "/",
+                    5_000,
+                    8_192,
+                    targetUid = ShizukuLaunchPolicy.ROOT_UID,
+                )
+            }
             "process_start" -> processStart(objectValue)
             "screen_capture" -> {
                 requireKeys(objectValue)
@@ -75,7 +87,18 @@ internal object ShizukuGuardedPlanCodec {
     }
 
     private fun processStart(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "program", "arguments", "timeout_ms", "cwd", "max_output_bytes")
+        val hasRunAs = "run_as" in value
+        if (hasRunAs) {
+            requireKeys(value, "run_as", "program", "arguments", "timeout_ms", "cwd", "max_output_bytes")
+        } else {
+            requireKeys(value, "program", "arguments", "timeout_ms", "cwd", "max_output_bytes")
+        }
+        val runAs = if (hasRunAs) value.requiredString("run_as") else "shell"
+        val (targetUid, timeoutMax) = when (runAs) {
+            "shell" -> ShizukuLaunchPolicy.SHELL_UID to COMMAND_MAX_TIMEOUT_MS
+            "root" -> ShizukuLaunchPolicy.ROOT_UID to COMMAND_ROOT_MAX_TIMEOUT_MS
+            else -> throw IllegalArgumentException("unsupported run_as identity")
+        }
         val program = value.requiredString("program")
         require(program == COMMAND_PROGRAM)
         val arguments = value["arguments"] as? JsonArray
@@ -99,10 +122,10 @@ internal object ShizukuGuardedPlanCodec {
         val cwd = value.requiredString("cwd")
         requireAbsoluteValue(cwd, 4_096)
         val timeout = value.requiredInt("timeout_ms")
-        require(timeout in COMMAND_MIN_TIMEOUT_MS..COMMAND_MAX_TIMEOUT_MS)
+        require(timeout in COMMAND_MIN_TIMEOUT_MS..timeoutMax)
         val outputBytes = value.requiredInt("max_output_bytes")
         require(outputBytes in COMMAND_MIN_OUTPUT_BYTES..COMMAND_MAX_OUTPUT_BYTES)
-        return ShizukuGuardedPlan(program, decoded, cwd, timeout.toLong(), outputBytes)
+        return ShizukuGuardedPlan(program, decoded, cwd, timeout.toLong(), outputBytes, targetUid)
     }
 
     private fun inputTap(value: JsonObject): ShizukuGuardedPlan {
@@ -276,6 +299,7 @@ internal object ShizukuGuardedPlanCodec {
     private const val COMMAND_MAX_BYTES = 32_768
     private const val COMMAND_MIN_TIMEOUT_MS = 1_000
     private const val COMMAND_MAX_TIMEOUT_MS = 150_000
+    private const val COMMAND_ROOT_MAX_TIMEOUT_MS = 300_000
     private const val COMMAND_MIN_OUTPUT_BYTES = 1_024
     private const val COMMAND_MAX_OUTPUT_BYTES = 1_024 * 1_024
 }

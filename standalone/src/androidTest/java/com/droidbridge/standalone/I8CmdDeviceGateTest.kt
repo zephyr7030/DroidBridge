@@ -170,6 +170,39 @@ class I8CmdDeviceGateTest {
         )
     }
 
+    @Test
+    fun I8_CMD_G02b_rootStartedShizukuServesRootAsUid0AndShellAsUid2000() = withRuntime { runtime ->
+        awaitAdmittedFixture(runtime)
+        val deadline = SystemClock.elapsedRealtime() + ADMISSION_DEADLINE_MS
+        var lastStatus = JSONObject()
+        while (true) {
+            lastStatus = submit(runtime, contextStatusRequest())
+            val rootGuard = lastStatus.optJSONObject("result")
+                ?.optJSONObject("grants")
+                ?.optJSONObject("execution.root_guard")
+            val state = rootGuard?.optString("state")
+            if (state == "unavailable" && rootGuard.optString("reason") == "NOT_PROVIDED_BY_HOST") {
+                org.junit.Assume.assumeTrue("requires root-started Shizuku (UID 0)", false)
+            }
+            if (state == "available") break
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                error("Root-started Shizuku fixture was not admitted: $lastStatus")
+            }
+            SystemClock.sleep(100)
+        }
+        val capabilities = lastStatus.getJSONObject("result").getJSONObject("capabilities")
+        assertEquals("available", capabilities.getJSONObject("command.shell").getString("state"))
+        assertEquals("available", capabilities.getJSONObject("command.root").getString("state"))
+        assertEquals("unavailable", capabilities.getJSONObject("network.capture").getString("state"))
+
+        assertIdentity(runtime, "app", Process.myUid().toString(), "app")
+        assertIdentity(runtime, "shell", SHELL_UID, "shizuku")
+        val shellGid = successResult(runtime, "shell", "id -g")
+        assertEquals("$SHELL_UID\n", shellGid.getString("stdout"))
+        assertIdentity(runtime, "root", "0", "shizuku")
+        assertCancelled(runtime, "root")
+    }
+
     /**
      * Shizuku supplies one process primitive for the `shell` identity and never a second
      * Command implementation: the Shizuku package publishes only its provider grants, and

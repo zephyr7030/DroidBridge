@@ -51,6 +51,7 @@ fn resolver_facts(state: CapabilityState) -> ResolverFacts {
         app_native: state,
         app_framework: state,
         shizuku: state,
+        shizuku_root: CapabilityState::Unavailable,
         magisk_native: state,
         magisk_framework: state,
         magisk_launch: state,
@@ -63,6 +64,7 @@ fn resolver_facts(state: CapabilityState) -> ResolverFacts {
             app_native: 1,
             app_framework: 1,
             shizuku: 1,
+            shizuku_root: 1,
             magisk_native: 1,
             magisk_framework: 1,
             accessibility: 1,
@@ -414,4 +416,53 @@ fn executor_preflight_and_android_visibility_never_guess_success() {
     )
     .unwrap_err();
     assert_eq!(unsupported.code, ErrorCode::Unsupported);
+}
+
+#[test]
+fn apk_runtime_admits_root_only_when_shizuku_root_guard_is_available() {
+    use CapabilityState::{Available, Unavailable};
+
+    let mut grants = grants(Unavailable);
+    grants.shizuku_shell = availability(Available);
+    grants.execution_shell_guard = availability(Available);
+    let context = CapabilityContext {
+        sdk_int: 35,
+        host: RuntimeHost::ApkRuntime,
+        readiness: RuntimeReadiness::Ready,
+        app_execution_surface: Available,
+    };
+    let adb_caps = derive_capabilities(&grants, context).unwrap();
+    assert_eq!(adb_caps.command_shell.state, Available);
+    assert_eq!(adb_caps.command_root.state, Unavailable);
+    assert_eq!(adb_caps.network_capture.state, Unavailable);
+
+    grants.execution_root_guard = availability(Available);
+    let root_shizuku_caps = derive_capabilities(&grants, context).unwrap();
+    assert_eq!(root_shizuku_caps.command_shell.state, Available);
+    assert_eq!(root_shizuku_caps.command_root.state, Available);
+    assert_eq!(root_shizuku_caps.network_capture.state, Unavailable);
+    assert_eq!(root_shizuku_caps.network_inject.state, Unavailable);
+
+    let mut facts = resolver_facts(Available);
+    let refused = resolve_executor(
+        RuntimeHost::ApkRuntime,
+        fence(),
+        facts,
+        ExecutorRequest::Command(RunAs::Root),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RunAsUnavailable);
+
+    facts.shizuku_root = Available;
+    facts.generations.shizuku_root = 77;
+    let admitted = resolve_executor(
+        RuntimeHost::ApkRuntime,
+        fence(),
+        facts,
+        ExecutorRequest::Command(RunAs::Root),
+    )
+    .unwrap();
+    assert_eq!(admitted.provider(), Provider::ShizukuRoot);
+    assert_eq!(admitted.execution_class(), ExecutionClass::Shizuku);
+    assert_eq!(admitted.capability_generation(), 77);
 }

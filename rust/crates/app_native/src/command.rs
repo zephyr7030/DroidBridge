@@ -30,15 +30,12 @@ impl CommandProcessPort for ApkCommandProcessPort {
             }
             RunAs::Shell => {
                 validate_command_process_request(&request, RunAs::Shell).map_err(pre_start)?;
-                shell_command(execution, &request, claim)
+                shizuku_command(execution, &request, claim, "shell")
             }
-            RunAs::Root => Err(ExecutionFailure {
-                error: DomainError::new(
-                    ErrorCode::RunAsUnavailable,
-                    "root identity is unavailable on the APK surface",
-                ),
-                cleanup_verified: true,
-            }),
+            RunAs::Root => {
+                validate_command_process_request(&request, RunAs::Root).map_err(pre_start)?;
+                shizuku_command(execution, &request, claim, "root")
+            }
         }
     }
 }
@@ -51,15 +48,17 @@ fn pre_start(error: DomainError) -> ExecutionFailure {
 }
 
 #[cfg(target_os = "android")]
-fn shell_command(
+fn shizuku_command(
     execution: &AdmittedExecution,
     request: &CommandProcessRequest,
     claim: &LocalExecutionClaim,
+    run_as: &str,
 ) -> Result<CommandProcessSettlement, ExecutionFailure> {
     use runtime::{android_command_failure, decode_android_command_settlement};
 
     let payload = serde_json::to_vec(&serde_json::json!({
         "operation": "process_start",
+        "run_as": run_as,
         "program": request.program,
         "arguments": request.arguments,
         "timeout_ms": request.timeout_ms,
@@ -90,6 +89,28 @@ fn shell_command(
     decode_android_command_settlement(&result.payload)
 }
 
+#[cfg(not(target_os = "android"))]
+fn shizuku_command(
+    _execution: &AdmittedExecution,
+    _request: &CommandProcessRequest,
+    _claim: &LocalExecutionClaim,
+    _run_as: &str,
+) -> Result<CommandProcessSettlement, ExecutionFailure> {
+    Err(pre_start(DomainError::new(
+        ErrorCode::CapabilityUnavailable,
+        "Shizuku commands require Android",
+    )))
+}
+
+#[cfg(target_os = "android")]
+fn shizuku_capability_key(execution: &AdmittedExecution) -> &'static str {
+    if execution.executor.provider == runtime::ProviderToken::ShizukuRoot {
+        "execution.root_guard"
+    } else {
+        "shizuku.shell"
+    }
+}
+
 /// Runs the Shizuku process primitive for this execution while this thread stays able
 /// to deliver the typed cancel the APK surface owns for that identity. The primitive
 /// carries the command's own deadline, so a cancelled run settles through the same
@@ -104,18 +125,19 @@ pub(crate) fn run_shizuku_guarded(
     use std::time::Duration;
 
     let owned_execution = execution.clone();
+    let capability_key = shizuku_capability_key(execution);
     let owned_payload = payload.to_vec();
     let owned_descriptor = descriptor.map(|(role, fd)| (role.to_owned(), fd));
     let worker = std::thread::spawn(move || match owned_descriptor {
         Some((role, fd)) => crate::dispatch_android_execution_for_with_descriptor(
-            "shizuku.shell",
+            capability_key,
             "ShizukuProcessStart",
             &owned_payload,
             &owned_execution,
             Some((&role, fd)),
         ),
         None => crate::dispatch_android_execution_for(
-            "shizuku.shell",
+            capability_key,
             "ShizukuProcessStart",
             &owned_payload,
             &owned_execution,
@@ -167,7 +189,7 @@ fn cancel_shell(
         )
     })?;
     crate::dispatch_android_execution_for(
-        "shizuku.shell",
+        shizuku_capability_key(execution),
         "ShizukuProcessCancel",
         &payload,
         execution,
@@ -294,18 +316,6 @@ fn encode_command_failure(failure: &ExecutionFailure) -> String {
         error["os_error"] = serde_json::Value::from(errno);
     }
     serde_json::json!({ "error": error }).to_string()
-}
-
-#[cfg(not(target_os = "android"))]
-fn shell_command(
-    _execution: &AdmittedExecution,
-    _request: &CommandProcessRequest,
-    _claim: &LocalExecutionClaim,
-) -> Result<CommandProcessSettlement, ExecutionFailure> {
-    Err(pre_start(DomainError::new(
-        ErrorCode::CapabilityUnavailable,
-        "Shizuku shell commands require Android",
-    )))
 }
 
 #[cfg(test)]

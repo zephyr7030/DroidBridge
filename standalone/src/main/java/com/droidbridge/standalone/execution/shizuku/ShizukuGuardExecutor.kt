@@ -37,7 +37,10 @@ internal class ShizukuGuardExecutor(
 
     private val activeProofs = linkedSetOf<String>()
 
-    suspend fun probe(candidate: ShizukuSessionLease): ShizukuProbeSettlement {
+    suspend fun probe(
+        candidate: ShizukuSessionLease,
+        primitive: String = "guard_probe",
+    ): ShizukuProbeSettlement {
         candidate.requireCurrent()
         val executionId = UUID.randomUUID().toString()
         val proofRaw = prepareProof(executionId)
@@ -57,7 +60,7 @@ internal class ShizukuGuardExecutor(
                 candidate,
                 null,
                 executionId,
-                "guard_probe",
+                primitive,
                 "{}".toByteArray(),
                 opened[0],
                 opened[1],

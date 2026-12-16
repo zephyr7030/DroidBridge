@@ -431,6 +431,11 @@ impl crate::CapabilityPort for ApkCapabilityPort {
                 app_native: state("execution.app_guard")?,
                 app_framework: app_execution_surface,
                 shizuku: state("shizuku.shell")?,
+                shizuku_root: if self.host == RuntimeHost::ApkRuntime {
+                    domain::all_required(&[state("shizuku.shell")?, state("execution.root_guard")?])
+                } else {
+                    CapabilityState::Unavailable
+                },
                 magisk_native: state("magisk.root")?,
                 magisk_framework: state("magisk.framework")?,
                 magisk_launch: state("magisk.launch")?,
@@ -443,6 +448,7 @@ impl crate::CapabilityPort for ApkCapabilityPort {
                     app_native: generation("execution.app_guard")?,
                     app_framework: self.environment.host_generation,
                     shizuku: generation("shizuku.shell")?,
+                    shizuku_root: generation("execution.root_guard")?,
                     magisk_native: generation("magisk.root")?,
                     magisk_framework: generation("magisk.framework")?,
                     accessibility: generation("visual.accessibility")?,

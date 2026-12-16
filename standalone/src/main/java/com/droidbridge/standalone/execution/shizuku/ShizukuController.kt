@@ -36,9 +36,16 @@ internal class ShizukuController(
         override val generation: Long,
         override val remote: IShizukuUserService,
         override val token: Binder,
+        val uid: Int,
         override val lost: CompletableDeferred<Unit> = CompletableDeferred(),
         var guardState: RegisteredCapabilityState = RegisteredCapabilityState.Unknown,
         var guardReason: String? = "CONNECTING",
+        var rootGuardState: RegisteredCapabilityState = if (uid == ROOT_UID) {
+            RegisteredCapabilityState.Unknown
+        } else {
+            RegisteredCapabilityState.Unavailable
+        },
+        var rootGuardReason: String? = if (uid == ROOT_UID) "CONNECTING" else "NOT_PROVIDED_BY_HOST",
         var probeInFlight: Boolean = false,
     ) : ShizukuSessionLease {
         override fun requireCurrent(
@@ -207,7 +214,7 @@ internal class ShizukuController(
         if (current != null) {
             if (cleanupQuarantined) {
                 publish(
-                    observation.copy(userServiceUid = SHELL_UID),
+                    observation.copy(userServiceUid = current.uid),
                     null,
                     RegisteredCapabilityState.Unavailable,
                     "CLEANUP_UNVERIFIED",
@@ -218,6 +225,11 @@ internal class ShizukuController(
                 current.guardState = RegisteredCapabilityState.Unknown
                 current.guardReason = "CONNECTING"
                 capabilityPublisher.publishGuard(current.guardState, current.guardReason)
+                if (current.uid == ROOT_UID) {
+                    current.rootGuardState = RegisteredCapabilityState.Unknown
+                    current.rootGuardReason = "CONNECTING"
+                    capabilityPublisher.publishRootGuard(current.rootGuardState, current.rootGuardReason)
+                }
             }
             startProbe(current, forceProbe)
             return
@@ -299,7 +311,7 @@ internal class ShizukuController(
             loseConnection(generation)
             return
         }
-        if (uid != SHELL_UID) {
+        if (uid != SHELL_UID && uid != ROOT_UID) {
             val remove = synchronized(this) {
                 if (!isCurrentConnection(generation, connection)) {
                     false
@@ -347,10 +359,10 @@ internal class ShizukuController(
             if (!isCurrentConnection(generation, connection)) {
                 false
             } else {
-                val next = Session(generation, remote, token)
+                val next = Session(generation, remote, token, uid)
                 session = next
                 publish(
-                    observe(connecting = false).copy(userServiceUid = SHELL_UID),
+                    observe(connecting = false).copy(userServiceUid = uid),
                     bridge(next).takeUnless { cleanupQuarantined },
                     if (cleanupQuarantined) {
                         RegisteredCapabilityState.Unavailable
@@ -358,6 +370,16 @@ internal class ShizukuController(
                         RegisteredCapabilityState.Unknown
                     },
                     if (cleanupQuarantined) "CLEANUP_UNVERIFIED" else "CONNECTING",
+                    rootGuardState = when {
+                        cleanupQuarantined -> RegisteredCapabilityState.Unavailable
+                        uid == ROOT_UID -> RegisteredCapabilityState.Unknown
+                        else -> RegisteredCapabilityState.Unavailable
+                    },
+                    rootGuardReason = when {
+                        cleanupQuarantined -> "CLEANUP_UNVERIFIED"
+                        uid == ROOT_UID -> "CONNECTING"
+                        else -> "NOT_PROVIDED_BY_HOST"
+                    },
                 )
                 true
             }
@@ -382,16 +404,28 @@ internal class ShizukuController(
     }
 
     private suspend fun probe(candidate: Session, probe: Long) {
-        val result = runCatching { guardExecutor.probe(candidate) }
+        val shellResult = runCatching { guardExecutor.probe(candidate, "guard_probe") }
             .getOrDefault(ShizukuProbeSettlement.Unavailable)
-        when (result) {
-            ShizukuProbeSettlement.Available ->
-                publishProbe(candidate, probe, RegisteredCapabilityState.Available, null)
-            ShizukuProbeSettlement.Unavailable ->
-                publishProbe(candidate, probe, RegisteredCapabilityState.Unavailable, "GUARD_PROBE_FAILED")
-            ShizukuProbeSettlement.CleanupUnverified ->
-                publishProbe(candidate, probe, RegisteredCapabilityState.Unavailable, "CLEANUP_UNVERIFIED")
+        val (shellState, shellReason) = when (shellResult) {
+            ShizukuProbeSettlement.Available -> RegisteredCapabilityState.Available to null
+            ShizukuProbeSettlement.Unavailable -> RegisteredCapabilityState.Unavailable to "GUARD_PROBE_FAILED"
+            ShizukuProbeSettlement.CleanupUnverified -> RegisteredCapabilityState.Unavailable to "CLEANUP_UNVERIFIED"
         }
+        val (rootState, rootReason) = if (candidate.uid != ROOT_UID) {
+            RegisteredCapabilityState.Unavailable to "NOT_PROVIDED_BY_HOST"
+        } else if (shellResult == ShizukuProbeSettlement.CleanupUnverified) {
+            RegisteredCapabilityState.Unavailable to "CLEANUP_UNVERIFIED"
+        } else {
+            when (
+                runCatching { guardExecutor.probe(candidate, "root_guard_probe") }
+                    .getOrDefault(ShizukuProbeSettlement.Unavailable)
+            ) {
+                ShizukuProbeSettlement.Available -> RegisteredCapabilityState.Available to null
+                ShizukuProbeSettlement.Unavailable -> RegisteredCapabilityState.Unavailable to "GUARD_PROBE_FAILED"
+                ShizukuProbeSettlement.CleanupUnverified -> RegisteredCapabilityState.Unavailable to "CLEANUP_UNVERIFIED"
+            }
+        }
+        publishProbe(candidate, probe, shellState, shellReason, rootState, rootReason)
     }
 
     private fun bridge(candidate: Session) = AndroidExecutionBridge { request ->
@@ -422,7 +456,7 @@ internal class ShizukuController(
                 AndroidPrimitive.ShizukuBind -> {
                     require(request.descriptors.isEmpty())
                     AndroidExecutionResult(
-                        JSONObject().put("uid", SHELL_UID).toString().toByteArray(),
+                        JSONObject().put("uid", candidate.uid).toString().toByteArray(),
                     )
                 }
                 AndroidPrimitive.ShizukuProcessStart -> processExecutor.start(candidate, request)
@@ -444,21 +478,34 @@ internal class ShizukuController(
         probe: Long,
         guardState: RegisteredCapabilityState,
         reason: String?,
+        rootGuardState: RegisteredCapabilityState,
+        rootReason: String?,
     ) {
         if (session !== candidate || probeGeneration != probe || !started) return
         candidate.probeInFlight = false
         candidate.guardState = guardState
         candidate.guardReason = reason
-        if (reason == "CLEANUP_UNVERIFIED") cleanupQuarantined = true
+        candidate.rootGuardState = rootGuardState
+        candidate.rootGuardReason = rootReason
+        if (reason == "CLEANUP_UNVERIFIED" || rootReason == "CLEANUP_UNVERIFIED") {
+            cleanupQuarantined = true
+        }
         if (cleanupQuarantined) {
             publish(
-                observe(connecting = false).copy(userServiceUid = SHELL_UID),
+                observe(connecting = false).copy(userServiceUid = candidate.uid),
                 null,
-                guardState,
-                reason,
+                RegisteredCapabilityState.Unavailable,
+                "CLEANUP_UNVERIFIED",
+                rootGuardState = RegisteredCapabilityState.Unavailable,
+                rootGuardReason = "CLEANUP_UNVERIFIED",
             )
         } else {
             capabilityPublisher.publishGuard(guardState, reason)
+            capabilityPublisher.publishRootGuard(
+                rootGuardState,
+                rootReason,
+                bridge(candidate).takeIf { candidate.uid == ROOT_UID && rootGuardState == RegisteredCapabilityState.Available },
+            )
         }
     }
 
@@ -469,12 +516,16 @@ internal class ShizukuController(
         if (!started || session !== current) return
         current.guardState = RegisteredCapabilityState.Unavailable
         current.guardReason = "CLEANUP_UNVERIFIED"
+        current.rootGuardState = RegisteredCapabilityState.Unavailable
+        current.rootGuardReason = "CLEANUP_UNVERIFIED"
         current.probeInFlight = false
         publish(
-            observe(connecting = false).copy(userServiceUid = SHELL_UID),
+            observe(connecting = false).copy(userServiceUid = current.uid),
             bridge(current),
             RegisteredCapabilityState.Unavailable,
             "CLEANUP_UNVERIFIED",
+            rootGuardState = RegisteredCapabilityState.Unavailable,
+            rootGuardReason = "CLEANUP_UNVERIFIED",
         )
     }
 
@@ -511,9 +562,18 @@ internal class ShizukuController(
         ) {
             throw ShizukuExecutionException("STALE_AUTHORITY")
         }
+        val requestedRoot = request.primitive == AndroidPrimitive.ShizukuProcessStart &&
+            runCatching {
+                JSONObject(request.payload.toString(Charsets.UTF_8)).optString("run_as") == "root"
+            }.getOrDefault(false)
+        val guardStateForRequest = if (requestedRoot) {
+            if (candidate.uid == ROOT_UID) candidate.rootGuardState else RegisteredCapabilityState.Unavailable
+        } else {
+            candidate.guardState
+        }
         if (!allowCleanupControl && !ShizukuPrimitivePolicy.isAdmitted(
                 request.primitive,
-                candidate.guardState,
+                guardStateForRequest,
                 cleanupQuarantined,
             )
         ) {
@@ -584,7 +644,7 @@ internal class ShizukuController(
         managerInstalled = managerInstalled(),
         binderAlive = binderAlive(),
         authorized = authorized(),
-        userServiceUid = session?.let { SHELL_UID } ?: incompatibleUid,
+        userServiceUid = session?.uid ?: incompatibleUid,
         connecting = connecting,
         cleanupQuarantined = cleanupQuarantined,
         plusInstalled = ShizukuManagers.plusInstalled(application),
@@ -606,16 +666,25 @@ internal class ShizukuController(
         executor: AndroidExecutionBridge?,
         guardState: RegisteredCapabilityState,
         guardReason: String?,
+        rootGuardState: RegisteredCapabilityState = RegisteredCapabilityState.Unavailable,
+        rootGuardReason: String? = if (guardReason == "CLEANUP_UNVERIFIED") {
+            "CLEANUP_UNVERIFIED"
+        } else {
+            "NOT_PROVIDED_BY_HOST"
+        },
+        rootExecutor: AndroidExecutionBridge? = null,
     ) {
         capabilityPublisher.publishProvider(observation, executor)
         capabilityPublisher.publishGuard(guardState, guardReason)
+        capabilityPublisher.publishRootGuard(rootGuardState, rootGuardReason, rootExecutor)
     }
 
     companion object {
         private const val PERMISSION_REQUEST_CODE = 7_041
         private const val USER_SERVICE_TAG = "droidbridge-shizuku-v1"
         private const val USER_SERVICE_VERSION = BuildConfig.VERSION_CODE
-        private const val SHELL_UID = 2_000
+        private const val ROOT_UID = ShizukuLaunchPolicy.ROOT_UID
+        private const val SHELL_UID = ShizukuLaunchPolicy.SHELL_UID
         private val BINDER_RELAY_INSTALLED = AtomicBoolean(false)
         private val SOURCE_GENERATION = java.util.concurrent.atomic.AtomicLong(
             SystemClock.elapsedRealtimeNanos(),

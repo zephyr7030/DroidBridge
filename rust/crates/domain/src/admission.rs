@@ -8,6 +8,7 @@ pub enum Provider {
     AppNative,
     AppFramework,
     Shizuku,
+    ShizukuRoot,
     MagiskNative,
     MagiskFramework,
     Accessibility,
@@ -23,7 +24,7 @@ impl Provider {
             | Self::Accessibility
             | Self::MediaProjection
             | Self::NotificationListener => ExecutionClass::AndroidFramework,
-            Self::Shizuku => ExecutionClass::Shizuku,
+            Self::Shizuku | Self::ShizukuRoot => ExecutionClass::Shizuku,
             Self::MagiskNative => ExecutionClass::Magisk,
             Self::MagiskFramework => ExecutionClass::AndroidFramework,
         }
@@ -80,6 +81,7 @@ pub struct ResolverFacts {
     pub app_native: CapabilityState,
     pub app_framework: CapabilityState,
     pub shizuku: CapabilityState,
+    pub shizuku_root: CapabilityState,
     pub magisk_native: CapabilityState,
     pub magisk_framework: CapabilityState,
     pub magisk_launch: CapabilityState,
@@ -96,6 +98,7 @@ pub struct ProviderGenerations {
     pub app_native: u64,
     pub app_framework: u64,
     pub shizuku: u64,
+    pub shizuku_root: u64,
     pub magisk_native: u64,
     pub magisk_framework: u64,
     pub accessibility: u64,
@@ -109,6 +112,7 @@ impl ProviderGenerations {
             Provider::AppNative => self.app_native,
             Provider::AppFramework => self.app_framework,
             Provider::Shizuku => self.shizuku,
+            Provider::ShizukuRoot => self.shizuku_root,
             Provider::MagiskNative => self.magisk_native,
             Provider::MagiskFramework => self.magisk_framework,
             Provider::Accessibility => self.accessibility,
@@ -217,10 +221,14 @@ pub fn resolve_executor(
             vec![(facts.shizuku, Provider::Shizuku)]
         }
         (RuntimeHost::ApkRuntime, ExecutorRequest::Command(RunAs::Root)) => {
-            return Err(DomainError::new(
-                ErrorCode::RunAsUnavailable,
-                "root identity is unavailable on the APK surface",
-            ));
+            if available(facts.shizuku_root) {
+                vec![(facts.shizuku_root, Provider::ShizukuRoot)]
+            } else {
+                return Err(DomainError::new(
+                    ErrorCode::RunAsUnavailable,
+                    "root identity is unavailable on the APK surface",
+                ));
+            }
         }
         (RuntimeHost::MagiskBackend, ExecutorRequest::Command(RunAs::Root)) => {
             vec![(facts.magisk_native, Provider::MagiskNative)]

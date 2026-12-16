@@ -222,7 +222,7 @@ fn activate_app_host(
     .with_command(NativeCommandExecutionSurface::new(
         artifacts.clone(),
         capabilities.clone(),
-        &[RunAs::App, RunAs::Shell],
+        &[RunAs::App, RunAs::Shell, RunAs::Root],
         ApkCommandProcessPort,
     ))
     .with_network(NativeNetworkExecutionSurface::new(

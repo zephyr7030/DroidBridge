@@ -63,6 +63,8 @@ class I6_GatesTest {
             ShizukuObservation(true, true, true, 2_000, false) to
                 Triple(ShizukuProviderState.Connected, RegisteredCapabilityState.Available, null),
             ShizukuObservation(true, true, true, 0, false) to
+                Triple(ShizukuProviderState.Connected, RegisteredCapabilityState.Available, null),
+            ShizukuObservation(true, true, true, 10_000, false) to
                 Triple(ShizukuProviderState.IncompatibleIdentity, RegisteredCapabilityState.Unavailable, "INCOMPATIBLE_IDENTITY"),
         )
 
@@ -105,8 +107,13 @@ class I6_GatesTest {
         val root = ShizukuCapabilityProjector.project(
             ShizukuObservation(true, true, true, 0, false, plusInstalled = true),
         )
-        assertEquals(ShizukuProviderState.IncompatibleIdentity, root.providerState)
-        assertFalse(root.exposesExecutor)
+        assertEquals(ShizukuProviderState.Connected, root.providerState)
+        assertTrue(root.exposesExecutor)
+        val foreign = ShizukuCapabilityProjector.project(
+            ShizukuObservation(true, true, true, 10_000, false, plusInstalled = true),
+        )
+        assertEquals(ShizukuProviderState.IncompatibleIdentity, foreign.providerState)
+        assertFalse(foreign.exposesExecutor)
         val quarantined = ShizukuCapabilityProjector.project(
             ShizukuObservation(true, true, true, 2_000, false, cleanupQuarantined = true, plusInstalled = true),
         )
@@ -179,8 +186,12 @@ class I6_GatesTest {
     fun I6_G06_guardLaunchPolicyRejectsRootWrongPathAndFalseCancellation() {
         val nativeDirectory = "/data/app/example/lib/arm64"
         val guard = "$nativeDirectory/libdroidbridge_exec_guard.so"
-        assertTrue(ShizukuLaunchPolicy.isAdmitted(2_000, 10_123, 10_123, nativeDirectory, guard, 63))
-        assertFalse(ShizukuLaunchPolicy.isAdmitted(0, 10_123, 10_123, nativeDirectory, guard, 0))
+        assertTrue(ShizukuLaunchPolicy.isAdmitted(2_000, 10_123, 10_123, nativeDirectory, guard, 63, 2_000))
+        assertFalse(ShizukuLaunchPolicy.isAdmitted(2_000, 10_123, 10_123, nativeDirectory, guard, 0, 0))
+        assertTrue(ShizukuLaunchPolicy.isAdmitted(0, 10_123, 10_123, nativeDirectory, guard, 0, 2_000))
+        assertTrue(ShizukuLaunchPolicy.isAdmitted(0, 10_123, 10_123, nativeDirectory, guard, 0, 0))
+        assertFalse(ShizukuLaunchPolicy.isAdmitted(0, 10_123, 10_123, nativeDirectory, guard, 0, 10_000))
+        assertFalse(ShizukuLaunchPolicy.isAdmitted(10_000, 10_123, 10_123, nativeDirectory, guard, 0, 2_000))
         assertFalse(ShizukuLaunchPolicy.isAdmitted(2_000, 10_124, 10_123, nativeDirectory, guard, 0))
         assertFalse(
             ShizukuLaunchPolicy.isAdmitted(
@@ -383,6 +394,49 @@ class I6_GatesTest {
             "com.droidbridge.standalone.execution.shizuku.ShizukuFsClientExecutor",
         ).forEach { className ->
             assertTrue(Class.forName(className).declaredMethods.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun rootStartedShizukuPlansSeparateRootAndShellTargetUids() {
+        val guard = "/data/app/example/lib/arm64/libdroidbridge_exec_guard.so"
+        val shellProbe = ShizukuGuardedPlanCodec.decode("guard_probe", "{}".toByteArray(), guard)
+        val rootProbe = ShizukuGuardedPlanCodec.decode("root_guard_probe", "{}".toByteArray(), guard)
+        assertEquals(ShizukuLaunchPolicy.SHELL_UID, shellProbe.targetUid)
+        assertEquals(ShizukuLaunchPolicy.ROOT_UID, rootProbe.targetUid)
+
+        val rootProcess = ShizukuGuardedPlanCodec.decode(
+            "process_start",
+            """{"run_as":"root","program":"/system/bin/sh","arguments":["-c","id -u"],"timeout_ms":300000,"cwd":"/","max_output_bytes":1024}"""
+                .toByteArray(),
+            guard,
+        )
+        assertEquals(ShizukuLaunchPolicy.ROOT_UID, rootProcess.targetUid)
+        assertEquals(300_000L, rootProcess.deadlineMs)
+
+        val shellProcess = ShizukuGuardedPlanCodec.decode(
+            "process_start",
+            """{"run_as":"shell","program":"/system/bin/sh","arguments":["-c","id -u"],"timeout_ms":150000,"cwd":"/","max_output_bytes":1024}"""
+                .toByteArray(),
+            guard,
+        )
+        assertEquals(ShizukuLaunchPolicy.SHELL_UID, shellProcess.targetUid)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ShizukuGuardedPlanCodec.decode(
+                "process_start",
+                """{"run_as":"shell","program":"/system/bin/sh","arguments":["-c","id -u"],"timeout_ms":300000,"cwd":"/","max_output_bytes":1024}"""
+                    .toByteArray(),
+                guard,
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ShizukuGuardedPlanCodec.decode(
+                "process_start",
+                """{"run_as":"app","program":"/system/bin/sh","arguments":["-c","id -u"],"timeout_ms":5000,"cwd":"/","max_output_bytes":1024}"""
+                    .toByteArray(),
+                guard,
+            )
         }
     }
 }

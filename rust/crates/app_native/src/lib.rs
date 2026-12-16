@@ -100,11 +100,14 @@ pub(crate) fn block_guard_termination_signals() -> std::io::Result<()> {
 #[cfg(any(unix, test))]
 fn validate_shizuku_launch(
     effective_uid: u32,
+    target_uid: u32,
     native_library_directory: &Path,
     guard_path: &Path,
     active_handles: usize,
 ) -> bool {
-    effective_uid == 2_000
+    let identity_ok = (effective_uid == 2_000 && target_uid == 2_000)
+        || (effective_uid == 0 && (target_uid == 2_000 || target_uid == 0));
+    identity_ok
         && guard_path == native_library_directory.join("libdroidbridge_exec_guard.so")
         && active_handles < MAX_SHIZUKU_GUARD_HANDLES
 }
@@ -1979,6 +1982,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_Shizuku
     program: JString,
     arguments: JObjectArray<JString>,
     cwd: JString,
+    target_uid: jint,
     proof_fd: jint,
     stdin_fd: jint,
     stdout_fd: jint,
@@ -1986,6 +1990,9 @@ pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_Shizuku
 ) -> jlong {
     match env
         .with_env(|owned| -> jni::errors::Result<jlong> {
+            let Ok(target_uid) = u32::try_from(target_uid) else {
+                return Ok(0);
+            };
             let client_id = client_id.mutf8_chars(owned)?.to_str().into_owned();
             let execution_id = execution_id.mutf8_chars(owned)?.to_str().into_owned();
             let native_library_directory = native_library_directory
@@ -2008,6 +2015,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_Shizuku
                 program,
                 argv,
                 Some(cwd),
+                target_uid,
                 proof_fd,
                 stdin_fd,
                 stdout_fd,
@@ -2474,6 +2482,7 @@ fn start_shizuku_guard(
     program: String,
     arguments: Vec<String>,
     cwd: Option<String>,
+    target_uid: u32,
     proof_fd: i32,
     stdin_fd: i32,
     stdout_fd: i32,
@@ -2497,6 +2506,7 @@ fn start_shizuku_guard(
     let effective_uid = unsafe { libc::geteuid() };
     if !validate_shizuku_launch(
         effective_uid,
+        target_uid,
         &native_library_directory,
         &guard_path,
         registry.entries.len(),
@@ -2548,6 +2558,20 @@ fn start_shizuku_guard(
             block_guard_termination_signals()?;
             clear_cloexec(proof_raw)?;
             clear_cloexec(lifetime_raw)?;
+            if effective_uid == 0 && target_uid == 2_000 {
+                if libc::setgroups(0, std::ptr::null()) != 0
+                    || libc::setgid(2_000) != 0
+                    || libc::setuid(2_000) != 0
+                    || libc::getuid() != 2_000
+                    || libc::geteuid() != 2_000
+                    || libc::getgid() != 2_000
+                    || libc::getegid() != 2_000
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if target_uid == 0 && (libc::getuid() != 0 || libc::geteuid() != 0) {
+                return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+            }
             Ok(())
         });
     }
@@ -2580,6 +2604,7 @@ fn start_shizuku_guard(
     _program: String,
     _arguments: Vec<String>,
     _cwd: Option<String>,
+    _target_uid: u32,
     _proof_fd: i32,
     _stdin_fd: i32,
     _stdout_fd: i32,
@@ -3522,18 +3547,23 @@ mod tests {
     }
 
     #[test]
-    fn i6_native_launcher_accepts_only_uid2000_installed_guard_and_free_slot() {
+    fn i6_native_launcher_accepts_only_admitted_uid_pairs_installed_guard_and_free_slot() {
         let directory = Path::new("/data/app/example/lib/arm64");
         let guard = directory.join("libdroidbridge_exec_guard.so");
-        assert!(validate_shizuku_launch(2_000, directory, &guard, 63));
-        assert!(!validate_shizuku_launch(0, directory, &guard, 0));
+        assert!(validate_shizuku_launch(2_000, 2_000, directory, &guard, 63));
+        assert!(!validate_shizuku_launch(2_000, 0, directory, &guard, 0));
+        assert!(validate_shizuku_launch(0, 2_000, directory, &guard, 0));
+        assert!(validate_shizuku_launch(0, 0, directory, &guard, 0));
+        assert!(!validate_shizuku_launch(0, 10_000, directory, &guard, 0));
+        assert!(!validate_shizuku_launch(10_000, 2_000, directory, &guard, 0));
         assert!(!validate_shizuku_launch(
+            2_000,
             2_000,
             directory,
             Path::new("/data/local/tmp/libdroidbridge_exec_guard.so"),
             0,
         ));
-        assert!(!validate_shizuku_launch(2_000, directory, &guard, 64));
+        assert!(!validate_shizuku_launch(2_000, 2_000, directory, &guard, 64));
     }
 
     #[test]

@@ -73,7 +73,14 @@ pub fn derive_capabilities(
         grants.shizuku_shell.state,
         grants.execution_shell_guard.state,
     ]);
-    let command_root = all_required(&[grants.magisk_root.state, grants.execution_root_guard.state]);
+    let command_root = match context.host {
+        RuntimeHost::MagiskBackend => {
+            all_required(&[grants.magisk_root.state, grants.execution_root_guard.state])
+        }
+        RuntimeHost::ApkRuntime => {
+            all_required(&[grants.shizuku_shell.state, grants.execution_root_guard.state])
+        }
+    };
     let network_local = if context.sdk_int <= 36 {
         CapabilityState::Available
     } else {

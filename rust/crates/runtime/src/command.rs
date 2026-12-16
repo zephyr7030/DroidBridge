@@ -447,6 +447,13 @@ fn command_executor_is_current(
                 && execution.executor.capability_generation
                     == current.resolver_facts.generations.shizuku
         }
+        ProviderToken::ShizukuRoot => {
+            current.context.host == contract::RuntimeHost::ApkRuntime
+                && current.resolver_facts.shizuku == contract::CapabilityState::Available
+                && current.resolver_facts.shizuku_root == contract::CapabilityState::Available
+                && execution.executor.capability_generation
+                    == current.resolver_facts.generations.shizuku_root
+        }
         ProviderToken::MagiskNative => {
             current.context.host == contract::RuntimeHost::MagiskBackend
                 && current.resolver_facts.magisk_native == contract::CapabilityState::Available
@@ -464,7 +471,7 @@ const fn run_as_of(provider: ProviderToken) -> Option<RunAs> {
     match provider {
         ProviderToken::AppNative => Some(RunAs::App),
         ProviderToken::Shizuku => Some(RunAs::Shell),
-        ProviderToken::MagiskNative => Some(RunAs::Root),
+        ProviderToken::MagiskNative | ProviderToken::ShizukuRoot => Some(RunAs::Root),
         _ => None,
     }
 }

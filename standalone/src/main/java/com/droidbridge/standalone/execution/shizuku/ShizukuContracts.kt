@@ -74,7 +74,8 @@ internal object ShizukuCapabilityProjector {
             !observation.authorized -> ShizukuProviderState.NotAuthorized
             observation.userServiceFailed -> ShizukuProviderState.NotRunning
             observation.connecting || observation.userServiceUid == null -> ShizukuProviderState.Connecting
-            observation.userServiceUid == SHELL_UID -> ShizukuProviderState.Connected
+            observation.userServiceUid == SHELL_UID || observation.userServiceUid == ROOT_UID ->
+                ShizukuProviderState.Connected
             else -> ShizukuProviderState.IncompatibleIdentity
         }
         val registrationState = when (providerState) {
@@ -100,7 +101,8 @@ internal object ShizukuCapabilityProjector {
         )
     }
 
-    private const val SHELL_UID = 2_000
+    const val ROOT_UID = 0
+    const val SHELL_UID = 2_000
 }
 
 internal class ShizukuCapabilityPublisher(
@@ -130,6 +132,22 @@ internal class ShizukuCapabilityPublisher(
                 state = state,
                 reason = reason,
                 sourceGeneration = nextGeneration(),
+            ),
+        )
+    }
+
+    fun publishRootGuard(
+        state: RegisteredCapabilityState,
+        reason: String?,
+        executor: AndroidExecutionBridge? = null,
+    ) {
+        registry.register(
+            CapabilityRegistration(
+                key = "execution.root_guard",
+                state = state,
+                reason = reason,
+                sourceGeneration = nextGeneration(),
+                executor = executor.takeIf { state == RegisteredCapabilityState.Available },
             ),
         )
     }
@@ -194,8 +212,10 @@ internal object ShizukuLaunchPolicy {
         nativeDirectory: String,
         guardPath: String,
         activeCount: Int,
+        targetUid: Int = SHELL_UID,
     ): Boolean =
-        effectiveUid == SHELL_UID &&
+        ((effectiveUid == SHELL_UID && targetUid == SHELL_UID) ||
+            (effectiveUid == ROOT_UID && (targetUid == SHELL_UID || targetUid == ROOT_UID))) &&
             callerUid == packageUid &&
             activeCount in 0 until MAX_GUARDS &&
             nativeDirectory.startsWith('/') &&
@@ -209,7 +229,8 @@ internal object ShizukuLaunchPolicy {
 
     const val MAX_GUARDS = 64
     const val GUARD_NAME = "libdroidbridge_exec_guard.so"
-    private const val SHELL_UID = 2_000
+    const val ROOT_UID = 0
+    const val SHELL_UID = 2_000
 }
 
 internal object ShizukuPrimitivePolicy {

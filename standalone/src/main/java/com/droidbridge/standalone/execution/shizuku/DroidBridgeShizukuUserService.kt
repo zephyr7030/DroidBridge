@@ -202,13 +202,26 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
             val requiredToken = requireNotNull(token)
             val requiredExecutionId = requireNotNull(executionId)
             val requiredCallback = requireNotNull(callback)
-            val client = synchronized(this) { requireClient(requiredToken, Binder.getCallingUid()) }
+            val callerUid = Binder.getCallingUid()
+            val client = synchronized(this) { requireClient(requiredToken, callerUid) }
             require(UUID.fromString(requiredExecutionId).toString() == requiredExecutionId)
             val plan = ShizukuGuardedPlanCodec.decode(
                 requireNotNull(primitive),
                 requireNotNull(payload),
                 client.guardPath,
             )
+            if (!ShizukuLaunchPolicy.isAdmitted(
+                    Process.myUid(),
+                    callerUid,
+                    client.callerUid,
+                    client.nativeLibraryDirectory,
+                    client.guardPath,
+                    ownership.activeCount,
+                    plan.targetUid,
+                )
+            ) {
+                throw SecurityException("Shizuku guard target UID rejected")
+            }
             val requiredDescriptors = descriptors.map(::requireNotNull)
             val handle = start(
                 requiredToken,
@@ -368,6 +381,7 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
             plan.program,
             plan.arguments.toTypedArray(),
             plan.cwd,
+            plan.targetUid,
             descriptors[0].fd,
             descriptors[1].fd,
             descriptors[2].fd,

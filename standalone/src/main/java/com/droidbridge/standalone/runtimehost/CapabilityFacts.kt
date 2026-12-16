@@ -61,6 +61,7 @@ internal class CapabilityFacts {
             "shizuku.shell",
             "execution.app_guard",
             "execution.shell_guard",
+            "execution.root_guard",
         )
     }
 }

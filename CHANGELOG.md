@@ -1,5 +1,22 @@
 # Changelog / 更新日志
 
+## 0.5.12
+
+### English
+- App edition: supports root-started Shizuku (UID 0) alongside ADB-started Shizuku (UID 2000) so
+  temporary-root setups can keep one DroidBridge app and one saved agent connection (#7). When
+  Shizuku runs as UID 0, `command.run` explicitly separates identities: `run_as="root"` executes as
+  UID 0 (gated by a verified `execution.root_guard` probe) while `run_as="shell"` and non-root
+  Shizuku primitives drop privileges to UID/GID 2000. Packet capture and injection remain Root
+  module-only.
+
+### 中文
+- App 版支持 root 启动的 Shizuku（UID 0）与 ADB 启动的 Shizuku（UID 2000），便于临时 Root 场景
+  在同一款 App 中保留同一套已保存智能体连接（#7）。当 Shizuku 以 UID 0 运行时，`command.run`
+  严格区分身份：`run_as="root"` 以 UID 0 执行（经独立的 `execution.root_guard` 探针校验），而
+  `run_as="shell"` 及其他非 root 原语在启动前降权回真实 UID/GID 2000，不静默提权。抓包与注包仍
+  仅属 Root 模块版。
+
 ## 0.5.11
 
 ### English
