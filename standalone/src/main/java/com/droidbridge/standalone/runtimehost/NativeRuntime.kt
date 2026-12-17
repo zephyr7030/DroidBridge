@@ -8,6 +8,7 @@ internal object NativeRuntime {
     external fun nativeMcpSetToken(token: String): Boolean
     external fun nativeMcpStop(): Boolean
     external fun nativeMcpState(): String?
+    external fun nativeMcpLastCall(): Long
     external fun nativeRemoteSettings(
         baseDir: String,
         port: Int,

@@ -16,8 +16,11 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
     net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener},
-    sync::{Arc, RwLock},
-    time::Duration,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
 
@@ -37,11 +40,14 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 type RemoteSlot = Arc<RwLock<Option<Arc<OAuthServer>>>>;
 /// Loopback bearer token, present only while Local MCP is enabled.
 type TokenSlot = Arc<RwLock<Option<String>>>;
+/// Epoch milliseconds of the last loopback request the token admitted; 0 until one arrives.
+type LastCall = Arc<AtomicU64>;
 
 pub struct McpListener {
     runtime: tokio::runtime::Runtime,
     token: TokenSlot,
     remote: RemoteSlot,
+    last_local_call: LastCall,
 }
 
 impl McpListener {
@@ -76,16 +82,19 @@ impl McpListener {
         };
         let token = Arc::new(RwLock::new(token));
         let remote = RemoteSlot::default();
+        let last_local_call = LastCall::default();
         runtime.spawn(accept_loop(
             listener,
             Arc::new(facade),
             Arc::clone(&token),
             Arc::clone(&remote),
+            Arc::clone(&last_local_call),
         ));
         Ok(Self {
             runtime,
             token,
             remote,
+            last_local_call,
         })
     }
 
@@ -120,6 +129,11 @@ impl McpListener {
         }
     }
 
+    /// When an agent last reached Local MCP with the token, since this listener started.
+    pub fn last_local_call_ms(&self) -> Option<u64> {
+        Some(self.last_local_call.load(Ordering::SeqCst)).filter(|ms| *ms > 0)
+    }
+
     pub fn is_idle(&self) -> bool {
         let local_off = self.token.read().is_ok_and(|slot| slot.is_none());
         let remote_off = self.remote.read().is_ok_and(|slot| slot.is_none());
@@ -137,6 +151,7 @@ async fn accept_loop<H: McpHost + 'static>(
     facade: Arc<McpFacade<H>>,
     token: TokenSlot,
     remote: RemoteSlot,
+    last_local_call: LastCall,
 ) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -149,6 +164,7 @@ async fn accept_loop<H: McpHost + 'static>(
                 let facade = Arc::clone(&facade);
                 let token = Arc::clone(&token);
                 let remote = Arc::clone(&remote);
+                let last_local_call = Arc::clone(&last_local_call);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let service = service_fn(move |request| {
@@ -157,6 +173,7 @@ async fn accept_loop<H: McpHost + 'static>(
                             Arc::clone(&facade),
                             Arc::clone(&token),
                             Arc::clone(&remote),
+                            Arc::clone(&last_local_call),
                         )
                     });
                     // A client disconnect aborts only its own exchange (S-MCP-001); an admitted
@@ -178,6 +195,7 @@ async fn respond<H: McpHost>(
     facade: Arc<McpFacade<H>>,
     token: TokenSlot,
     remote: RemoteSlot,
+    last_local_call: LastCall,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     // A poisoned slot serves no remote request rather than a stale configuration.
     let remote = remote
@@ -236,6 +254,13 @@ async fn respond<H: McpHost>(
             &accepted,
         )
         .await;
+    // The facade answers a refused method, origin or token before any protocol work, never 2xx.
+    if (200..300).contains(&response.status) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+        last_local_call.store(now, Ordering::SeqCst);
+    }
     Ok(facade_response(response))
 }
 
@@ -422,7 +447,11 @@ mod tests {
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),
         }});
+        let wrong_token = exchange(port, "/mcp", ROTATED, "tools/call", &call);
+        assert!(wrong_token.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{wrong_token}");
+        assert_eq!(served.last_local_call_ms(), None, "a refused token is not a call");
         let answered = exchange(port, "/mcp", TOKEN, "tools/call", &call);
+        assert!(served.last_local_call_ms().is_some());
         assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"), "{answered}");
         assert!(
             answered

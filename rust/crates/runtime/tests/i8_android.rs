@@ -190,6 +190,7 @@ struct PortState {
     notifications: Vec<AndroidNotificationRecord>,
     dismissed: Vec<AndroidNotificationIdentity>,
     invoked: Vec<(AndroidNotificationIdentity, u8)>,
+    shown: Option<contract::ComponentName>,
 }
 
 #[derive(Clone, Default)]
@@ -292,9 +293,9 @@ impl AndroidPrimitivePort for FixturePort {
         execution: &AdmittedExecution,
         _input: &contract::AndroidLaunchInput,
         _claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<contract::ComponentName>, ExecutionFailure> {
         self.record(execution, "launch");
-        Ok(())
+        Ok(self.with(|state| state.shown.clone()))
     }
 
     fn start_intent(
@@ -302,9 +303,9 @@ impl AndroidPrimitivePort for FixturePort {
         execution: &AdmittedExecution,
         _input: &contract::AndroidIntentInput,
         _claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<contract::ComponentName>, ExecutionFailure> {
         self.record(execution, "intent");
-        Ok(())
+        Ok(self.with(|state| state.shown.clone()))
     }
 
     fn clipboard_read(
@@ -622,7 +623,7 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
     .await;
     assert_eq!(
         success(&launched),
-        &json!({"launched": true, "package_name": "com.example.hidden"})
+        &json!({"launched": true, "package_name": "com.example.hidden", "foreground": "unverified"})
     );
     assert_eq!(port.calls(), vec![(ProviderToken::AppFramework, "launch")]);
 
@@ -685,6 +686,76 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
     assert_eq!(
         success(&component)["component"],
         json!({"package_name": "com.example.hidden", "class_name": "com.example.Main"})
+    );
+}
+
+#[tokio::test]
+async fn i8_android_g03_launch_prefers_shizuku_and_reports_what_android_displayed() {
+    let (core, port, _) = fixture_core(Facts::apk());
+    let shown = |package: &str| contract::ComponentName {
+        package_name: package.to_owned(),
+        class_name: format!("{package}.Main"),
+    };
+    port.with(|state| state.shown = Some(shown("com.example.a")));
+    let confirmed = submit(
+        &core,
+        1,
+        "launch",
+        json!({"operation": "package", "package_name": "com.example.a"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(
+        success(&confirmed),
+        &json!({
+            "launched": true,
+            "package_name": "com.example.a",
+            "foreground": "confirmed",
+            "foreground_component": {"package_name": "com.example.a", "class_name": "com.example.a.Main"},
+        })
+    );
+
+    port.with(|state| state.shown = Some(shown("com.android.permissioncontroller")));
+    let covered = submit(
+        &core,
+        2,
+        "launch",
+        json!({"operation": "component", "package_name": "com.example.a", "class_name": "com.example.a.Main"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(success(&covered)["foreground"], "other_app");
+    assert_eq!(
+        success(&covered)["foreground_component"]["package_name"],
+        "com.android.permissioncontroller"
+    );
+
+    let unpackaged_view = submit(
+        &core,
+        3,
+        "intent",
+        json!({"operation": "view", "data_uri": "https://example.com"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(success(&unpackaged_view)["foreground"], "confirmed");
+    let packaged_view = submit(
+        &core,
+        4,
+        "intent",
+        json!({"operation": "view", "data_uri": "https://example.com", "package_name": "com.example.a"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(success(&packaged_view)["foreground"], "other_app");
+    assert_eq!(
+        port.calls(),
+        vec![
+            (ProviderToken::Shizuku, "launch"),
+            (ProviderToken::Shizuku, "launch"),
+            (ProviderToken::Shizuku, "intent"),
+            (ProviderToken::Shizuku, "intent"),
+        ]
     );
 }
 

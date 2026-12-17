@@ -8,6 +8,8 @@ enum class CapabilityRowKey {
     NotificationAccess,
     ExactAlarm,
     Accessibility,
+    /** Starting other apps while DroidBridge is in the background, which Shizuku also covers. */
+    AppLaunch,
     ScreenCapture,
     BackgroundKeeper,
     BatteryOptimization,

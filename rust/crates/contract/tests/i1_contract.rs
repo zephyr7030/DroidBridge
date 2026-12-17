@@ -255,38 +255,113 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
     );
 }
 
-/// A connector that hoists a union nested beside `properties` loses the parent's `operation`;
-/// every visual-interaction alternative therefore stands alone and is told apart by constants.
-#[test]
-fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
+fn public_request_schema() -> Value {
     let artifact = generated_artifacts()
         .into_iter()
         .find(|artifact| artifact.relative_path == "contract-schema.v1.json")
         .unwrap();
     let schema: Value = serde_json::from_slice(&artifact.bytes).unwrap();
-    let alternatives = schema["schemas"]["public_request"]["$defs"]["VisualInteractInput"]["oneOf"]
+    schema["schemas"]["public_request"].clone()
+}
+
+/// Connectors hoist nested unions and ignore `const`, so the visual-interaction alternatives
+/// must stand alone and stay mutually exclusive by their fields, never by a constant value.
+#[test]
+fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint_without_constants() {
+    let request = public_request_schema();
+    let alternatives = request["$defs"]["VisualInteractInput"]["oneOf"]
         .as_array()
         .unwrap();
-    let mut keys = BTreeSet::new();
+    let mut operations = BTreeSet::new();
     for alternative in alternatives {
         assert!(alternative.get("oneOf").is_none() && alternative.get("anyOf").is_none());
         assert_eq!(alternative["additionalProperties"], false);
-        let properties = &alternative["properties"];
-        let operation = properties["operation"]["const"].as_str().unwrap();
-        let target = properties["target"]["const"].as_str();
-        let required: Vec<_> = alternative["required"].as_array().unwrap().iter().collect();
-        assert!(required.contains(&&json!("operation")));
-        if let Some(target) = target {
-            assert!(matches!(operation, "tap" | "long_press"));
-            assert!(matches!(target, "node" | "coordinate"));
-            assert!(required.contains(&&json!("target")));
+        let operation = &alternative["properties"]["operation"];
+        let names: Vec<String> = match operation.get("enum") {
+            Some(values) => values
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect(),
+            None => vec![operation["const"].as_str().unwrap().to_owned()],
+        };
+        let target = alternative["properties"]["target"]["const"].as_str();
+        for name in names {
+            assert!(
+                operations.insert((name.clone(), target.map(str::to_owned))),
+                "{name}/{target:?} repeats"
+            );
         }
-        assert!(
-            keys.insert((operation, target)),
-            "{operation}/{target:?} repeats"
-        );
     }
-    assert_eq!(keys.len(), 7);
+    assert_eq!(operations.len(), 7);
+
+    let fields = |alternative: &Value| -> BTreeSet<String> {
+        alternative["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let required = |alternative: &Value| -> BTreeSet<String> {
+        alternative["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (index, first) in alternatives.iter().enumerate() {
+        for second in &alternatives[index + 1..] {
+            let separated = required(first).iter().any(|name| !fields(second).contains(name))
+                || required(second).iter().any(|name| !fields(first).contains(name));
+            assert!(
+                separated,
+                "{first} and {second} can both match one call when constants are ignored"
+            );
+        }
+    }
+}
+
+/// Connectors drop a property declared as nullable and then refuse it as unknown, so no optional
+/// property of the public request offers null.
+#[test]
+fn i1_g04_optional_request_properties_are_published_without_null() {
+    fn walk(value: &Value, path: &str) {
+        match value {
+            Value::Object(map) => {
+                let required: BTreeSet<&str> = map
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .map(|names| names.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if let Some(Value::Object(properties)) = map.get("properties") {
+                    for (name, property) in properties {
+                        if required.contains(name.as_str()) {
+                            continue;
+                        }
+                        let null = json!({"type": "null"});
+                        let nullable = property
+                            .get("anyOf")
+                            .and_then(Value::as_array)
+                            .is_some_and(|alternatives| alternatives.contains(&null))
+                            || property
+                                .get("type")
+                                .and_then(Value::as_array)
+                                .is_some_and(|types| types.contains(&json!("null")));
+                        assert!(!nullable, "{path}/{name} still offers null: {property}");
+                    }
+                }
+                for (key, child) in map {
+                    walk(child, &format!("{path}/{key}"));
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, path)),
+            _ => {}
+        }
+    }
+    walk(&public_request_schema(), "public_request");
 }
 
 #[test]

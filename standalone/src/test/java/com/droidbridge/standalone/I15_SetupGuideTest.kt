@@ -77,13 +77,13 @@ class I15_SetupGuideTest {
                 "visual.media_projection_session" to AvailabilityFact(AvailabilityState.Unavailable, "USER_CONSENT_REQUIRED"),
             ),
         ).copy(capabilities = mapOf("visual.image" to AvailabilityFact(AvailabilityState.Unknown, null)))
-        val off = CapabilityRows.project(unknown, notificationListenerGranted = false).associateBy { it.key }
+        val off = CapabilityRows.project(unknown, notificationListenerGranted = false, overlayGranted = true).associateBy { it.key }
         assertEquals(CapabilityAction.OpenSettings, off.getValue(CapabilityRowKey.NotificationAccess).action)
         assertEquals(CapabilityAction.OpenSettings, off.getValue(CapabilityRowKey.Accessibility).action)
         assertEquals(CapabilityAction.StartCapture, off.getValue(CapabilityRowKey.ScreenCapture).action)
 
         // Access is on but the listener has not connected yet: that is still being determined.
-        val connecting = CapabilityRows.project(unknown, notificationListenerGranted = true).associateBy { it.key }
+        val connecting = CapabilityRows.project(unknown, notificationListenerGranted = true, overlayGranted = true).associateBy { it.key }
         assertEquals(CapabilityRowState.Unknown, connecting.getValue(CapabilityRowKey.NotificationAccess).state)
         assertEquals(CapabilityAction.Recheck, connecting.getValue(CapabilityRowKey.NotificationAccess).action)
     }
@@ -92,7 +92,7 @@ class I15_SetupGuideTest {
     fun missingCompatHubOpensSetupInsteadOfReportingNoManager() {
         val rows = CapabilityRows.project(snapshot(mapOf(
             "shizuku.shell" to AvailabilityFact(AvailabilityState.Unavailable, "COMPAT_HUB_REQUIRED"),
-        )), notificationListenerGranted = true)
+        )), notificationListenerGranted = true, overlayGranted = true)
         val row = rows.single { it.key == CapabilityRowKey.Shizuku }
         assertEquals(CapabilityRowState.CompatRequired, row.state)
         assertEquals(CapabilityAction.OpenShizuku, row.action)
@@ -101,9 +101,9 @@ class I15_SetupGuideTest {
 
     @Test
     fun a_stopped_shizuku_offers_to_open_it() {
-        val plain = CapabilityRows.project(snapshot(), notificationListenerGranted = true).single { it.key == CapabilityRowKey.Shizuku }
+        val plain = CapabilityRows.project(snapshot(), notificationListenerGranted = true, overlayGranted = true).single { it.key == CapabilityRowKey.Shizuku }
         assertEquals(CapabilityAction.OpenShizuku, plain.action)
-        val connected = CapabilityRows.project(snapshot(mapOf("shizuku.shell" to AvailabilityFact(AvailabilityState.Available))), notificationListenerGranted = true)
+        val connected = CapabilityRows.project(snapshot(mapOf("shizuku.shell" to AvailabilityFact(AvailabilityState.Available))), notificationListenerGranted = true, overlayGranted = true)
         assertEquals(CapabilityRowState.Connected, connected.single { it.key == CapabilityRowKey.Shizuku }.state)
     }
 

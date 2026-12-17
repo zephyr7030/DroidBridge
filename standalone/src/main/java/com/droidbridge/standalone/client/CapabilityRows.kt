@@ -16,8 +16,16 @@ data class SetupSteps(val access: List<CapabilityRow>, val background: List<Capa
 
 /** The capability facts of the App edition, which runs every primitive through Android and Shizuku. */
 object CapabilityRows {
-    /** [notificationListenerGranted]: the system setting, which the Runtime only learns from a connected listener. */
-    fun project(reported: RuntimeSnapshot, notificationListenerGranted: Boolean): List<CapabilityRow> = buildList {
+    /**
+     * [notificationListenerGranted]: the system setting, which the Runtime only learns from a connected listener.
+     * [overlayGranted]: "display over other apps", which lets Android start the apps DroidBridge
+     * launches while it is in the background; only launches without Shizuku need it.
+     */
+    fun project(
+        reported: RuntimeSnapshot,
+        notificationListenerGranted: Boolean,
+        overlayGranted: Boolean,
+    ): List<CapabilityRow> = buildList {
         val snapshot = settled(reported, notificationListenerGranted)
         add(runtime(snapshot))
         add(shizuku(snapshot))
@@ -45,6 +53,10 @@ object CapabilityRows {
         val visualProviders = sufficient(shizuku, accessibility)
         if (visualProviders.state != AvailabilityState.Available) {
             add(accessRow(CapabilityRowKey.Accessibility, visualProviders, CapabilityAction.OpenSettings))
+        }
+
+        if (shizuku.state == AvailabilityState.Unavailable && !overlayGranted) {
+            add(CapabilityRow(CapabilityRowKey.AppLaunch, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings))
         }
 
         val projection = snapshot.grant("visual.media_projection_session")

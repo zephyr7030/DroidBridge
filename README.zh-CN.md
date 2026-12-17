@@ -45,7 +45,7 @@
 |---|---|---|
 | **ChatGPT** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
 | **本地 MCP** | 同一台手机上的智能体，或通过 `adb forward` 连接的电脑 | `127.0.0.1:8765/mcp`（Root 版为 8766 端口）上的 Streamable HTTP，使用 Bearer 令牌。 |
-| **远程访问** | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用 PIN 授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
+| **远程连接** | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用 PIN 授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
 ## 智能体能做什么
 
 | 工具 | 覆盖范围 |
@@ -145,7 +145,7 @@
 ## 连接 ChatGPT
 
 1. 在 [OpenAI 平台](https://platform.openai.com/settings/organization/tunnels) 创建安全隧道，并创建一个可使用该隧道的 [API Key](https://platform.openai.com/api-keys)。
-2. 在 App 中打开 **智能体连接 → ChatGPT 连接**，粘贴 Tunnel ID 和 Key，打开隧道。Key 之后不再显示：卓爱桥用 Android Keystore 加密保存，Root 版保存为仅 Root 可读。
+2. 在 App 中打开 **智能体连接 → ChatGPT 官方隧道**，粘贴 Tunnel ID 和 Key，打开隧道。Key 之后不再显示：卓爱桥用 Android Keystore 加密保存，Root 版保存为仅 Root 可读。
 3. 在电脑浏览器打开 [ChatGPT 安全设置](https://chatgpt.com/settings/security)，开启 **开发者模式**（对 Plus 账号仍在灰度测试）。
    再在 [ChatGPT 插件页](https://chatgpt.com/plugins) 点 **添加 → 创建 MCP 应用**，用你的隧道连接，认证选 **无**。App 页面上有这两个页面的链接。
 4. 让 ChatGPT 使用卓爱桥，第一次调用会显示在 App 里。
@@ -156,14 +156,16 @@
 
 **方式一：内置 Tailscale（推荐，无需自有域名或安装 Tailscale App）：**
 
-1. 打开 **智能体连接 → 远程访问**，云端智能体（如 Gemini、Antigravity）选择 **Tailscale Funnel（公网 HTTPS）**，仅限同一 Tailnet 内的智能体选择 **仅 Tailnet**。内置节点在用户空间运行，不占用 Android 的 VPN 槽位。
+1. 打开 **智能体连接 → 远程连接**，云端智能体（如 Gemini、Antigravity）选择 **Tailscale Funnel（公网 HTTPS）**，仅限同一 Tailnet 内的智能体选择 **仅 Tailnet**。内置节点在用户空间运行，不占用 Android 的 VPN 槽位。
 2. 保存并登录 Tailscale 账号，如提示未启用 Funnel 按引导一键启用即可。
 3. 在智能体里填入页面显示的**连接器地址**（`https://<设备>.<tailnet>.ts.net/mcp`），在手机点 **配对新智能体** 获取一次性 6 位配对码（10 分钟内有效），输入授权页即可。
+
+Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如果手机到这些服务器很慢（例如在中国大陆，我们实测经东京中继每次 TLS 握手需要 3 到 19 秒），智能体可能一直显示"正在连接"甚至超时。遇到这种情况请改用方式二，选一条在你的网络下速度快的隧道。
 
 **方式二：自定义外部隧道（例如 Cloudflare Tunnel）：**
 
 1. 用你自己的 HTTPS 地址接到手机（例如在自有域名上配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)），服务地址填 `http://127.0.0.1:8765`（Root 版为 `8766`），不要改写 `Host` 头。
-2. 打开 **智能体连接 → 远程访问**，选择 **自定义外部隧道**，填入公网 HTTPS 地址（例如 `https://phone.example.com`）并保存。
+2. 打开 **智能体连接 → 远程连接**，选择 **自定义外部隧道**，填入公网 HTTPS 地址（例如 `https://phone.example.com`）并保存。
 3. 在智能体里添加页面显示的**连接器地址**（`https://phone.example.com/mcp`），在手机点 **配对新智能体** 获取一次性 6 位配对码并输入授权页即可。
 
 已授权的智能体会列在这个页面上，显示最近一次调用，每个都可以单独吊销。配对码为单次有效（10 分钟过期），连续输错 5 次自动作废。

@@ -48,7 +48,7 @@ Three ways to connect, side by side:
 |---|---|---|
 | **ChatGPT** | ChatGPT on the web (developer mode) | OpenAI's Secure MCP Tunnel. The phone polls OpenAI over HTTPS; no port is opened and no public address is needed. |
 | **Local MCP** | Agents on the same device, or on a computer over `adb forward` | Streamable HTTP on `127.0.0.1:8765/mcp` (root edition: port 8766) with a bearer token. |
-| **Remote access** | Gemini and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**), or your own HTTPS tunnel (such as Cloudflare Tunnel). Each agent is approved once with a PIN (OAuth 2.1) and gets its own revocable token. |
+| **Remote connection** | Gemini and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**), or your own HTTPS tunnel (such as Cloudflare Tunnel). Each agent is approved once with a PIN (OAuth 2.1) and gets its own revocable token. |
 ## What an agent can do
 
 | Tool | What it covers |
@@ -161,7 +161,7 @@ Module updates are offered by your root manager.
 
 1. On [platform.openai.com](https://platform.openai.com/settings/organization/tunnels) create a
    Secure MCP Tunnel, and an [API key](https://platform.openai.com/api-keys) allowed to use it.
-2. In DroidBridge open **Agent connection → ChatGPT connection**, paste the Tunnel ID and the key,
+2. In DroidBridge open **Agent connection → ChatGPT official tunnel**, paste the Tunnel ID and the key,
    and turn the tunnel on. The key is never shown again: DroidBridge encrypts it with the Android
    Keystore, and the root edition keeps it readable by root only.
 3. On a computer browser, turn on **Developer mode** in [ChatGPT security settings](https://chatgpt.com/settings/security)
@@ -177,7 +177,7 @@ on **Local MCP**.
 
 **Option A — Built-in Tailscale (recommended, no custom domain or Tailscale app needed):**
 
-1. Open **Agent connection → Remote access** and choose **Tailscale Funnel (public HTTPS)** for
+1. Open **Agent connection → Remote connection** and choose **Tailscale Funnel (public HTTPS)** for
    cloud agents such as Gemini or Antigravity, or **Tailnet only** for agents on your own Tailscale
    network. It runs in userspace and does not occupy Android's VPN slot.
 2. Save and sign in with your Tailscale account (and enable Funnel once if prompted).
@@ -185,11 +185,16 @@ on **Local MCP**.
    tap **Pair new agent** on the phone to get a one-time 6-digit pairing code (valid for 10
    minutes) and enter it on the authorization page.
 
+Funnel traffic reaches the phone through Tailscale's relay servers. Where the phone cannot reach
+them quickly, for example from mainland China, where we measured 3 to 19 seconds per TLS handshake
+through the Tokyo relay, an agent may stay "connecting" for minutes or time out. In that case use
+Option B with a tunnel that is fast from your network.
+
 **Option B — Custom external tunnel (for example Cloudflare Tunnel):**
 
 1. Put the phone behind your own HTTPS address on a domain you own. Point its service at
    `http://127.0.0.1:8765` (root edition: `8766`) and leave the `Host` header unchanged.
-2. Open **Agent connection → Remote access**, choose **Custom external tunnel**, enter your public
+2. Open **Agent connection → Remote connection**, choose **Custom external tunnel**, enter your public
    HTTPS address (such as `https://phone.example.com`), and save.
 3. Add the **connector address** (`https://phone.example.com/mcp`) in your agent, tap **Pair new
    agent** on the phone, and enter the one-time 6-digit pairing code on the authorization page.

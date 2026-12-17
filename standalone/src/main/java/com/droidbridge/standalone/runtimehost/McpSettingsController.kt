@@ -25,6 +25,9 @@ internal interface McpListenerPort {
 
     /** `stopped`, `running`, or `failed` once serving ended by itself. */
     fun state(): String
+
+    /** Epoch milliseconds of the last call an agent made with the token, or null before one. */
+    fun lastCallEpochMs(): Long?
 }
 
 internal class NativeMcpListener(private val productVersion: String) : McpListenerPort {
@@ -36,6 +39,8 @@ internal class NativeMcpListener(private val productVersion: String) : McpListen
     override fun stop(): Boolean = NativeRuntime.nativeMcpStop()
 
     override fun state(): String = NativeRuntime.nativeMcpState() ?: LISTENER_FAILED
+
+    override fun lastCallEpochMs(): Long? = NativeRuntime.nativeMcpLastCall().takeIf { it > 0 }
 }
 
 /** The mode and durability operations the settings file needs from the platform. */
@@ -182,6 +187,7 @@ internal class McpSettingsController(
             if (state == LISTENER_FAILED) put("reason", reason)
             put("endpoint", endpoint)
             put("protocol_version", MCP_PROTOCOL_VERSION)
+            if (state == LISTENER_RUNNING) listener.lastCallEpochMs()?.let { put("last_call_epoch_ms", it) }
         }.toString()
     }
 

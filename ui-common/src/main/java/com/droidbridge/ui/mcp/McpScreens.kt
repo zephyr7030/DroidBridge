@@ -10,9 +10,6 @@ import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +56,7 @@ import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,6 +105,14 @@ class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
                     failed = settings == null,
                 )
             }
+        }
+    }
+
+    /** Rereads the settings without the loading state, while the page waits for an agent's call. */
+    fun refreshQuiet() {
+        viewModelScope.launch {
+            val settings = runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings)
+            if (settings != null) mutableState.update { it.copy(settings = settings) }
         }
     }
 
@@ -187,11 +193,7 @@ fun McpRoute(
         snackbarHost = { SnackbarHost(snackbars) },
         bottomBar = {
             finishSetup?.let { finish ->
-                Button(
-                    onClick = finish,
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).heightIn(min = 56.dp)
-                        .testTag("mcp:finish_setup"),
-                ) { Text(stringResource(R.string.action_finish_setup)) }
+                SetupFinishBar(called = state.settings?.lastCallEpochMs != null, finish = finish, tag = "mcp")
             }
         },
     ) { padding ->
@@ -329,6 +331,9 @@ fun McpRoute(
                         ) { Text(stringResource(R.string.mcp_setup_prompt_copy)) }
                     }
                 }
+                if (settings.listener == McpListenerState.Running) {
+                    item { FirstCallRow(settings.lastCallEpochMs, R.string.mcp_first_call_waiting, "mcp:first_call") }
+                }
             }
         }
     }
@@ -351,8 +356,17 @@ fun McpRoute(
             },
         )
     }
+    val waitingForCall = state.settings?.let { it.listener == McpListenerState.Running && it.lastCallEpochMs == null } == true
+    LaunchedEffect(waitingForCall) {
+        while (waitingForCall) {
+            delay(CALL_POLL_MS)
+            viewModel.refreshQuiet()
+        }
+    }
     LaunchedEffect(Unit) { viewModel.refresh() }
 }
+
+internal const val CALL_POLL_MS = 3_000L
 
 private fun listenerReason(settings: McpSettingsView): Int? = when (settings.reason) {
     "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed

@@ -72,8 +72,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
 data class TunnelUiState(
     val settings: TunnelSettingsView? = null,
@@ -663,11 +661,8 @@ private fun tunnelSettingsError(error: TunnelSettingsError): Int = when (error) 
     TunnelSettingsError.NotConfigured -> R.string.reason_tunnel_not_configured
 }
 
-private fun formatLastCall(epochMs: Long): String =
-    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(epochMs))
-
 @Composable
-private fun StepTitle(title: Int, tag: String) {
+internal fun StepTitle(title: Int, tag: String) {
     Text(
         stringResource(title),
         style = MaterialTheme.typography.titleMedium,

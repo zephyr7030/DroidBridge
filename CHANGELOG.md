@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.6.2
+
+### English
+- Simpler connection, with guides for Claude, Gemini, Antigravity, Claude Code and Codex; setup waits for the first call (skippable).
+- App launches report whether the app really reached the front; optional background launch without Shizuku.
+- Tool results show the request id and how far the call got; fixed connectors refusing taps.
+- Remote replies are gzip-compressed.
+
+### 中文
+- 连接更简单，增加 Claude、Gemini、Antigravity、Claude Code、Codex 的连接引导；首次设置等待智能体调用（可跳过）。
+- 启动应用会返回是否真的到了前台；无 Shizuku 时可选开启后台打开应用。
+- 工具结果附带请求 id 与执行阶段；修复部分连接器拒绝点击操作。
+- 远程响应启用 gzip 压缩。
+
 ## 0.6.1
 
 ### English

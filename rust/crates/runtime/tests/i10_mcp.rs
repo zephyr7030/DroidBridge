@@ -1330,3 +1330,53 @@ async fn i10_a_host_that_is_busy_answers_retryable_with_its_reason() {
             .contains("busy")
     );
 }
+
+/// Every `tools/call` reply names its request id and how far the call got, in `_meta` for clients
+/// and as a text line for the model, without changing the structured result.
+#[tokio::test]
+async fn i10_tool_call_replies_name_their_request_and_stage() {
+    let stage_of = |reply: &Value| {
+        let result = &reply["result"];
+        assert_eq!(result["_meta"]["io.droidbridge/requestId"], REQUEST_ID);
+        let note = result["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(note.starts_with(&format!("DroidBridge request {REQUEST_ID}: ")), "{note}");
+        result["_meta"]["io.droidbridge/stage"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let call = || tool_call("task_control", json!({"action": "list", "input": {}}));
+
+    let (facade, host) = facade();
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "success",
+        "result": {"tasks": []},
+    }));
+    let completed = json_body(&facade.handle(call(), TOKEN).await);
+    assert_eq!(stage_of(&completed), "completed");
+    assert_eq!(completed["result"]["structuredContent"], json!({"tasks": []}));
+
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "error",
+        "error": {"code": "PERMISSION_DENIED", "operation": "task_control.list", "retryable": false},
+    }));
+    let failed = json_body(&facade.handle(call(), TOKEN).await);
+    assert_eq!(stage_of(&failed), "failed");
+    assert_eq!(failed["result"]["isError"], true);
+
+    host.fail_submit();
+    let unknown = json_body(&facade.handle(call(), TOKEN).await);
+    assert_eq!(stage_of(&unknown), "unknown");
+    let structured = &unknown["result"]["structuredContent"];
+    assert_eq!(
+        structured.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["code", "message", "operation", "retryable"]
+    );
+}

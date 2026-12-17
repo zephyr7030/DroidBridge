@@ -52,8 +52,8 @@
     <string name="agent_connection_idle">Not connected</string>
     <string name="agent_connection_title">Agent connection</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
-    <string name="agent_name_remote">Remote access</string>
-    <string name="agent_remote_access">Remote access (Gemini, Claude and others)</string>
+    <string name="agent_name_remote">Remote connection</string>
+    <string name="agent_remote_access">Remote connection (incl. Claude, Gemini, Antigravity)</string>
     <string name="app_name" translatable="false">DroidBridge</string>
     <string name="automation_actions">Steps</string>
     <string name="automation_edit_title">Edit automation</string>
@@ -80,6 +80,7 @@
     <string name="cap_exact_schedules_title">Exact schedules</string>
     <string name="cap_local_network_title">Local network</string>
     <string name="cap_notification_access_title">Notification access</string>
+    <string name="cap_app_launch_title">Open apps from the background (display over other apps)</string>
     <string name="cap_recents_lock_title">Lock in recent apps</string>
     <string name="cap_root_backend_title">Root backend</string>
     <string name="cap_runtime_title">DroidBridge Runtime</string>
@@ -165,7 +166,7 @@
     <string name="licenses_title">Licenses</string>
     <string name="maintenance_recovery_title">Maintenance recovery</string>
     <string name="mcp_access_token">Access token</string>
-    <string name="mcp_chatgpt_connection">ChatGPT connection</string>
+    <string name="mcp_chatgpt_connection">ChatGPT official tunnel</string>
     <string name="mcp_enable">Enable</string>
     <string name="mcp_endpoint">Endpoint</string>
     <string name="mcp_protocol_version">Protocol version</string>
@@ -400,18 +401,18 @@
     <string name="nav_home">Home</string>
     <string name="settings_data_summary_runtime">Credentials and Runtime data</string>
     <string name="shizuku_state_compat_required">Compat Hub setup required</string>
-    <string name="remote_access_title">Remote access</string>
+    <string name="remote_access_title">Remote connection</string>
     <string name="remote_authorized_at">Authorized %1$s</string>
     <string name="remote_change_config">Change</string>
     <string name="remote_clear">Turn off and forget</string>
     <string name="remote_clear_body">The public address and every approved client are deleted. Clients have to be approved again.</string>
-    <string name="remote_clear_title">Forget remote access?</string>
-    <string name="remote_clients_empty">No client is approved yet. Add the connector address in your agent, then tap Pair new agent above for a 6-digit pairing code.</string>
+    <string name="remote_clear_title">Forget remote connection?</string>
+    <string name="remote_clients_empty">No agent is approved yet.</string>
     <string name="remote_clients_title">Approved clients</string>
     <string name="remote_copied">Connector address copied</string>
     <string name="remote_copy">Copy</string>
     <string name="remote_enable_link_copied">Tailscale enable link copied</string>
-    <string name="remote_enabled">Remote access</string>
+    <string name="remote_enabled">Remote connection</string>
     <string name="remote_endpoint">Connector address</string>
     <string name="remote_error_failed">The request failed. Check that DroidBridge Runtime is running, then try again.</string>
     <string name="remote_error_fgs_rejected">Android blocked background start. Reopen DroidBridge and try again.</string>
@@ -420,15 +421,10 @@
     <string name="remote_error_io">The settings could not be saved.</string>
     <string name="remote_error_pin_required">Set a PIN.</string>
     <string name="remote_regenerate_pin">Regenerate PIN</string>
-    <string name="remote_intro">Let agents such as Gemini, Antigravity or Claude reach this phone through your own HTTPS address. Point a tunnel (for example Cloudflare Tunnel) to %1$s and do not rewrite the Host header. When adding a new agent, tap Pair new agent to generate a one-time 6-digit pairing code.</string>
-    <string name="remote_intro_tailscale">Let agents such as Gemini, Antigravity or Claude reach this phone over HTTPS with built-in Tailscale—no custom domain needed and Android\'s VPN slot stays free. Sign in to Tailscale, paste the connector address into your agent, then tap Pair new agent for a one-time 6-digit pairing code.</string>
-    <string name="remote_pair_action">Pair new agent</string>
-    <string name="remote_pair_body">Add the connector address above in your agent, then tap below for a one-time 6-digit pairing code (valid for 10 minutes).</string>
+    <string name="remote_pair_action">Get pairing code</string>
     <string name="remote_pair_code_copied">Pairing code copied</string>
-    <string name="remote_pair_code_title">One-time pairing code</string>
     <string name="remote_pair_countdown">Expires in %1$s · single-use</string>
     <string name="remote_pair_regenerate">Regenerate</string>
-    <string name="remote_pair_title">Pair a new agent</string>
     <string name="remote_last_used">last call %1$s</string>
     <string name="remote_login_copied">Tailscale login link copied</string>
     <string name="remote_pin">PIN</string>
@@ -442,9 +438,8 @@
     <string name="remote_save">Save</string>
     <string name="remote_save_start_tailscale">Save and start Tailscale</string>
     <string name="remote_saved_url_changed">A new address revokes every approved client.</string>
-    <string name="remote_state_failed">Not serving. Turn remote access off and on, or check Diagnostics.</string>
+    <string name="remote_state_failed">Not serving. Turn remote connection off and on, or check Diagnostics.</string>
     <string name="remote_state_funnel_unavailable">Waiting for Tailscale Funnel to be enabled</string>
-    <string name="remote_state_local_mcp_off">Turn on local MCP first: remote access is served by the same endpoint.</string>
     <string name="remote_state_needs_login">Waiting for Tailscale sign-in</string>
     <string name="remote_state_off">Off</string>
     <string name="remote_state_running">On</string>
@@ -465,4 +460,24 @@
     <string name="remote_transport_tailnet">Built-in Tailscale · Tailnet only</string>
     <string name="remote_transport_tailnet_body">Private HTTPS reachable only from devices in your Tailscale network.</string>
     <string name="remote_unnamed_client">Unnamed client</string>
+    <!-- Shown under the Funnel option only where it applies; empty hides it. -->
+    <string name="remote_transport_funnel_region_note"></string>
+    <string name="remote_agent_other">Other</string>
+    <string name="setup_first_call_title">First agent call</string>
+    <string name="setup_first_call_seen">Received a call: %1$s</string>
+    <string name="setup_waiting_for_call">Waiting for the agent to call</string>
+    <string name="setup_connect_later">Connect later</string>
+    <string name="mcp_first_call_waiting">Send the setup prompt to your agent; the time of its first call appears here.</string>
+    <string name="remote_step_add">Step 1 · Add it to your agent</string>
+    <string name="remote_step_pair">Step 2 · Enter the pairing code on its sign-in page</string>
+    <string name="remote_agent_path_claude">Customize → Connectors → Add custom connector</string>
+    <string name="remote_agent_path_gemini">More → Customize → Connected apps → + Custom, paste the address, then Next</string>
+    <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path; add this under mcpServers, then tap Authenticate</string>
+    <string name="remote_agent_path_claude_code">Run in a terminal, then sign in with /mcp in a session</string>
+    <string name="remote_agent_path_codex">Run in a terminal; the second command opens sign-in</string>
+    <string name="remote_agent_path_other">Add a remote MCP server (Streamable HTTP, OAuth)</string>
+    <string name="remote_agent_value_name">Name</string>
+    <string name="remote_agent_value_command">Terminal command</string>
+    <string name="remote_agent_value_config">Configuration</string>
+    <string name="remote_external_target">Point the tunnel to %1$s and keep the Host header.</string>
 </resources>

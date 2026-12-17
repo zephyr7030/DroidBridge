@@ -12,7 +12,8 @@ use crate::{
 use contract::{
     AndroidCall, AndroidClipboardInput, AndroidClipboardResult, AndroidIntentInput,
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
-    AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, IntentExtraValue,
+    AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, ForegroundCheck,
+    IntentExtraValue,
     IntentOperation, LaunchResult, NotificationAction, NotificationSummary, PackageFact, RequestId,
     RuntimeHost, True, UuidV4,
 };
@@ -181,19 +182,23 @@ pub trait AndroidPrimitivePort: Send + Sync {
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
 
+    /// Returns the activity Android reports displayed after the start, or `None` when this
+    /// executor cannot observe it.
     fn launch(
         &self,
         execution: &AdmittedExecution,
         input: &AndroidLaunchInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure>;
+    ) -> Result<Option<ComponentName>, ExecutionFailure>;
 
+    /// Returns the activity Android reports displayed after the start, or `None` when this
+    /// executor cannot observe it.
     fn start_intent(
         &self,
         execution: &AdmittedExecution,
         input: &AndroidIntentInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure>;
+    ) -> Result<Option<ComponentName>, ExecutionFailure>;
 
     /// `None` is the collapsed empty/non-text/not-readable observation; a thrown
     /// platform failure is an `Err`.
@@ -282,7 +287,7 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AdmittedExecution,
         _: &AndroidLaunchInput,
         _: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<ComponentName>, ExecutionFailure> {
         unavailable_primitive()
     }
 
@@ -291,7 +296,7 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AdmittedExecution,
         _: &AndroidIntentInput,
         _: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<ComponentName>, ExecutionFailure> {
         unavailable_primitive()
     }
 
@@ -729,12 +734,14 @@ where
             input,
         )?)?,
         AndroidCall::Launch(input) => {
-            primitives.launch(execution, input, claim)?;
+            let shown = primitives.launch(execution, input, claim)?;
             encode(match input {
                 AndroidLaunchInput::Package { package_name } => LaunchResult {
                     launched: True,
                     package_name: package_name.clone(),
                     component: None,
+                    foreground: foreground_check(Some(package_name), shown.as_ref()),
+                    foreground_component: shown,
                 },
                 AndroidLaunchInput::Component {
                     package_name,
@@ -746,17 +753,21 @@ where
                         package_name: package_name.clone(),
                         class_name: class_name.clone(),
                     }),
+                    foreground: foreground_check(Some(package_name), shown.as_ref()),
+                    foreground_component: shown,
                 },
             })?
         }
         AndroidCall::Intent(input) => {
-            primitives.start_intent(execution, input, claim)?;
+            let shown = primitives.start_intent(execution, input, claim)?;
             encode(match input {
                 AndroidIntentInput::View { package_name, .. } => AndroidIntentResult {
                     started: True,
                     operation: IntentOperation::View,
                     package_name: package_name.clone(),
                     component: None,
+                    foreground: foreground_check(package_name.as_deref(), shown.as_ref()),
+                    foreground_component: shown,
                 },
                 AndroidIntentInput::ExplicitActivity {
                     package_name,
@@ -770,6 +781,8 @@ where
                         package_name: package_name.clone(),
                         class_name: class_name.clone(),
                     }),
+                    foreground: foreground_check(Some(package_name), shown.as_ref()),
+                    foreground_component: shown,
                 },
             })?
         }
@@ -1459,6 +1472,16 @@ fn route_is_current(
         .unwrap_or(false)
 }
 
+/// Compares the activity Android reports displayed with the app the start named; a view that
+/// names no app is confirmed by any displayed activity.
+fn foreground_check(expected: Option<&str>, shown: Option<&ComponentName>) -> ForegroundCheck {
+    match (expected, shown) {
+        (_, None) => ForegroundCheck::Unverified,
+        (Some(expected), Some(shown)) if shown.package_name != expected => ForegroundCheck::OtherApp,
+        (_, Some(_)) => ForegroundCheck::Confirmed,
+    }
+}
+
 fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value, ExecutionFailure> {
     serde_json::to_value(value).map_err(|_| {
         verified_failure(DomainError::new(
@@ -1668,6 +1691,48 @@ pub fn bridge_start_intent<D: AndroidExecutionDispatch + ?Sized>(
     input: &AndroidIntentInput,
 ) -> Result<(), DomainError> {
     bridge_completed(dispatch, "IntentStart", bridge_value(input)?, execution)
+}
+
+/// Starts the launch as the Shizuku shell identity, which Android lets start activities from
+/// the background, and returns the activity Android reports displayed once it has drawn.
+pub fn bridge_shizuku_launch<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    input: &AndroidLaunchInput,
+) -> Result<Option<ComponentName>, DomainError> {
+    shizuku_activity_start(
+        dispatch,
+        serde_json::json!({ "operation": "launch", "launch": bridge_value(input)? }),
+        execution,
+    )
+}
+
+pub fn bridge_shizuku_start_intent<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    input: &AndroidIntentInput,
+) -> Result<Option<ComponentName>, DomainError> {
+    shizuku_activity_start(
+        dispatch,
+        serde_json::json!({ "operation": "start_intent", "intent": bridge_value(input)? }),
+        execution,
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityStartWire {
+    #[serde(default)]
+    foreground: Option<ComponentName>,
+}
+
+fn shizuku_activity_start<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    payload: serde_json::Value,
+    execution: &AdmittedExecution,
+) -> Result<Option<ComponentName>, DomainError> {
+    let bytes = bridge_call(dispatch, "ShizukuPackagePrimitive", payload, execution)?;
+    Ok(bridge_decode::<ActivityStartWire>(&bytes)?.foreground)
 }
 
 pub fn bridge_clipboard_read<D: AndroidExecutionDispatch + ?Sized>(

@@ -3,16 +3,20 @@ package com.droidbridge.standalone
 import com.droidbridge.standalone.client.CapabilityRows
 import com.droidbridge.ui.client.AvailabilityFact
 import com.droidbridge.ui.client.AvailabilityState
+import com.droidbridge.ui.client.CapabilityAction
+import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowKey
+import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.RuntimeSnapshot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class I11_UiContractTest {
     @Test
     fun I11_G04_everyMissingAccessRowAppearsAfterTheProviderRows() {
-        val none = CapabilityRows.project(snapshot(grants = baseGrants(AvailabilityState.Unavailable)), notificationListenerGranted = true)
+        val none = CapabilityRows.project(snapshot(grants = baseGrants(AvailabilityState.Unavailable)), notificationListenerGranted = true, overlayGranted = true)
         assertEquals(
             listOf(
                 CapabilityRowKey.Runtime,
@@ -25,6 +29,24 @@ class I11_UiContractTest {
             ),
             none.map { it.key },
         )
+    }
+
+    @Test
+    fun I11_G04_appLaunchAsksForTheOverlayOnlyWhenShizukuCannotLaunch() {
+        val unavailable = baseGrants(AvailabilityState.Unavailable)
+        val missing = CapabilityRows.project(snapshot(unavailable), notificationListenerGranted = true, overlayGranted = false)
+        assertEquals(
+            CapabilityRow(CapabilityRowKey.AppLaunch, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings),
+            missing.single { it.key == CapabilityRowKey.AppLaunch },
+        )
+        assertEquals(CapabilityRowKey.ScreenCapture, missing[missing.indexOfFirst { it.key == CapabilityRowKey.AppLaunch } + 1].key)
+        for (grants in listOf(
+            unavailable + ("shizuku.shell" to AvailabilityFact(AvailabilityState.Available)),
+            unavailable + ("shizuku.shell" to AvailabilityFact(AvailabilityState.Unknown, "FIXTURE")),
+        )) {
+            val rows = CapabilityRows.project(snapshot(grants), notificationListenerGranted = true, overlayGranted = false)
+            assertTrue(rows.none { it.key == CapabilityRowKey.AppLaunch })
+        }
     }
 
     private fun baseGrants(state: AvailabilityState): Map<String, AvailabilityFact> = listOf(

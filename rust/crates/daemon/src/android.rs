@@ -5,7 +5,7 @@ use crate::{
     command::{PackageRootPrimitive, RootCommandGuard},
     unix_transport::{receive_json, send_json},
 };
-use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
+use contract::{AndroidIntentInput, AndroidLaunchInput, ComponentName, ErrorCode};
 use domain::DomainError;
 use runtime::{
     AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
@@ -413,7 +413,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidLaunchInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<ComponentName>, ExecutionFailure> {
         claim.checkpoint().map_err(clean)?;
         match execution.executor.provider {
             ProviderToken::MagiskFramework => {
@@ -433,6 +433,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 self.helper
                     .request(HelperFamily::Launch, request)
                     .and_then(require_completed)
+                    .map(|()| None)
                     .map_err(clean)
             }
             _ => Err(stale()),
@@ -444,7 +445,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidIntentInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<Option<ComponentName>, ExecutionFailure> {
         claim.checkpoint().map_err(clean)?;
         match execution.executor.provider {
             ProviderToken::MagiskFramework => {
@@ -462,6 +463,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 self.helper
                     .request(HelperFamily::Launch, request)
                     .and_then(require_completed)
+                    .map(|()| None)
                     .map_err(clean)
             }
             _ => Err(stale()),

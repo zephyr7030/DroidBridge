@@ -243,6 +243,7 @@ private data class DeviceSetupState(
     val background: BackgroundFacts,
     val shizukuInstalled: Boolean,
     val notificationListenerGranted: Boolean,
+    val overlayGranted: Boolean,
 )
 
 @Composable
@@ -256,6 +257,7 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
             context,
             (context.applicationContext as DroidBridgeApplication).requireAppGraph().notificationListener,
         ),
+        DeviceSetup.overlayGranted(context),
     )
     var facts by remember(confirmations) { mutableStateOf(read()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { facts = read() }
@@ -386,7 +388,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                 val connectionEnabled = homeState.tunnel?.enabled == true ||
                     homeState.remote?.enabled == true ||
                     homeState.projection?.mcp?.let { it != HomeMcpRow.Off } == true
-                val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted) }.orEmpty()
+                val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
                 val attention = rows.filter { it.action != null && it.state !in settledCapabilityStates } +
                     BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled), connectionEnabled)
                 // Without a snapshot nothing has been checked yet, which is not the same as all set.
@@ -708,7 +710,7 @@ private fun CapabilitiesScreen(
     val snapshot = available?.snapshot
     val unavailableReason = (state.clientState as? ClientState.Unavailable)?.reason
     val setup = rememberDeviceSetup(state)
-    val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted) } ?: listOf(
+    val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) } ?: listOf(
         CapabilityRow(
             CapabilityRowKey.Runtime,
             if (state.clientState is ClientState.Unavailable) CapabilityRowState.Unavailable else CapabilityRowState.Starting,
@@ -970,6 +972,7 @@ private fun rememberCapabilityActionHandler(
                 }
             }
             CapabilityAction.OpenSettings -> when {
+                row == CapabilityRowKey.AppLaunch -> DeviceSetup.openOverlaySettings(context)
                 row != CapabilityRowKey.Accessibility -> DeviceSetup.openNotificationAccess(context, notificationListener)
                 DeviceSetup.restrictedSettingsApply(context) -> dialog = SetupDialog.RestrictedSettings
                 else -> DeviceSetup.openAccessibility(context)

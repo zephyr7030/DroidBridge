@@ -6,12 +6,12 @@
     <string name="action_continue">Continue</string>
     <string name="action_download_update">Download update</string>
     <string name="action_not_yet">Not yet</string>
-    <string name="agent_chatgpt">ChatGPT (official)</string>
+    <string name="agent_chatgpt">ChatGPT official tunnel</string>
     <string name="agent_chatgpt_body">Connect ChatGPT on the web through the official OpenAI secure tunnel.</string>
     <string name="agent_local_mcp">Local MCP</string>
     <string name="agent_local_mcp_body">AI apps on this phone, or on a computer connected to it, use the local MCP endpoint.</string>
-    <string name="agent_other">Remote agents (Gemini, Claude, etc.)</string>
-    <string name="agent_other_body">Connect Gemini, Claude, and other OAuth agents with built-in Tailscale (no domain needed) or your own HTTPS tunnel.</string>
+    <string name="agent_other">Remote connection (incl. Claude, Gemini, Antigravity)</string>
+    <string name="agent_other_body">Agents in the cloud or on other devices connect over built-in Tailscale (no domain needed) or your own HTTPS tunnel, and are approved with a pairing code.</string>
     <string name="autostart_confirm_body">If you allowed this app to start automatically or run in the background on that page, confirm it here. Android does not report this setting back to apps.</string>
     <string name="autostart_confirm_title">Did you allow autostart?</string>
     <string name="capabilities_enter">Enter DroidBridge</string>

@@ -1,6 +1,8 @@
 package com.droidbridge.standalone
 
 import com.droidbridge.standalone.execution.android.AndroidPrimitive
+import com.droidbridge.standalone.execution.shizuku.ActivityStartOutput
+import com.droidbridge.standalone.execution.shizuku.DisplayedActivity
 import com.droidbridge.standalone.execution.android.RegisteredCapabilityState
 import com.droidbridge.standalone.execution.shizuku.ExecutionOwnershipRegistry
 import com.droidbridge.standalone.execution.shizuku.ShizukuCapabilityProjector
@@ -438,5 +440,112 @@ class I6_GatesTest {
                 guard,
             )
         }
+    }
+
+    @Test
+    fun I6_SHIZUKU_activityStartKeepsEveryValueOneArgumentAndReadsWhatAndroidDisplayed() {
+        val guard = "/data/app/example/lib/arm64/libdroidbridge_exec_guard.so"
+        val launch = ShizukuGuardedPlanCodec.decode(
+            "activity_start",
+            """{"action":"android.intent.action.MAIN","package_name":"com.example.a","class_name":"com.example.a.Main","extras":{},"launcher":true}"""
+                .toByteArray(),
+            guard,
+        )
+        assertEquals("/system/bin/am", launch.program)
+        assertEquals(
+            listOf(
+                "start", "-W", "--user", "current", "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.LAUNCHER", "-n", "com.example.a/com.example.a.Main",
+                "-f", "0x10200000",
+            ),
+            launch.arguments,
+        )
+        val view = ShizukuGuardedPlanCodec.decode(
+            "activity_start",
+            """{"action":"android.intent.action.VIEW","data_uri":"-W https://x","package_name":"com.example.a","extras":{"s":"--ez","b":true,"n":7},"launcher":false}"""
+                .toByteArray(),
+            guard,
+        )
+        assertEquals(
+            listOf(
+                "start", "-W", "--user", "current", "-a", "android.intent.action.VIEW",
+                "-d", "-W https://x", "-p", "com.example.a", "-f", "0x10000000",
+                "--es", "s", "--ez", "--ez", "b", "true", "--el", "n", "7",
+            ),
+            view.arguments,
+        )
+        for (bad in listOf(
+            """{"action":"a","extras":{},"launcher":true}""",
+            """{"action":"a","class_name":"C","extras":{},"launcher":false}""",
+            """{"action":"a","extras":{"x":1.5},"launcher":false}""",
+            """{"action":"a","extras":{},"launcher":"true"}""",
+            """{"action":"a","extras":{},"launcher":false,"flags":1}""",
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ShizukuGuardedPlanCodec.decode("activity_start", bad.toByteArray(), guard)
+            }
+        }
+        assertEquals(
+            listOf(
+                "package", "query-activities", "--brief", "--components", "--user", "current",
+                "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "com.example.a",
+            ),
+            ShizukuGuardedPlanCodec.decode(
+                "activity_launcher_query",
+                """{"package_name":"com.example.a"}""".toByteArray(),
+                guard,
+            ).arguments,
+        )
+
+        assertEquals(
+            "com.example.a.Settings",
+            ActivityStartOutput.launcherClass("com.example.a", 0, "com.example.a/.Settings\ncom.example.a/.Other\n").getOrThrow(),
+        )
+        assertEquals(
+            "NOT_FOUND",
+            (ActivityStartOutput.launcherClass("com.example.a", 0, "No activities found\n").exceptionOrNull()
+                as com.droidbridge.standalone.execution.android.AndroidExecutionException).code,
+        )
+        assertEquals(
+            ActivityStartOutput.Outcome.Displayed(
+                DisplayedActivity("com.android.settings", "com.android.settings.homepage.SettingsHomepageActivity"),
+            ),
+            ActivityStartOutput.start(
+                0,
+                "Starting: Intent { cmp=com.android.settings/.Settings }\n" +
+                    "Warning: Activity not started, its current task has been brought to the front\n" +
+                    "Status: ok\nLaunchState: HOT\n" +
+                    "Activity: com.android.settings/.homepage.SettingsHomepageActivity\nWaitTime: 109\nComplete\n",
+                "",
+            ),
+        )
+        assertEquals(
+            ActivityStartOutput.Outcome.Unobserved,
+            ActivityStartOutput.start(0, "Starting: Intent {}\nStatus: timeout\nActivity: a/.B\nComplete\n", ""),
+        )
+        assertEquals(
+            ActivityStartOutput.Outcome.Refused("NOT_FOUND"),
+            ActivityStartOutput.start(
+                1,
+                "Starting: Intent { cmp=com.android.settings/.NoSuch }\n",
+                "Error type 3\nError: Activity class {com.android.settings/com.android.settings.NoSuch} does not exist.\n",
+            ),
+        )
+        assertEquals(
+            ActivityStartOutput.Outcome.Refused("NOT_FOUND"),
+            ActivityStartOutput.start(
+                1,
+                "Starting: Intent { act=android.intent.action.VIEW dat=nosuch://x/... }\n",
+                "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n",
+            ),
+        )
+        assertEquals(
+            ActivityStartOutput.Outcome.Refused("PERMISSION_DENIED"),
+            ActivityStartOutput.start(
+                0,
+                "",
+                "java.lang.SecurityException: Permission Denial: starting Intent\nError: unknown\n",
+            ),
+        )
     }
 }

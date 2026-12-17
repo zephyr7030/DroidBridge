@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -250,10 +252,80 @@ func newProxy(target *url.URL, canonicalHost string) *httputil.ReverseProxy {
 			pr.Out.Host = host
 			pr.Out.Header.Set("X-Forwarded-Proto", "https")
 		},
+		ModifyResponse: compressResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
+}
+
+// minCompressBytes skips bodies too small to gain from gzip framing.
+const minCompressBytes = 1024
+
+// compressResponse gzips JSON and HTML replies on the phone, before they cross the tunnel, whose
+// round trips over a relay can take seconds; `tools/list` alone shrinks from about 120 KB to 15 KB.
+func compressResponse(resp *http.Response) error {
+	if resp.Request == nil || !acceptsGzip(resp.Request.Header.Get("Accept-Encoding")) {
+		return nil
+	}
+	if resp.Header.Get("Content-Encoding") != "" || !compressibleType(resp.Header.Get("Content-Type")) {
+		return nil
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength < minCompressBytes {
+		return nil
+	}
+	upstream := resp.Body
+	reader, writer := io.Pipe()
+	go func() {
+		compressed := gzip.NewWriter(writer)
+		_, err := io.Copy(compressed, upstream)
+		if closeErr := compressed.Close(); err == nil {
+			err = closeErr
+		}
+		_ = upstream.Close()
+		_ = writer.CloseWithError(err)
+	}()
+	resp.Body = reader
+	resp.ContentLength = -1
+	resp.Header.Del("Content-Length")
+	resp.Header.Set("Content-Encoding", "gzip")
+	resp.Header.Add("Vary", "Accept-Encoding")
+	return nil
+}
+
+func compressibleType(contentType string) bool {
+	mediaType, _, _ := strings.Cut(strings.ToLower(contentType), ";")
+	switch strings.TrimSpace(mediaType) {
+	case "application/json", "text/html":
+		return true
+	}
+	return false
+}
+
+// acceptsGzip reports whether an Accept-Encoding value admits gzip (RFC 9110 §12.5.3).
+func acceptsGzip(header string) bool {
+	for _, entry := range strings.Split(header, ",") {
+		coding, params, _ := strings.Cut(strings.TrimSpace(entry), ";")
+		coding = strings.ToLower(strings.TrimSpace(coding))
+		if coding != "gzip" && coding != "*" {
+			continue
+		}
+		quality := 1.0
+		for _, param := range strings.Split(params, ";") {
+			name, value, found := strings.Cut(strings.TrimSpace(param), "=")
+			if found && strings.EqualFold(strings.TrimSpace(name), "q") {
+				parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				if err != nil {
+					parsed = 0
+				}
+				quality = parsed
+			}
+		}
+		if quality > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func watchStdin(r io.Reader, dns *dnsRegistry, cancel context.CancelFunc) {

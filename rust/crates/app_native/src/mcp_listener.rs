@@ -6,7 +6,7 @@ use domain::DomainError;
 use jni::{
     EnvUnowned, Outcome,
     objects::{JClass, JString},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jstring},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring},
 };
 use runtime::{
     MCP_DEBUG_PORT, MCP_STABLE_PORT, McpArtifactReply, McpFacade, McpHost, McpListener, PortFuture,
@@ -498,6 +498,23 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     {
         Outcome::Ok(value) => value,
         Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+/// Epoch milliseconds of the last call an agent made to Local MCP with the token, 0 before the
+/// first one since the listener started, or -1 when the listener slot cannot be read.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeMcpLastCall(
+    _env: EnvUnowned,
+    _class: JClass,
+) -> jlong {
+    match ingress_slot() {
+        Ok(state) => state
+            .listener
+            .as_ref()
+            .and_then(McpListener::last_local_call_ms)
+            .map_or(0, |ms| jlong::try_from(ms).unwrap_or(jlong::MAX)),
+        Err(_) => -1,
     }
 }
 

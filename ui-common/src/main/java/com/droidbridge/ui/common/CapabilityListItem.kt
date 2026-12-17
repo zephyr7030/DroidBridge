@@ -78,6 +78,7 @@ fun CapabilityListItem(
     CapabilityRowKey.NotificationAccess -> R.string.cap_notification_access_title
     CapabilityRowKey.ExactAlarm -> R.string.cap_exact_schedules_title
     CapabilityRowKey.Accessibility -> R.string.cap_accessibility_title
+    CapabilityRowKey.AppLaunch -> R.string.cap_app_launch_title
     CapabilityRowKey.ScreenCapture -> R.string.cap_screen_capture_title
     CapabilityRowKey.BackgroundKeeper -> R.string.cap_background_keeper_title
     CapabilityRowKey.BatteryOptimization -> R.string.cap_battery_optimization_title
@@ -156,6 +157,7 @@ private fun rowTag(key: CapabilityRowKey): String = when (key) {
     CapabilityRowKey.NotificationAccess -> "notification_access"
     CapabilityRowKey.ExactAlarm -> "exact_alarm"
     CapabilityRowKey.Accessibility -> "accessibility"
+    CapabilityRowKey.AppLaunch -> "app_launch"
     CapabilityRowKey.ScreenCapture -> "screen_capture"
     CapabilityRowKey.BackgroundKeeper -> "background_keeper"
     CapabilityRowKey.BatteryOptimization -> "battery_optimization"

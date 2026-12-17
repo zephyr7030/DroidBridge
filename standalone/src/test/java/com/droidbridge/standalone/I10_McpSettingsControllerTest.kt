@@ -79,6 +79,27 @@ class I10_McpSettingsControllerTest {
     }
 
     @Test
+    fun I10_G06_aRunningListenerReportsTheAgentsLastCallAndNothingElseDoes() {
+        val controller = controller()
+        val waiting = requireNotNull(McpSettingsReplies.settings(controller.setEnabled(true, foreground::add)))
+        assertEquals(null, waiting.lastCallEpochMs)
+
+        listener.lastCall = 1_765_000_000_000
+        assertEquals(1_765_000_000_000, McpSettingsReplies.settings(controller.settings())?.lastCallEpochMs)
+
+        val stopped = requireNotNull(McpSettingsReplies.settings(controller.setEnabled(false, foreground::add)))
+        assertEquals(null, stopped.lastCallEpochMs)
+        val base = """"schema_version":1,"enabled":true,"endpoint":"http://127.0.0.1:18765/mcp","protocol_version":"2026-07-28""""
+        for (malformed in listOf(
+            """{$base,"listener":"stopped","last_call_epoch_ms":5}""",
+            """{$base,"listener":"running","last_call_epoch_ms":"5"}""",
+            """{$base,"listener":"running","last_call_epoch_ms":0}""",
+        )) {
+            assertEquals(malformed, null, McpSettingsReplies.settings(malformed))
+        }
+    }
+
+    @Test
     fun I10_G06_listenerAndForegroundFailuresKeepEnabledCommittedWithTheirReasons() {
         val rejecting = McpSettingsController(directory, listener, DEBUG_PORT, fileSystem)
         val rejected = requireNotNull(
@@ -187,6 +208,10 @@ class I10_McpSettingsControllerTest {
             running = false
             return true
         }
+
+        var lastCall: Long? = null
+
+        override fun lastCallEpochMs(): Long? = lastCall
 
         override fun state(): String = if (running) "running" else "stopped"
     }

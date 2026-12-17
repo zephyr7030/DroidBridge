@@ -1,3 +1,4 @@
+import com.android.build.api.variant.ResValue
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.gradle.api.tasks.Copy
@@ -74,6 +75,7 @@ android {
         aidl = true
         buildConfig = true
         compose = true
+        resValues = true
     }
 
     androidResources {
@@ -130,6 +132,25 @@ dependencies {
 }
 
 val rustJniOutput = layout.buildDirectory.dir("generated/rustJniLibs")
+// Two debug builds installed side by side must be told apart where Android shows only the label,
+// such as the Shizuku authorization dialog: a build with another application id names it.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.resValues.put(
+            variant.makeResValueKey("string", "app_name"),
+            variant.applicationId.map { id ->
+                ResValue(
+                    if (id == "com.droidbridge.standalone.debug") {
+                        "DroidBridge (Debug)"
+                    } else {
+                        "DroidBridge (Debug · $id)"
+                    },
+                )
+            },
+        )
+    }
+}
+
 val ndkPath = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath
 val rustTarget = layout.buildDirectory.dir("generated/rust")
 val buildRustAndroid by tasks.registering(Exec::class) {

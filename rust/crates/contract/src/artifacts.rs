@@ -35,7 +35,12 @@ fn schema_bundle() -> SchemaBundle {
         schema_for!(InternalExecutionEnvelope<Value>),
     );
     schemas.insert("public_error", schema_for!(PublicError));
-    schemas.insert("public_request", schema_for!(PublicRequest));
+    schemas.insert("public_request", {
+        let mut request = serde_json::to_value(schema_for!(PublicRequest))
+            .expect("public request schema is serializable");
+        publish_optional_without_null(&mut request);
+        Schema::try_from(request).expect("public request schema stays a schema")
+    });
     schemas.insert("public_response", schema_for!(PublicResponse<Value>));
     schemas.insert(
         "result.android.clipboard",

@@ -1082,7 +1082,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
+                  "enum": [
+                    "tap",
+                    "long_press"
+                  ]
                 },
                 "target": {
                   "type": "string",
@@ -1116,89 +1119,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
-                "x": {
-                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
-                "y": {
-                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "observation_id",
-                "x",
-                "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "enum": [
+                    "tap",
+                    "long_press"
                   ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "observation_id": {
-                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
                 },
                 "target": {
                   "type": "string",
@@ -1663,10 +1587,7 @@
                   "const": "view"
                 },
                 "package_name": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 }
               },
               "additionalProperties": false,
@@ -1679,25 +1600,16 @@
               "type": "object",
               "properties": {
                 "action": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "class_name": {
                   "type": "string"
                 },
                 "data_uri": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "extras": {
-                  "type": [
-                    "object",
-                    "null"
-                  ],
+                  "type": "object",
                   "additionalProperties": {
                     "$ref": "#/$defs/IntentExtraValue"
                   }
@@ -1866,10 +1778,7 @@
               "type": "object",
               "properties": {
                 "after_package": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "include_system": {
                   "type": "boolean",
@@ -2168,14 +2077,7 @@
                   "$ref": "#/$defs/AutomationCondition"
                 },
                 "else": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/AutomationAction"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/AutomationAction"
                 },
                 "then": {
                   "$ref": "#/$defs/AutomationAction"
@@ -2279,14 +2181,7 @@
               "$ref": "#/$defs/ConditionSource"
             },
             "value": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ScalarValue"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/ScalarValue"
             }
           },
           "additionalProperties": false,
@@ -2351,10 +2246,7 @@
             },
             "text": {
               "description": "The text to enter; required for `operation: text` and rejected otherwise.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "value": {
               "type": "string",
@@ -2525,10 +2417,7 @@
               "type": "object",
               "properties": {
                 "match": {
-                  "type": [
-                    "object",
-                    "null"
-                  ],
+                  "type": "object",
                   "additionalProperties": {
                     "$ref": "#/$defs/ScalarValue"
                   }
@@ -2598,10 +2487,7 @@
             },
             "cwd": {
               "description": "An absolute working directory, at most 4096 bytes of UTF-8.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "max_output_bytes": {
               "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
@@ -2617,10 +2503,7 @@
             },
             "stdin": {
               "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "timeout_ms": {
               "description": "The deadline in milliseconds, 30000 unless set: at most 150000 for app and shell and\n3600000 for root. At the deadline the command and every process it started are stopped.",
@@ -3234,10 +3117,7 @@
               "type": "object",
               "properties": {
                 "filter": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "interface": {
                   "type": "string"
@@ -3268,14 +3148,7 @@
                   "const": "start"
                 },
                 "persist_to": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/FileTarget"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/FileTarget"
                 }
               },
               "additionalProperties": false,
@@ -3438,10 +3311,7 @@
                   "minimum": 1
                 },
                 "server_name": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "test": {
                   "type": "string",
@@ -3559,14 +3429,7 @@
               "type": "object",
               "properties": {
                 "ethernet": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/EthernetBuild"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/EthernetBuild"
                 },
                 "network": {
                   "$ref": "#/$defs/NetworkBuild"
@@ -3576,10 +3439,7 @@
                   "const": "build"
                 },
                 "payload_base64": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "transport": {
                   "$ref": "#/$defs/TransportBuild"
@@ -4388,10 +4248,7 @@
               "minimum": 1
             },
             "states": {
-              "type": [
-                "array",
-                "null"
-              ],
+              "type": "array",
               "items": {
                 "$ref": "#/$defs/TaskState"
               },
@@ -4535,14 +4392,7 @@
               "properties": {
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "node_ref": {
                   "description": "Node reference returned by an observation that requested UI nodes.",
@@ -4550,7 +4400,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
+                  "enum": [
+                    "tap",
+                    "long_press"
+                  ]
                 },
                 "target": {
                   "type": "string",
@@ -4569,14 +4422,7 @@
               "properties": {
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
@@ -4584,89 +4430,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
-                "x": {
-                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
-                "y": {
-                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "observation_id",
-                "x",
-                "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "enum": [
+                    "tap",
+                    "long_press"
                   ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "observation_id": {
-                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
                 },
                 "target": {
                   "type": "string",
@@ -4718,14 +4485,7 @@
                 },
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose the swipe coordinates.",
@@ -4763,32 +4523,15 @@
               "properties": {
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "node_ref": {
                   "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
                 },
                 "observation_id": {
                   "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "operation": {
                   "type": "string",
@@ -4815,14 +4558,7 @@
                 },
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "meta_state": {
                   "type": "integer",
@@ -4831,14 +4567,7 @@
                 },
                 "observation_id": {
                   "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/UuidV4"
                 },
                 "operation": {
                   "type": "string",
@@ -4924,14 +4653,7 @@
           "type": "object",
           "properties": {
             "region": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Region"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/Region"
             }
           },
           "anyOf": [
@@ -5248,6 +4970,20 @@
             }
           ]
         },
+        "foreground": {
+          "description": "`confirmed`: Android reports the requested app (any app for a view without a package)\ndisplayed in front. `other_app`: it reports `foreground_component` from another app in\nfront, such as a chooser or a permission dialog. `unverified`: DroidBridge could not\nobserve the foreground and Android may have blocked the start; observe the screen first.",
+          "$ref": "#/$defs/ForegroundCheck"
+        },
+        "foreground_component": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "operation": {
           "$ref": "#/$defs/IntentOperation"
         },
@@ -5264,7 +5000,8 @@
       "additionalProperties": false,
       "required": [
         "started",
-        "operation"
+        "operation",
+        "foreground"
       ],
       "$defs": {
         "ComponentName": {
@@ -5281,6 +5018,14 @@
           "required": [
             "package_name",
             "class_name"
+          ]
+        },
+        "ForegroundCheck": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "other_app",
+            "unverified"
           ]
         },
         "IntentOperation": {
@@ -5311,6 +5056,20 @@
             }
           ]
         },
+        "foreground": {
+          "description": "`confirmed`: Android reports the requested app displayed in front. `other_app`: it\nreports `foreground_component` from another app in front, such as a permission dialog.\n`unverified`: DroidBridge could not observe the foreground and Android may have blocked\nthe start; observe the screen first.",
+          "$ref": "#/$defs/ForegroundCheck"
+        },
+        "foreground_component": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComponentName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "launched": {
           "$ref": "#/$defs/True"
         },
@@ -5321,7 +5080,8 @@
       "additionalProperties": false,
       "required": [
         "launched",
-        "package_name"
+        "package_name",
+        "foreground"
       ],
       "$defs": {
         "ComponentName": {
@@ -5338,6 +5098,14 @@
           "required": [
             "package_name",
             "class_name"
+          ]
+        },
+        "ForegroundCheck": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "other_app",
+            "unverified"
           ]
         },
         "True": {
@@ -6835,7 +6603,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
+                  "enum": [
+                    "tap",
+                    "long_press"
+                  ]
                 },
                 "target": {
                   "type": "string",
@@ -6869,89 +6640,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
-                "x": {
-                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
-                "y": {
-                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "observation_id",
-                "x",
-                "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "enum": [
+                    "tap",
+                    "long_press"
                   ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "observation_id": {
-                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
                 },
                 "target": {
                   "type": "string",
@@ -8366,7 +8058,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
+                  "enum": [
+                    "tap",
+                    "long_press"
+                  ]
                 },
                 "target": {
                   "type": "string",
@@ -8400,89 +8095,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
-                "x": {
-                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
-                "y": {
-                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "observation_id",
-                "x",
-                "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "enum": [
+                    "tap",
+                    "long_press"
                   ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "observation_id": {
-                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
                 },
                 "target": {
                   "type": "string",
@@ -9752,7 +9368,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
+                  "enum": [
+                    "tap",
+                    "long_press"
+                  ]
                 },
                 "target": {
                   "type": "string",
@@ -9786,89 +9405,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
-                "x": {
-                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
-                "y": {
-                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "observation_id",
-                "x",
-                "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
+                  "enum": [
+                    "tap",
+                    "long_press"
                   ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "observation_id": {
-                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
                 },
                 "target": {
                   "type": "string",

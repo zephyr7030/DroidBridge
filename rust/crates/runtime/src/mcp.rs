@@ -118,7 +118,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Android apps",
             concat!(
                 "- Inspect packages, launch apps/intents, access clipboard and notifications.\n",
-                "- Use package_name when known; verify the resulting UI after launch."
+                "- Use package_name when known. A launch or intent reports `foreground`: only `confirmed` means Android displayed the app; otherwise observe the screen before continuing."
             ),
             false,
             true,
@@ -294,6 +294,48 @@ const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 const META_REQUEST_ID: &str = "io.droidbridge/requestId";
 const META_REF_EXPIRIES: &str = "io.droidbridge/refExpiries";
+const META_CALL_STAGE: &str = "io.droidbridge/stage";
+
+/// How far a `tools/call` got, as its reply reports it.
+#[derive(Clone, Copy)]
+enum CallStage {
+    /// The facade refused it before handing it to the Runtime; nothing ran.
+    NotSent,
+    /// The Runtime answered it with an error; the error says what was refused.
+    Failed,
+    /// The Runtime served it; any error is about returning the result.
+    Completed,
+    /// It may have run: the hand-over or the answer failed. The same request id names it on retry.
+    Unknown,
+}
+
+/// The line a model reads beside every `tools/call` result: which request this was and how far it
+/// got. `_meta` carries the same facts for clients that read it.
+fn stage_note(request_id: &RequestId, stage: CallStage) -> Value {
+    let text = match stage {
+        CallStage::NotSent => "not sent: DroidBridge refused it before the phone ran anything",
+        CallStage::Failed => "failed on the phone: the error above says what was refused",
+        CallStage::Completed => "completed on the phone",
+        CallStage::Unknown => {
+            "outcome unknown: it may have run; observe the phone before repeating it"
+        }
+    };
+    json!({
+        "type": "text",
+        "text": format!("DroidBridge request {}: {text}", json!(request_id).as_str().unwrap_or_default()),
+    })
+}
+
+impl CallStage {
+    const fn as_wire(self) -> &'static str {
+        match self {
+            Self::NotSent => "not_sent",
+            Self::Failed => "failed",
+            Self::Completed => "completed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -739,11 +781,14 @@ impl<H: McpHost> McpFacade<H> {
             "payload": Value::Object(payload),
         });
         let Ok(encoded) = serde_json::to_vec(&envelope) else {
-            return self.tool_failure(
+            return self.call_failure(
                 id,
                 &operation,
                 ErrorCode::InternalError,
                 "the request envelope could not be encoded",
+                false,
+                &request_id,
+                CallStage::NotSent,
             );
         };
         let response = match self.host.submit(encoded).await {
@@ -753,50 +798,77 @@ impl<H: McpHost> McpFacade<H> {
             Err(error) => {
                 // Capacity that is only held by earlier calls frees itself, so asking again is fine.
                 let retryable = error.code == ErrorCode::ResourceLimit;
-                return self.tool_failure_with(id, &operation, error.code, error.reason, retryable);
+                return self.call_failure(
+                    id,
+                    &operation,
+                    error.code,
+                    error.reason,
+                    retryable,
+                    &request_id,
+                    CallStage::Unknown,
+                );
             }
         };
         let Ok(response) = serde_json::from_slice::<Value>(&response) else {
-            return self.tool_failure(
+            return self.call_failure(
                 id,
                 &operation,
                 ErrorCode::InternalError,
                 "the Runtime host answered a reply this facade could not read",
+                false,
+                &request_id,
+                CallStage::Unknown,
             );
         };
         let (structured, is_error) = match response.get("outcome").and_then(Value::as_str) {
             Some("success") => match response.get("result") {
                 Some(result) => (result.clone(), false),
                 None => {
-                    return self.tool_failure(
+                    return self.call_failure(
                         id,
                         &operation,
                         ErrorCode::InternalError,
                         "the Runtime host answered a success without a result",
+                        false,
+                        &request_id,
+                        CallStage::Unknown,
                     );
                 }
             },
             Some("error") => match response.get("error") {
                 Some(error) => (with_next_step(error.clone(), arguments), true),
                 None => {
-                    return self.tool_failure(
+                    return self.call_failure(
                         id,
                         &operation,
                         ErrorCode::InternalError,
                         "the Runtime host answered an error without a reason",
+                        false,
+                        &request_id,
+                        CallStage::Unknown,
                     );
                 }
             },
             _ => {
-                return self.tool_failure(
+                return self.call_failure(
                     id,
                     &operation,
                     ErrorCode::InternalError,
                     "the Runtime host answered an envelope with no outcome",
+                    false,
+                    &request_id,
+                    CallStage::Unknown,
                 );
             }
         };
-        let mut meta = self.server_meta();
+        let mut meta = self.call_meta(
+            &request_id,
+            if is_error {
+                CallStage::Failed
+            } else {
+                CallStage::Completed
+            },
+        );
         if !is_error {
             match self.ref_expiries(&structured).await {
                 Ok(Some(expiries)) => {
@@ -806,11 +878,14 @@ impl<H: McpHost> McpFacade<H> {
                 // The call itself was served and its result is retained under this requestId, so a
                 // repeat of it returns that result rather than serving it twice.
                 Err(_) => {
-                    return self.tool_failure(
+                    return self.call_failure(
                         id,
                         &operation,
                         ErrorCode::InternalError,
                         "the call was served and its result is retained under this requestId, but its artifact expiries could not be read",
+                        false,
+                        &request_id,
+                        CallStage::Completed,
                     );
                 }
             }
@@ -824,11 +899,14 @@ impl<H: McpHost> McpFacade<H> {
             serde_json::to_string(&structured).ok()
         };
         let Some(text) = text else {
-            return self.tool_failure(
+            return self.call_failure(
                 id,
                 &operation,
                 ErrorCode::InternalError,
                 "the Runtime result could not be encoded",
+                false,
+                &request_id,
+                CallStage::Completed,
             );
         };
         let mut content = vec![json!({"type": "text", "text": text})];
@@ -837,15 +915,26 @@ impl<H: McpHost> McpFacade<H> {
                 Ok(Some(image)) => content.push(image),
                 Ok(None) => {}
                 Err(_) => {
-                    return self.tool_failure(
+                    return self.call_failure(
                         id,
                         &operation,
                         ErrorCode::InternalError,
                         "the call completed, but its image artifact could not be returned",
+                        false,
+                        &request_id,
+                        CallStage::Completed,
                     );
                 }
             }
         }
+        content.push(stage_note(
+            &request_id,
+            if is_error {
+                CallStage::Failed
+            } else {
+                CallStage::Completed
+            },
+        ));
         let response_id = id.clone();
         let response = rpc_result(
             id,
@@ -862,11 +951,14 @@ impl<H: McpHost> McpFacade<H> {
             .as_ref()
             .is_some_and(|body| body.len() > MCP_RESPONSE_LIMIT_BYTES)
         {
-            return self.tool_failure(
+            return self.call_failure(
                 response_id,
                 &operation,
                 ErrorCode::ResourceLimit,
                 "the call was served, but its result exceeds the MCP response limit; ask for less, for example no image or fewer nodes",
+                false,
+                &request_id,
+                CallStage::Completed,
             );
         }
         response
@@ -893,22 +985,72 @@ impl<H: McpHost> McpFacade<H> {
         message: &str,
         retryable: bool,
     ) -> McpResponse {
+        self.failure_reply(id, operation, code, message, retryable, None, self.server_meta())
+    }
+
+    /// A failure of a call that has a request id: its reply names that id and how far the call got.
+    #[allow(clippy::too_many_arguments)]
+    fn call_failure(
+        &self,
+        id: Value,
+        operation: &str,
+        code: ErrorCode,
+        message: &str,
+        retryable: bool,
+        request_id: &RequestId,
+        stage: CallStage,
+    ) -> McpResponse {
+        self.failure_reply(
+            id,
+            operation,
+            code,
+            message,
+            retryable,
+            Some((request_id, stage)),
+            self.call_meta(request_id, stage),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn failure_reply(
+        &self,
+        id: Value,
+        operation: &str,
+        code: ErrorCode,
+        message: &str,
+        retryable: bool,
+        call: Option<(&RequestId, CallStage)>,
+        meta: Value,
+    ) -> McpResponse {
         let structured = json!({
             "code": code,
             "operation": operation,
             "retryable": retryable,
             "message": message,
         });
+        let mut content = vec![json!({"type": "text", "text": structured.to_string()})];
+        if let Some((request_id, stage)) = call {
+            content.push(stage_note(request_id, stage));
+        }
         rpc_result(
             id,
             json!({
                 "resultType": "complete",
-                "content": [{"type": "text", "text": structured.to_string()}],
+                "content": content,
                 "structuredContent": structured,
                 "isError": true,
-                "_meta": self.server_meta(),
+                "_meta": meta,
             }),
         )
+    }
+
+    /// The server metadata plus the call's request id and the stage it reached, so a caller can
+    /// tell a call that never reached the Runtime from one that ran, failed, or has no known outcome.
+    fn call_meta(&self, request_id: &RequestId, stage: CallStage) -> Value {
+        let mut meta = self.server_meta();
+        meta[META_REQUEST_ID] = json!(request_id);
+        meta[META_CALL_STAGE] = json!(stage.as_wire());
+        meta
     }
 
     async fn ref_expiries(&self, result: &Value) -> Result<Option<Value>, DomainError> {

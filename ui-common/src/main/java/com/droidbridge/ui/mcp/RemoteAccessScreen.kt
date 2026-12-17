@@ -13,11 +13,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,6 +146,8 @@ private data class TransportOption(
     val wire: String,
     @StringRes val title: Int,
     @StringRes val body: Int,
+    /** A caveat that only some locales carry; its empty default shows nothing. */
+    @StringRes val note: Int? = null,
 )
 
 private val transportOptions = listOf(
@@ -151,6 +155,7 @@ private val transportOptions = listOf(
         REMOTE_TRANSPORT_TAILSCALE_FUNNEL,
         R.string.remote_transport_funnel,
         R.string.remote_transport_funnel_body,
+        R.string.remote_transport_funnel_region_note,
     ),
     TransportOption(
         REMOTE_TRANSPORT_TAILSCALE_TAILNET,
@@ -193,7 +198,6 @@ fun RemoteAccessRoute(
     val activeTransport = selectedTransport ?: settings?.transport ?: REMOTE_TRANSPORT_TAILSCALE_FUNNEL
     val isTailscale = activeTransport != REMOTE_TRANSPORT_EXTERNAL
     val shownUrl = publicUrl ?: settings?.publicOrigin.orEmpty()
-    val copiedText = stringResource(R.string.remote_copied)
     val pairingCodeCopiedText = stringResource(R.string.remote_pair_code_copied)
     val loginLinkCopiedText = stringResource(R.string.remote_login_copied)
     val enableLinkCopiedText = stringResource(R.string.remote_enable_link_copied)
@@ -252,6 +256,15 @@ fun RemoteAccessRoute(
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshQuiet() }
+    // During first setup the page waits for the paired agent's first call, which only polling shows.
+    val lastCall = settings?.clients?.mapNotNull(RemoteClient::lastUsedMillis)?.maxOrNull()
+    val waitingForCall = finishSetup != null && settings?.state == "running" && lastCall == null
+    LaunchedEffect(waitingForCall) {
+        while (waitingForCall) {
+            delay(CALL_POLL_MS)
+            viewModel.refreshQuiet()
+        }
+    }
 
     Scaffold(
         modifier = Modifier.testTag("route:RemoteAccess"),
@@ -262,26 +275,10 @@ fun RemoteAccessRoute(
             )
         },
         bottomBar = {
-            finishSetup?.let { finish ->
-                Button(
-                    onClick = finish,
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).heightIn(min = 56.dp)
-                        .testTag("remote:finish_setup"),
-                ) { Text(stringResource(R.string.action_finish_setup)) }
-            }
+            finishSetup?.let { finish -> SetupFinishBar(called = lastCall != null, finish = finish, tag = "remote") }
         },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            item {
-                Text(
-                    stringResource(
-                        if (isTailscale) R.string.remote_intro_tailscale else R.string.remote_intro,
-                        settings?.tunnelTarget ?: "http://127.0.0.1:8765",
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
             if (settings != null && configured) {
                 item {
                     ListItem(
@@ -332,6 +329,170 @@ fun RemoteAccessRoute(
                         )
                     }
                 }
+                if (!editing) {
+                    item {
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.remote_transport_section)) },
+                            supportingContent = { Text(stringResource(transportTitle(settings.transport))) },
+                            trailingContent = {
+                                TextButton(
+                                    onClick = {
+                                        editing = true
+                                        selectedTransport = settings.transport
+                                        publicUrl = settings.publicOrigin
+                                    },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.testTag("remote:edit_config"),
+                                ) { Text(stringResource(R.string.remote_change_config)) }
+                            },
+                        )
+                    }
+                }
+            }
+            if (showConfigForm) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.remote_transport_section),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        transportOptions.forEach { option ->
+                            val selected = activeTransport == option.wire
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                                    .selectable(selected = selected, enabled = !state.loading, role = Role.RadioButton) {
+                                        selectedTransport = option.wire
+                                    }
+                                    .testTag("remote:transport:${option.wire}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    RadioButton(selected = selected, onClick = null)
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(stringResource(option.title), style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            stringResource(option.body),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        option.note?.let { note ->
+                                            stringResource(note).takeIf(String::isNotEmpty)?.let {
+                                                Text(
+                                                    it,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!isTailscale) {
+                            OutlinedTextField(
+                                value = shownUrl,
+                                onValueChange = { publicUrl = it },
+                                label = { Text(stringResource(R.string.remote_public_url)) },
+                                placeholder = { Text("https://phone.example.com") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth().testTag("remote:url"),
+                            )
+                        }
+                        if (!isTailscale) {
+                            Text(
+                                stringResource(R.string.remote_external_target, settings?.tunnelTarget ?: "http://127.0.0.1:8765"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!isTailscale && settings?.publicOrigin != null && publicUrl != null && publicUrl != settings.publicOrigin) {
+                            Text(
+                                stringResource(R.string.remote_saved_url_changed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (settings?.state == "failed" && !settings.tsnetDetail.isNullOrBlank()) {
+                            Text(
+                                settings.tsnetDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("remote:tsnet_detail"),
+                            )
+                        }
+                        state.error?.let { error ->
+                            Text(
+                                stringResource(errorLabel(error)),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("remote:error"),
+                            )
+                        }
+                        val canSave = !state.loading && (isTailscale || shownUrl.isNotBlank())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val saveAction = {
+                                        viewModel.configure(
+                                            activeTransport,
+                                            if (isTailscale) "" else shownUrl,
+                                        ) { saved ->
+                                            if (saved) {
+                                                publicUrl = null
+                                                selectedTransport = null
+                                                editing = false
+                                            }
+                                        }
+                                    }
+                                    if (!configured) {
+                                        runWithNotificationPrompt(saveAction)
+                                    } else {
+                                        saveAction()
+                                    }
+                                },
+                                enabled = canSave,
+                                modifier = Modifier.testTag("remote:save"),
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (isTailscale && !configured) {
+                                            R.string.remote_save_start_tailscale
+                                        } else {
+                                            R.string.remote_save
+                                        },
+                                    ),
+                                )
+                            }
+                            if (configured && editing) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editing = false
+                                        selectedTransport = null
+                                        publicUrl = null
+                                    },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.testTag("remote:cancel_edit"),
+                                ) { Text(stringResource(android.R.string.cancel)) }
+                            }
+                        }
+                    }
+                }
+            }
+            if (settings != null && configured && !editing) {
                 if (settings.enabled && settings.state == "needs_login" && !settings.authUrl.isNullOrBlank()) {
                     val authUrl = settings.authUrl
                     item {
@@ -435,257 +596,36 @@ fun RemoteAccessRoute(
                         }
                     }
                 }
-                settings.endpoint?.let { endpoint ->
+                val endpoint = settings.endpoint
+                if (settings.enabled && settings.state == "running" && endpoint != null) {
+                    item { StepTitle(R.string.remote_step_add, "remote:step:add") }
+                    item { AgentHints(endpoint) }
+                    item { StepTitle(R.string.remote_step_pair, "remote:step:pair") }
                     item {
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.remote_endpoint)) },
-                            supportingContent = { Text(endpoint) },
-                            trailingContent = {
-                                TextButton(
-                                    onClick = {
-                                        context.getSystemService(ClipboardManager::class.java)
-                                            .setPrimaryClip(ClipData.newPlainText(copiedText, endpoint))
-                                        Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.testTag("remote:copy"),
-                                ) { Text(stringResource(R.string.remote_copy)) }
+                        PairingCode(
+                            code = activePairingCode,
+                            remainingSec = pairingRemainingSec,
+                            loading = state.loading,
+                            pair = {
+                                viewModel.pair { paired ->
+                                    if (paired?.pairingCode != null && paired.pairingExpiresMillis != null) {
+                                        activePairingCode = paired.pairingCode
+                                        activePairingExpiresMs = paired.pairingExpiresMillis
+                                        pairingRemainingSec =
+                                            ((paired.pairingExpiresMillis - System.currentTimeMillis()) / 1_000L)
+                                                .coerceAtLeast(1L)
+                                    }
+                                }
+                            },
+                            copy = { code ->
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText(pairingCodeCopiedText, code))
+                                Toast.makeText(context, pairingCodeCopiedText, Toast.LENGTH_SHORT).show()
                             },
                         )
                     }
                 }
-                if (settings.enabled && settings.state == "running") {
-                    item {
-                        val code = activePairingCode
-                        val triggerPair = {
-                            viewModel.pair { paired ->
-                                if (paired?.pairingCode != null && paired.pairingExpiresMillis != null) {
-                                    activePairingCode = paired.pairingCode
-                                    activePairingExpiresMs = paired.pairingExpiresMillis
-                                    pairingRemainingSec =
-                                        ((paired.pairingExpiresMillis - System.currentTimeMillis()) / 1_000L)
-                                            .coerceAtLeast(1L)
-                                }
-                            }
-                        }
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (code != null) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
-                            ),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                                .testTag("remote:pair_card"),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (code != null) {
-                                    val formatted = if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
-                                    val mins = pairingRemainingSec / 60
-                                    val secs = pairingRemainingSec % 60
-                                    val countdown = "%d:%02d".format(mins, secs)
-                                    Text(
-                                        stringResource(R.string.remote_pair_code_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Text(
-                                        formatted,
-                                        style = MaterialTheme.typography.displaySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.testTag("remote:pair_code"),
-                                    )
-                                    Text(
-                                        stringResource(R.string.remote_pair_countdown, countdown),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                context.getSystemService(ClipboardManager::class.java)
-                                                    .setPrimaryClip(ClipData.newPlainText(pairingCodeCopiedText, code))
-                                                Toast.makeText(context, pairingCodeCopiedText, Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.testTag("remote:copy_pair_code"),
-                                        ) { Text(stringResource(R.string.remote_copy)) }
-                                        OutlinedButton(
-                                            onClick = triggerPair,
-                                            enabled = !state.loading,
-                                            modifier = Modifier.testTag("remote:regenerate_pair_code"),
-                                        ) { Text(stringResource(R.string.remote_pair_regenerate)) }
-                                    }
-                                } else {
-                                    Text(
-                                        stringResource(R.string.remote_pair_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                    Text(
-                                        stringResource(R.string.remote_pair_body),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Button(
-                                        onClick = triggerPair,
-                                        enabled = !state.loading,
-                                        modifier = Modifier.testTag("remote:pair_new_agent"),
-                                    ) { Text(stringResource(R.string.remote_pair_action)) }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!editing) {
-                    item {
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.remote_transport_section)) },
-                            supportingContent = { Text(stringResource(transportTitle(settings.transport))) },
-                            trailingContent = {
-                                TextButton(
-                                    onClick = {
-                                        editing = true
-                                        selectedTransport = settings.transport
-                                        publicUrl = settings.publicOrigin
-                                    },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.testTag("remote:edit_config"),
-                                ) { Text(stringResource(R.string.remote_change_config)) }
-                            },
-                        )
-                    }
-                }
-                item { HorizontalDivider() }
-            }
-            if (showConfigForm) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.remote_transport_section),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        transportOptions.forEach { option ->
-                            val selected = activeTransport == option.wire
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
-                                    },
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                                    .selectable(selected = selected, enabled = !state.loading, role = Role.RadioButton) {
-                                        selectedTransport = option.wire
-                                    }
-                                    .testTag("remote:transport:${option.wire}"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    RadioButton(selected = selected, onClick = null)
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(stringResource(option.title), style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            stringResource(option.body),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (!isTailscale) {
-                            OutlinedTextField(
-                                value = shownUrl,
-                                onValueChange = { publicUrl = it },
-                                label = { Text(stringResource(R.string.remote_public_url)) },
-                                placeholder = { Text("https://phone.example.com") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                                modifier = Modifier.fillMaxWidth().testTag("remote:url"),
-                            )
-                        }
-                        if (!isTailscale && settings?.publicOrigin != null && publicUrl != null && publicUrl != settings.publicOrigin) {
-                            Text(
-                                stringResource(R.string.remote_saved_url_changed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        if (settings?.state == "failed" && !settings.tsnetDetail.isNullOrBlank()) {
-                            Text(
-                                settings.tsnetDetail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.testTag("remote:tsnet_detail"),
-                            )
-                        }
-                        state.error?.let { error ->
-                            Text(
-                                stringResource(errorLabel(error)),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.testTag("remote:error"),
-                            )
-                        }
-                        val canSave = !state.loading && (isTailscale || shownUrl.isNotBlank())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val saveAction = {
-                                        viewModel.configure(
-                                            activeTransport,
-                                            if (isTailscale) "" else shownUrl,
-                                        ) { saved ->
-                                            if (saved) {
-                                                publicUrl = null
-                                                selectedTransport = null
-                                                editing = false
-                                            }
-                                        }
-                                    }
-                                    if (!configured) {
-                                        runWithNotificationPrompt(saveAction)
-                                    } else {
-                                        saveAction()
-                                    }
-                                },
-                                enabled = canSave,
-                                modifier = Modifier.testTag("remote:save"),
-                            ) {
-                                Text(
-                                    stringResource(
-                                        if (isTailscale && !configured) {
-                                            R.string.remote_save_start_tailscale
-                                        } else {
-                                            R.string.remote_save
-                                        },
-                                    ),
-                                )
-                            }
-                            if (configured && editing) {
-                                OutlinedButton(
-                                    onClick = {
-                                        editing = false
-                                        selectedTransport = null
-                                        publicUrl = null
-                                    },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.testTag("remote:cancel_edit"),
-                                ) { Text(stringResource(android.R.string.cancel)) }
-                            }
-                        }
-                    }
-                }
-            }
-            if (settings != null && configured) {
-                if (editing) item { HorizontalDivider() }
+                item { HorizontalDivider(modifier = Modifier.padding(top = 16.dp)) }
                 item {
                     Text(
                         stringResource(R.string.remote_clients_title),
@@ -698,6 +638,7 @@ fun RemoteAccessRoute(
                         Text(
                             stringResource(R.string.remote_clients_empty),
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
@@ -775,6 +716,116 @@ fun RemoteAccessRoute(
     LaunchedEffect(Unit) { viewModel.refresh() }
 }
 
+/** The name an agent shows for this phone, so the connector is recognizable later. */
+private const val CONNECTOR_NAME = "DroidBridge"
+
+/** One value an agent needs, copied rather than typed. */
+private data class AgentValue(@StringRes val label: Int, val value: String)
+
+/**
+ * Where each agent takes this phone, as its menu path and the values it asks for. An agent set up
+ * by a command or a file gets that text, with the address already in it.
+ */
+private enum class RemoteAgent(val label: String?, @StringRes val path: Int, val values: (String) -> List<AgentValue>) {
+    Claude("Claude", R.string.remote_agent_path_claude, { nameAndAddress(it) }),
+    Gemini("Gemini", R.string.remote_agent_path_gemini, { listOf(AgentValue(R.string.remote_endpoint, it)) }),
+    Antigravity("Antigravity", R.string.remote_agent_path_antigravity, {
+        listOf(AgentValue(R.string.remote_agent_value_config, "\"droidbridge\": {\"serverUrl\": \"$it\"}"))
+    }),
+    ClaudeCode("Claude Code", R.string.remote_agent_path_claude_code, {
+        listOf(AgentValue(R.string.remote_agent_value_command, "claude mcp add --transport http droidbridge $it"))
+    }),
+    Codex("Codex", R.string.remote_agent_path_codex, {
+        listOf(AgentValue(R.string.remote_agent_value_command, "codex mcp add droidbridge --url $it\ncodex mcp login droidbridge"))
+    }),
+    Other(null, R.string.remote_agent_path_other, { nameAndAddress(it) }),
+}
+
+private fun nameAndAddress(endpoint: String) = listOf(
+    AgentValue(R.string.remote_agent_value_name, CONNECTOR_NAME),
+    AgentValue(R.string.remote_endpoint, endpoint),
+)
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun AgentHints(endpoint: String) {
+    var selected by rememberSaveable { mutableStateOf(RemoteAgent.Claude) }
+    val context = LocalContext.current
+    val copiedText = stringResource(R.string.remote_copied)
+    Column(modifier = Modifier.fillMaxWidth().testTag("remote:agent_hints")) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            RemoteAgent.entries.forEach { agent ->
+                FilterChip(
+                    selected = agent == selected,
+                    onClick = { selected = agent },
+                    label = { Text(agent.label ?: stringResource(R.string.remote_agent_other)) },
+                    modifier = Modifier.testTag("remote:agent:${agent.name}"),
+                )
+            }
+        }
+        Text(
+            stringResource(selected.path),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp).testTag("remote:agent_path"),
+        )
+        selected.values(endpoint).forEach { value ->
+            ListItem(
+                headlineContent = { Text(stringResource(value.label)) },
+                supportingContent = { Text(value.value) },
+                trailingContent = {
+                    TextButton(
+                        onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText(copiedText, value.value))
+                            Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("remote:copy:${value.label}"),
+                    ) { Text(stringResource(R.string.remote_copy)) }
+                },
+            )
+        }
+    }
+}
+
+/** The one-time code the agent's authorization page asks for, or the button that issues it. */
+@Composable
+private fun PairingCode(code: String?, remainingSec: Long, loading: Boolean, pair: () -> Unit, copy: (String) -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("remote:pair_card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (code == null) {
+            Button(onClick = pair, enabled = !loading, modifier = Modifier.testTag("remote:pair_new_agent")) {
+                Text(stringResource(R.string.remote_pair_action))
+            }
+            return@Column
+        }
+        Text(
+            if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code,
+            style = MaterialTheme.typography.displaySmall,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.testTag("remote:pair_code"),
+        )
+        Text(
+            stringResource(R.string.remote_pair_countdown, "%d:%02d".format(remainingSec / 60, remainingSec % 60)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { copy(code) }, modifier = Modifier.testTag("remote:copy_pair_code")) {
+                Text(stringResource(R.string.remote_copy))
+            }
+            OutlinedButton(onClick = pair, enabled = !loading, modifier = Modifier.testTag("remote:regenerate_pair_code")) {
+                Text(stringResource(R.string.remote_pair_regenerate))
+            }
+        }
+    }
+}
+
 @StringRes
 private fun transportTitle(transport: String): Int = when (transport) {
     REMOTE_TRANSPORT_TAILSCALE_FUNNEL -> R.string.remote_transport_funnel
@@ -787,7 +838,6 @@ internal fun remoteStateLabel(settings: RemoteSettings?): Int = when (settings?.
     "starting" -> R.string.remote_state_starting
     "needs_login" -> R.string.remote_state_needs_login
     "funnel_unavailable" -> R.string.remote_state_funnel_unavailable
-    "local_mcp_off" -> R.string.remote_state_local_mcp_off
     "failed" -> R.string.remote_state_failed
     else -> R.string.remote_state_off
 }

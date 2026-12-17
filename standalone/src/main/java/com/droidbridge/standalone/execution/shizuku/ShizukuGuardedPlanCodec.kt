@@ -7,7 +7,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 internal data class ShizukuGuardedPlan(
     val program: String,
@@ -82,6 +84,8 @@ internal object ShizukuGuardedPlanCodec {
             "package_list_third_party" -> packageList(objectValue, system = false)
             "package_list_system" -> packageList(objectValue, system = true)
             "package_force_stop" -> packageForceStop(objectValue, currentPackage)
+            "activity_launcher_query" -> activityLauncherQuery(objectValue)
+            "activity_start" -> activityStart(objectValue)
             else -> throw IllegalArgumentException("unknown Shizuku primitive")
         }
     }
@@ -253,6 +257,79 @@ internal object ShizukuGuardedPlanCodec {
         )
     }
 
+    /** Lists the package's launcher activities in the order the home screen picks the first. */
+    private fun activityLauncherQuery(value: JsonObject): ShizukuGuardedPlan {
+        requireKeys(value, "package_name")
+        val packageName = value.requiredString("package_name")
+        requirePackageName(packageName)
+        return ShizukuGuardedPlan(
+            "/system/bin/cmd",
+            listOf(
+                "package",
+                "query-activities",
+                "--brief",
+                "--components",
+                "--user",
+                "current",
+                "-a",
+                ACTION_MAIN,
+                "-c",
+                CATEGORY_LAUNCHER,
+                packageName,
+            ),
+            "/",
+            15_000,
+            65_536,
+        )
+    }
+
+    /**
+     * One activity start as the shell identity. `-W` waits until Android reports the activity
+     * it displayed, which is the foreground fact the caller is given. Every value is its own
+     * argument, so none is ever parsed as an option.
+     */
+    private fun activityStart(value: JsonObject): ShizukuGuardedPlan {
+        val required = setOf("action", "extras", "launcher")
+        require(value.keys.containsAll(required))
+        require((required + setOf("data_uri", "package_name", "class_name")).containsAll(value.keys))
+        val action = value.requiredString("action")
+        require(action.isNotEmpty() && '\u0000' !in action)
+        val launcher = (value["launcher"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+            ?: throw IllegalArgumentException("launcher must be a boolean")
+        val arguments = mutableListOf("start", "-W", "--user", "current", "-a", action)
+        if (launcher) arguments += listOf("-c", CATEGORY_LAUNCHER)
+        value["data_uri"]?.let {
+            val uri = value.requiredString("data_uri")
+            require('\u0000' !in uri)
+            arguments += listOf("-d", uri)
+        }
+        val packageName = value["package_name"]?.let {
+            value.requiredString("package_name").also(::requirePackageName)
+        }
+        val className = value["class_name"]?.let {
+            value.requiredString("class_name").also { require(it.isNotEmpty() && '\u0000' !in it) }
+        }
+        when {
+            className != null -> arguments += listOf("-n", "${requireNotNull(packageName)}/$className")
+            packageName != null -> arguments += listOf("-p", packageName)
+        }
+        require(!launcher || className != null)
+        arguments += listOf("-f", if (launcher) LAUNCHER_FLAGS else NEW_TASK_FLAGS)
+        val extras = value["extras"] as? JsonObject ?: throw IllegalArgumentException("extras must be an object")
+        require(extras.size <= 32)
+        extras.forEach { (key, extra) ->
+            require(key.isNotEmpty() && '\u0000' !in key)
+            val primitive = extra as? JsonPrimitive ?: throw IllegalArgumentException("extra must be a primitive")
+            arguments += when {
+                primitive.isString -> listOf("--es", key, primitive.content.also { require('\u0000' !in it) })
+                primitive.booleanOrNull != null -> listOf("--ez", key, primitive.content)
+                primitive.longOrNull != null -> listOf("--el", key, primitive.content)
+                else -> throw IllegalArgumentException("unsupported extra")
+            }
+        }
+        return ShizukuGuardedPlan("/system/bin/am", arguments, "/", 20_000, 65_536)
+    }
+
     private fun requireKeys(value: JsonObject, vararg expected: String) {
         require(value.keys == expected.toSet()) { "primitive payload fields are invalid" }
     }
@@ -293,6 +370,12 @@ internal object ShizukuGuardedPlanCodec {
         throw IllegalArgumentException("invalid UTF-8", error)
     }
 
+    private const val ACTION_MAIN = "android.intent.action.MAIN"
+    private const val CATEGORY_LAUNCHER = "android.intent.category.LAUNCHER"
+
+    /** What the home screen sends: `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`. */
+    private const val LAUNCHER_FLAGS = "0x10200000"
+    private const val NEW_TASK_FLAGS = "0x10000000"
     private const val MAX_PAYLOAD_BYTES = 65_536
     private const val MAX_OUTPUT_BYTES = 8 * 1_024 * 1_024
     private const val COMMAND_PROGRAM = "/system/bin/sh"

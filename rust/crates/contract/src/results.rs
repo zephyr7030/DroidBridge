@@ -478,6 +478,7 @@ pub enum AndroidPackageResult {
 }
 
 string_enum!(IntentOperation { View=>"view", ExplicitActivity=>"explicit_activity" });
+string_enum!(ForegroundCheck { Confirmed=>"confirmed", OtherApp=>"other_app", Unverified=>"unverified" });
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AndroidIntentResult {
@@ -487,6 +488,13 @@ pub struct AndroidIntentResult {
     pub package_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component: Option<ComponentName>,
+    /// `confirmed`: Android reports the requested app (any app for a view without a package)
+    /// displayed in front. `other_app`: it reports `foreground_component` from another app in
+    /// front, such as a chooser or a permission dialog. `unverified`: DroidBridge could not
+    /// observe the foreground and Android may have blocked the start; observe the screen first.
+    pub foreground: ForegroundCheck,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground_component: Option<ComponentName>,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

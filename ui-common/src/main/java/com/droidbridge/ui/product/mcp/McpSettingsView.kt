@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /** The MCP revision both agent connections speak; About shows it. Local MCP also serves the 2025 revisions. */
 const val MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -31,6 +32,8 @@ data class McpSettingsView(
     val reason: String?,
     val endpoint: String,
     val protocolVersion: String,
+    /** When an agent last called with the token, since the listener started; null before that. */
+    val lastCallEpochMs: Long? = null,
 )
 
 object McpSettingsReplies {
@@ -45,13 +48,18 @@ object McpSettingsReplies {
         }
         val expected = setOf("schema_version", "enabled", "listener", "endpoint", "protocol_version") +
             if (listener == McpListenerState.Failed) setOf("reason") else emptySet()
-        require(value.keys == expected && value.version())
+        val lastCall = (value["last_call_epoch_ms"] as? JsonPrimitive)?.let {
+            require(!it.isString && listener == McpListenerState.Running)
+            requireNotNull(it.longOrNull).also { ms -> require(ms > 0) }
+        }
+        require(value.keys - "last_call_epoch_ms" == expected && value.version())
         McpSettingsView(
             enabled = requireNotNull((value.getValue("enabled") as JsonPrimitive).takeUnless { it.isString }?.booleanOrNull),
             listener = listener,
             reason = if (listener == McpListenerState.Failed) value.string("reason") else null,
             endpoint = value.string("endpoint"),
             protocolVersion = value.string("protocol_version"),
+            lastCallEpochMs = lastCall,
         )
     }.getOrNull()
 

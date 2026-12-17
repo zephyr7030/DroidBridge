@@ -254,6 +254,63 @@ internal object ShizukuPrimitivePolicy {
     }
 }
 
+internal data class DisplayedActivity(val packageName: String, val className: String)
+
+/** Reads what `cmd package query-activities` and `am start -W` report. */
+internal object ActivityStartOutput {
+    sealed interface Outcome {
+        data class Displayed(val activity: DisplayedActivity) : Outcome
+
+        /** Android accepted the start but reported no displayed activity. */
+        data object Unobserved : Outcome
+
+        data class Refused(val code: String) : Outcome
+    }
+
+    /** The class of the package's first launcher activity, or a typed failure code. */
+    fun launcherClass(packageName: String, exitCode: Int, stdout: String): Result<String> {
+        if (exitCode != 0) return Result.failure(ShizukuExecutionException("IO_ERROR"))
+        val lines = stdout.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        if (lines.isEmpty() || lines == listOf("No activities found")) {
+            return Result.failure(ShizukuExecutionException("NOT_FOUND"))
+        }
+        val first = unflatten(lines.first())
+            ?.takeIf { it.packageName == packageName }
+            ?: return Result.failure(ShizukuExecutionException("IO_ERROR"))
+        return Result.success(first.className)
+    }
+
+    fun start(exitCode: Int, stdout: String, stderr: String): Outcome {
+        val lines = (stdout.lineSequence() + stderr.lineSequence()).map(String::trim).toList()
+        if (exitCode != 0 || lines.any { it.startsWith("Error") }) {
+            return Outcome.Refused(
+                when {
+                    lines.any { "does not exist" in it || "unable to resolve Intent" in it || it == "Error type 3" } ->
+                        "NOT_FOUND"
+                    lines.any { "SecurityException" in it || "Permission Denial" in it } -> "PERMISSION_DENIED"
+                    else -> "EXECUTION_FAILED"
+                },
+            )
+        }
+        if ("Status: ok" !in lines) return Outcome.Unobserved
+        return lines.firstOrNull { it.startsWith(ACTIVITY_PREFIX) }
+            ?.let { unflatten(it.removePrefix(ACTIVITY_PREFIX).trim()) }
+            ?.let(Outcome::Displayed)
+            ?: Outcome.Unobserved
+    }
+
+    /** `ComponentName.unflattenFromString`, including its `package/.Relative` form. */
+    private fun unflatten(value: String): DisplayedActivity? {
+        val slash = value.indexOf('/')
+        if (slash <= 0 || slash == value.lastIndex || value.any(Char::isWhitespace)) return null
+        val packageName = value.substring(0, slash)
+        val className = value.substring(slash + 1)
+        return DisplayedActivity(packageName, if (className.startsWith('.')) packageName + className else className)
+    }
+
+    private const val ACTIVITY_PREFIX = "Activity:"
+}
+
 internal data class ShizukuPackageFact(
     val packageName: String,
     val versionCode: BigInteger,

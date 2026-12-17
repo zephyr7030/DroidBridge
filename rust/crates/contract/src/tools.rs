@@ -1241,10 +1241,11 @@ pub enum VisualInteractInput {
     },
 }
 
-/// Connector importers that hoist a nested union out of its parent drop the parent's `operation`,
-/// so a tap target then also matches the identical long-press target and the call is refused as
-/// matching several schemas. Each operation/target pair therefore becomes one self-contained
-/// alternative carrying both constants. Any shape this does not recognise panics at generation.
+/// Connector importers both hoist nested unions and ignore `const`, so alternatives that differ
+/// only in a constant all match one call and it is refused as matching several schemas. Each
+/// target therefore becomes one self-contained alternative whose `operation` enumerates every
+/// operation sharing that exact shape, leaving the alternatives distinct by their fields alone.
+/// Any shape this does not recognise panics at generation.
 fn flatten_target_alternatives(schema: &mut schemars::Schema) {
     use serde_json::{Map, Value, json};
 
@@ -1273,7 +1274,8 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         .get_mut("oneOf")
         .and_then(Value::as_array_mut)
         .expect("visual interaction schema is a oneOf");
-    let mut flat = Vec::with_capacity(alternatives.len() + 2);
+    let mut flat: Vec<Value> = Vec::with_capacity(alternatives.len());
+    let mut by_target: Vec<(Value, usize)> = Vec::new();
     for alternative in alternatives.drain(..) {
         if alternative.get("oneOf").is_none() {
             flat.push(alternative);
@@ -1292,8 +1294,15 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         );
         assert_eq!(parent.get("unevaluatedProperties"), Some(&json!(false)));
         let parent_properties = parent["properties"].as_object().expect("parent properties");
+        let operation = parent_properties
+            .get("operation")
+            .and_then(|operation| operation.get("const"))
+            .cloned()
+            .expect("operation constant");
         for target in parent["oneOf"].as_array().expect("nested target union") {
             let child = object(target, &["type", "properties", "required"], "point target");
+            let target_value = child["properties"]["target"]["const"].clone();
+            assert!(target_value.is_string(), "point target has no target constant");
             let mut properties = parent_properties.clone();
             for (name, property) in child["properties"].as_object().expect("target properties") {
                 assert!(
@@ -1301,17 +1310,119 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
                     "target property {name} overlaps its operation's own property"
                 );
             }
+            properties.insert(
+                "operation".to_owned(),
+                json!({"type": "string", "enum": [operation.clone()]}),
+            );
             let mut required = names(parent, "operation");
             required.extend(names(child, "point target"));
-            flat.push(json!({
+            let candidate = json!({
                 "type": "object",
                 "properties": properties,
                 "additionalProperties": false,
                 "required": required,
-            }));
+            });
+            match by_target.iter().find(|(known, _)| *known == target_value) {
+                Some(&(_, index)) => {
+                    let shape = |alternative: &Value| {
+                        let mut shape = alternative.clone();
+                        shape["properties"]
+                            .as_object_mut()
+                            .expect("alternative properties")
+                            .remove("operation");
+                        shape
+                    };
+                    assert_eq!(
+                        shape(&flat[index]),
+                        shape(&candidate),
+                        "operations sharing target {target_value} differ beyond their operation"
+                    );
+                    flat[index]["properties"]["operation"]["enum"]
+                        .as_array_mut()
+                        .expect("operation enum")
+                        .push(operation.clone());
+                }
+                None => {
+                    by_target.push((target_value, flat.len()));
+                    flat.push(candidate);
+                }
+            }
         }
     }
     *alternatives = flat;
+}
+
+/// Connector importers drop a property declared as `anyOf: [schema, null]` and then refuse the
+/// property as unknown. An optional property is omitted rather than sent as null, so every
+/// non-required property is published without its null alternative; null is still decoded as absent.
+pub(crate) fn publish_optional_without_null(value: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    match value {
+        Value::Object(map) => {
+            let required = map
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_else(Vec::<String>::new);
+            if let Some(Value::Object(properties)) = map.get_mut("properties") {
+                for (name, property) in properties.iter_mut() {
+                    if !required.contains(name) {
+                        drop_null_alternative(property);
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                publish_optional_without_null(child);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(publish_optional_without_null),
+        _ => {}
+    }
+}
+
+fn drop_null_alternative(property: &mut serde_json::Value) {
+    use serde_json::{Value, json};
+
+    let null = json!({"type": "null"});
+    let Value::Object(map) = property else {
+        return;
+    };
+    if map.get("default") == Some(&Value::Null) {
+        map.remove("default");
+    }
+    if let Some(Value::Array(alternatives)) = map.get("anyOf")
+        && alternatives.len() == 2
+        && alternatives.contains(&null)
+    {
+        let kept = alternatives
+            .iter()
+            .find(|alternative| **alternative != null)
+            .cloned()
+            .expect("a non-null alternative");
+        map.remove("anyOf");
+        let Value::Object(kept) = kept else {
+            panic!("optional property alternative is not a schema object");
+        };
+        for (key, schema) in kept {
+            assert!(
+                map.insert(key.clone(), schema).is_none(),
+                "optional property keyword {key} repeats beside its anyOf"
+            );
+        }
+        return;
+    }
+    if let Some(Value::Array(types)) = map.get_mut("type")
+        && types.contains(&json!("null"))
+    {
+        types.retain(|kind| kind != "null");
+        assert_eq!(types.len(), 1, "optional property has several non-null types");
+        let only = types.remove(0);
+        map.insert("type".to_owned(), only);
+        if let Some(Value::Array(values)) = map.get_mut("enum") {
+            values.retain(|value| !value.is_null());
+        }
+    }
 }
 
 impl VisualInteractInput {
@@ -1620,6 +1731,13 @@ pub struct LaunchResult {
     pub package_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component: Option<ComponentName>,
+    /// `confirmed`: Android reports the requested app displayed in front. `other_app`: it
+    /// reports `foreground_component` from another app in front, such as a permission dialog.
+    /// `unverified`: DroidBridge could not observe the foreground and Android may have blocked
+    /// the start; observe the screen first.
+    pub foreground: ForegroundCheck,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground_component: Option<ComponentName>,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

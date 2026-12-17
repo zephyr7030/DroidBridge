@@ -87,6 +87,7 @@ class I5_GatesTest {
                 capabilities = allCapabilitiesUnavailable(),
             ),
             notificationListenerGranted = true,
+            overlayGranted = true,
         )
 
         assertEquals(
@@ -148,6 +149,7 @@ class I5_GatesTest {
                 runtimeReason = "CLEANUP_UNVERIFIED",
             ),
             notificationListenerGranted = true,
+            overlayGranted = true,
         )
         val runtime = rows.first { it.key == CapabilityRowKey.Runtime }
 
@@ -279,7 +281,7 @@ class I5_GatesTest {
             this["visual.hierarchy"] = available()
             this["visual.image"] = available()
         }
-        val keys = CapabilityRows.project(snapshot(grants = grants, capabilities = capabilities), notificationListenerGranted = true).map { it.key }
+        val keys = CapabilityRows.project(snapshot(grants = grants, capabilities = capabilities), notificationListenerGranted = true, overlayGranted = true).map { it.key }
 
         assertTrue(CapabilityRowKey.Shizuku in keys)
         assertFalse(CapabilityRowKey.Accessibility in keys)
@@ -295,6 +297,7 @@ class I5_GatesTest {
                 capabilities = capabilityKeys.associateWith { unknown() },
             ),
             notificationListenerGranted = true,
+            overlayGranted = true,
         )
         val conditionalRows = rows.filter { it.key !in providerKeys }
 

@@ -2,13 +2,8 @@ package com.droidbridge.standalone.execution.android
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal data class VisiblePackageFact(
@@ -67,14 +62,14 @@ internal class AndroidMotherToolAdapter(
                 AndroidPrimitive.LaunchActivity -> launch(input)
                 AndroidPrimitive.IntentStart -> intent(input)
                 AndroidPrimitive.ClipboardRead -> {
-                    requireKeys(input, emptySet())
+                    input.requireKeys(emptySet())
                     val text = access.readClipboardText()
                     AndroidExecutionResult(
                         buildJsonObject { text?.let { put("text", it) } }.toString().encodeToByteArray(),
                     )
                 }
                 AndroidPrimitive.ClipboardWrite -> {
-                    requireKeys(input, setOf("text"))
+                    input.requireKeys(setOf("text"))
                     val text = input.string("text")
                     if (text.encodeToByteArray().size > MAX_CLIPBOARD_BYTES) {
                         throw AndroidExecutionException(INVALID_ARGUMENT)
@@ -83,7 +78,7 @@ internal class AndroidMotherToolAdapter(
                     completed()
                 }
                 AndroidPrimitive.ClipboardClear -> {
-                    requireKeys(input, emptySet())
+                    input.requireKeys(emptySet())
                     access.clearClipboard()
                     completed()
                 }
@@ -95,7 +90,7 @@ internal class AndroidMotherToolAdapter(
     }
 
     private fun inspect(input: JsonObject): AndroidExecutionResult {
-        requireKeys(input, setOf("package_name"))
+        input.requireKeys(setOf("package_name"))
         val packageName = input.packageName("package_name")
         val fact = access.inspectPackage(packageName)
         val encoded = if (fact == null) {
@@ -120,76 +115,16 @@ internal class AndroidMotherToolAdapter(
     }
 
     private fun launch(input: JsonObject): AndroidExecutionResult {
-        when (input.string("operation")) {
-            "package" -> {
-                requireKeys(input, setOf("operation", "package_name"))
-                access.launchPackage(input.packageName("package_name"))
-            }
-            "component" -> {
-                requireKeys(input, setOf("operation", "package_name", "class_name"))
-                val packageName = input.packageName("package_name")
-                access.startActivity(
-                    ActivityStart(ACTION_MAIN, null, packageName, input.className(), emptyMap()),
-                )
-            }
-            else -> throw AndroidExecutionException(INVALID_ARGUMENT)
+        when (val target = ActivityStartInput.launch(input)) {
+            is LaunchTarget.Package -> access.launchPackage(target.packageName)
+            is LaunchTarget.Component -> access.startActivity(target.start)
         }
         return completed()
     }
 
     private fun intent(input: JsonObject): AndroidExecutionResult {
-        when (input.string("operation")) {
-            "view" -> {
-                requireSubset(input, setOf("operation", "data_uri"), setOf("package_name"))
-                access.startActivity(
-                    ActivityStart(
-                        action = ACTION_VIEW,
-                        dataUri = input.uri("data_uri"),
-                        packageName = input["package_name"]?.let { input.packageName("package_name") },
-                        className = null,
-                        extras = emptyMap(),
-                    ),
-                )
-            }
-            "explicit_activity" -> {
-                requireSubset(
-                    input,
-                    setOf("operation", "package_name", "class_name"),
-                    setOf("action", "data_uri", "extras"),
-                )
-                access.startActivity(
-                    ActivityStart(
-                        action = input["action"]?.let { input.string("action") } ?: ACTION_MAIN,
-                        dataUri = input["data_uri"]?.let { input.uri("data_uri") },
-                        packageName = input.packageName("package_name"),
-                        className = input.className(),
-                        extras = input["extras"]?.let(::extras) ?: emptyMap(),
-                    ),
-                )
-            }
-            else -> throw AndroidExecutionException(INVALID_ARGUMENT)
-        }
+        access.startActivity(ActivityStartInput.intent(input))
         return completed()
-    }
-
-    private fun extras(element: kotlinx.serialization.json.JsonElement): Map<String, Any> {
-        val value = element as? JsonObject ?: throw AndroidExecutionException(INVALID_ARGUMENT)
-        if (value.size > MAX_EXTRAS) throw AndroidExecutionException(INVALID_ARGUMENT)
-        return value.mapValues { (key, extra) ->
-            val size = key.encodeToByteArray().size
-            if (size !in 1..MAX_EXTRA_KEY_BYTES) throw AndroidExecutionException(INVALID_ARGUMENT)
-            val primitive = extra as? JsonPrimitive ?: throw AndroidExecutionException(INVALID_ARGUMENT)
-            when {
-                primitive.isString -> primitive.content.also {
-                    if (it.encodeToByteArray().size > MAX_EXTRA_STRING_BYTES) {
-                        throw AndroidExecutionException(INVALID_ARGUMENT)
-                    }
-                }
-                primitive.booleanOrNull != null -> primitive.booleanOrNull!!
-                primitive.longOrNull != null -> primitive.longOrNull!!
-                else -> throw AndroidExecutionException(INVALID_ARGUMENT)
-            }
-        }
     }
 
     private fun completed() = AndroidExecutionResult(COMPLETED)
@@ -202,51 +137,10 @@ internal class AndroidMotherToolAdapter(
         throw AndroidExecutionException(INVALID_ARGUMENT)
     }
 
-    private fun requireKeys(input: JsonObject, keys: Set<String>) {
-        if (input.keys != keys) throw AndroidExecutionException(INVALID_ARGUMENT)
-    }
-
-    private fun requireSubset(input: JsonObject, required: Set<String>, optional: Set<String>) {
-        if (!input.keys.containsAll(required) || !(required + optional).containsAll(input.keys)) {
-            throw AndroidExecutionException(INVALID_ARGUMENT)
-        }
-    }
-
-    private fun JsonObject.string(key: String): String = this[key]?.jsonPrimitive
-        ?.takeIf { it.isString }
-        ?.contentOrNull
-        ?: throw AndroidExecutionException(INVALID_ARGUMENT)
-
-    private fun JsonObject.packageName(key: String): String = string(key).also {
-        if (it.isEmpty() || ' ' in it || it.encodeToByteArray().size > MAX_PACKAGE_NAME_BYTES) {
-            throw AndroidExecutionException(INVALID_ARGUMENT)
-        }
-    }
-
-    private fun JsonObject.className(): String = string("class_name").also {
-        if (it.isEmpty() || ' ' in it || it.encodeToByteArray().size > MAX_CLASS_NAME_BYTES) {
-            throw AndroidExecutionException(INVALID_ARGUMENT)
-        }
-    }
-
-    private fun JsonObject.uri(key: String): String = string(key).also {
-        if (' ' in it || it.encodeToByteArray().size > MAX_URI_BYTES) {
-            throw AndroidExecutionException(INVALID_ARGUMENT)
-        }
-    }
-
     private companion object {
-        const val ACTION_MAIN = "android.intent.action.MAIN"
-        const val ACTION_VIEW = "android.intent.action.VIEW"
         const val MAX_PAYLOAD_BYTES = 262_144
         const val MAX_CLIPBOARD_BYTES = 65_536
-        const val MAX_PACKAGE_NAME_BYTES = 255
-        const val MAX_CLASS_NAME_BYTES = 512
-        const val MAX_URI_BYTES = 4_096
         const val MAX_VERSION_NAME_BYTES = 256
-        const val MAX_EXTRAS = 32
-        const val MAX_EXTRA_KEY_BYTES = 128
-        const val MAX_EXTRA_STRING_BYTES = 4_096
         const val STALE_AUTHORITY = "STALE_AUTHORITY"
         const val INVALID_ARGUMENT = "INVALID_ARGUMENT"
         const val PERMISSION_DENIED = "PERMISSION_DENIED"

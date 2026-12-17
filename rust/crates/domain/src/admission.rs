@@ -399,10 +399,15 @@ pub fn resolve_executor(
             RuntimeHost::ApkRuntime,
             ExecutorRequest::Android(AndroidRoute::PackageList | AndroidRoute::PackageForceStop),
         ) => vec![(facts.shizuku, Provider::Shizuku)],
-        (
-            RuntimeHost::ApkRuntime,
-            ExecutorRequest::Android(AndroidRoute::LaunchOrIntent | AndroidRoute::Clipboard),
-        ) => vec![(facts.app_framework, Provider::AppFramework)],
+        // Android lets the shell identity start activities from the background; the app itself
+        // only while it holds one of the platform's exemptions.
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::LaunchOrIntent)) => vec![
+            (facts.shizuku, Provider::Shizuku),
+            (facts.app_framework, Provider::AppFramework),
+        ],
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::Clipboard)) => {
+            vec![(facts.app_framework, Provider::AppFramework)]
+        }
         (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::Notification)) => {
             vec![(facts.notification_listener, Provider::NotificationListener)]
         }

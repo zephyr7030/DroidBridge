@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -113,5 +114,52 @@ func TestExtractAuthURL(t *testing.T) {
 	}
 	if got := extractAuthURL("no url here"); got != "" {
 		t.Fatalf("expected empty, got %q", got)
+	}
+}
+
+func TestProxyGzipsLargeJSONOnlyForClientsThatAcceptIt(t *testing.T) {
+	payload := `{"tools":"` + strings.Repeat("x", 4096) + `"}`
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer backend.Close()
+	targetURL, err := url.Parse(backend.URL)
+	if err != nil {
+		t.Fatalf("parse backend url: %v", err)
+	}
+	proxy := newProxy(targetURL, "droidbridge.tail123.ts.net")
+
+	call := func(acceptEncoding string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://droidbridge.tail123.ts.net/mcp", strings.NewReader(`{}`))
+		if acceptEncoding != "" {
+			req.Header.Set("Accept-Encoding", acceptEncoding)
+		}
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		return rec
+	}
+
+	zipped := call("br, gzip;q=0.8")
+	if zipped.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip, got headers %v", zipped.Header())
+	}
+	reader, err := gzip.NewReader(zipped.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil || string(decoded) != payload {
+		t.Fatalf("decoded body mismatch (err %v)", err)
+	}
+	if zipped.Body.Len() >= len(payload) {
+		t.Fatalf("compressed body %d is not smaller than %d", zipped.Body.Len(), len(payload))
+	}
+
+	for _, refused := range []string{"", "identity", "gzip;q=0"} {
+		plain := call(refused)
+		if plain.Header().Get("Content-Encoding") != "" || plain.Body.String() != payload {
+			t.Fatalf("Accept-Encoding %q must get the body unchanged", refused)
+		}
 	}
 }

@@ -36,6 +36,13 @@ object DeviceSetup {
     fun notificationListenerGranted(context: Context, listener: ComponentName): Boolean =
         context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(listener)
 
+    fun overlayGranted(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    /** Since Android 11 this page ignores a package URI and always lists every app. */
+    fun openOverlaySettings(context: Context) {
+        open(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+    }
+
     /** The Shizuku app is installed; whether it runs and authorizes this App is a Runtime fact. */
     fun shizukuInstalled(context: Context): Boolean = ShizukuManagers.anyInstalled(context)
 
