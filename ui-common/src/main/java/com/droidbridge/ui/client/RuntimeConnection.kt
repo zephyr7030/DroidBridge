@@ -35,12 +35,14 @@ interface RuntimeConnection {
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     suspend fun remoteSettings(): String
 
-    /** Saves the transport, public address (for external), and PIN when given; null keeps the current PIN. */
+    /** Saves the transport and public address (for external). */
     suspend fun configureRemote(
         publicUrl: String,
-        pin: String?,
         transport: String = "external",
     ): String
+
+    /** Issues a temporary 6-digit pairing code on the running remote OAuth server. */
+    suspend fun pairRemote(): String
 
     suspend fun setRemoteEnabled(enabled: Boolean): String
 

@@ -189,7 +189,10 @@ fun registerTsnetBuild(taskName: String, abi: String, goOs: String, goArch: Stri
         environment("TZ", "UTC")
     }
 
-val buildTsnetArm64 = registerTsnetBuild("buildTsnetArm64", "arm64-v8a", "android", "arm64")
+// Use GOOS=linux for both ABIs: Tailscale disables ipn/localapi/cert.go on GOOS=android
+// (disabled_stubs.go), which breaks ListenFunnel/ListenTLS ACME certificates; feature/androidbin
+// provides Android netmon, DNS and CA root handling under GOOS=linux.
+val buildTsnetArm64 = registerTsnetBuild("buildTsnetArm64", "arm64-v8a", "linux", "arm64")
 val buildTsnetX86_64 = registerTsnetBuild("buildTsnetX86_64", "x86_64", "linux", "amd64")
 
 tasks.named("preBuild").configure {

@@ -354,24 +354,33 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         self.remote.settings_json(self.listener_running(), self.port)
     }
 
-    /// Commits the transport, address (for external), and PIN when given; a first configuration
-    /// needs a PIN and turns remote access on.
-    pub(crate) fn remote_configure(
-        &mut self,
-        transport: &str,
-        public_url: &str,
-        pin: Option<&str>,
-    ) -> Value {
+    /// Commits the transport and address (for external); a first configuration turns remote access
+    /// on. Pairing codes are issued on demand via [Self::remote_pair].
+    pub(crate) fn remote_configure(&mut self, transport: &str, public_url: &str) -> Value {
         let Some(transport) = RemoteTransport::from_wire(transport) else {
             return failure("INVALID_TRANSPORT");
         };
-        match self.remote.configure(transport, public_url, pin) {
+        match self.remote.configure(transport, public_url) {
             Ok(settings) => {
                 self.reconcile_listener();
                 self.reconcile_tsnet();
                 self.remote
                     .status_json(Some(settings), self.listener_running(), self.port)
             }
+            Err(code) => failure(code),
+        }
+    }
+
+    /// Issues an ephemeral 6-digit pairing code on the running OAuthServer in place.
+    pub(crate) fn remote_pair(&mut self) -> Value {
+        self.poll_remote();
+        match self.remote.start_pairing() {
+            Ok((settings, session)) => self.remote.pairing_reply_json(
+                settings,
+                self.listener_running(),
+                self.port,
+                &session,
+            ),
             Err(code) => failure(code),
         }
     }
@@ -631,15 +640,10 @@ mod tests {
         assert_eq!(ingress.mcp_set_enabled(true)["listener"], "running");
 
         assert_eq!(
-            ingress.remote_configure("external", "https://pad.example.xyz/", None)["error"],
-            "PIN_REQUIRED"
-        );
-        assert_eq!(
-            ingress.remote_configure("external", "http://pad.example.xyz", Some("246813"))["error"],
+            ingress.remote_configure("external", "http://pad.example.xyz")["error"],
             "INVALID_URL"
         );
-        let configured =
-            ingress.remote_configure("external", "https://pad.example.xyz/", Some("246813"));
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(configured["endpoint"], "https://pad.example.xyz/mcp");
 
@@ -668,12 +672,14 @@ mod tests {
         let marker = "name=request value=\"";
         let start = page.body.find(marker).unwrap() + marker.len();
         let request = &page.body[start..start + page.body[start..].find('"').unwrap()];
+        let paired = ingress.remote_pair();
+        let pairing_code = paired["pairing_code"].as_str().unwrap();
         let approved = send(
             port,
             "POST",
             "/oauth/authorize",
             &[("Content-Type", "application/x-www-form-urlencoded")],
-            &format!("request={request}&pin=246813&decision=allow"),
+            &format!("request={request}&pin={pairing_code}&decision=allow"),
         );
         assert_eq!(approved.status, 302, "{}", approved.body);
         let code = query(&approved.headers["location"], "code");
@@ -734,8 +740,7 @@ mod tests {
         assert_eq!(ingress.mcp_settings()["enabled"], false);
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 
-        let configured =
-            ingress.remote_configure("external", "https://pad.example.xyz/", Some("246813"));
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 

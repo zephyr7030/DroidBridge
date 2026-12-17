@@ -15,8 +15,8 @@ internal interface RemoteAccessPort {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
-        pin: String?,
     ): String?
+    fun pair(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String?
     fun setEnabled(
         baseDir: String,
         port: Int,
@@ -49,7 +49,6 @@ internal object NativeRemoteAccessPort : RemoteAccessPort {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
-        pin: String?,
     ): String? = NativeRuntime.nativeRemoteConfigure(
         baseDir,
         port,
@@ -57,8 +56,10 @@ internal object NativeRemoteAccessPort : RemoteAccessPort {
         tsnetBinary,
         transport,
         publicUrl,
-        pin,
     )
+
+    override fun pair(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String? =
+        NativeRuntime.nativeRemotePair(baseDir, port, productVersion, tsnetBinary)
 
     override fun setEnabled(
         baseDir: String,
@@ -117,7 +118,6 @@ internal class RemoteAccessController(
     fun configure(
         transport: String,
         publicUrl: String,
-        pin: String?,
         foreground: (Boolean) -> Unit,
     ): String = synchronized(lock) {
         if (!ensureDirectory()) return IO_ERROR
@@ -127,13 +127,18 @@ internal class RemoteAccessController(
         } catch (_: RuntimeException) {
             if (!wasEnabled) return FGS_START_REJECTED
         }
-        val reply = native.configure(baseDir, port, productVersion, tsnetBinary, transport, publicUrl, pin)
+        val reply = native.configure(baseDir, port, productVersion, tsnetBinary, transport, publicUrl)
             ?: IO_ERROR
         val active = isActiveReply(reply)
         val nowEnabled = native.isEnabled(baseDir)
         if (!active) foreground(false)
         enabledObserver?.invoke(nowEnabled)
         reply
+    }
+
+    fun pair(): String = synchronized(lock) {
+        if (!ensureDirectory()) return IO_ERROR
+        native.pair(baseDir, port, productVersion, tsnetBinary) ?: IO_ERROR
     }
 
     fun setEnabled(enabled: Boolean, foreground: (Boolean) -> Unit): String = synchronized(lock) {

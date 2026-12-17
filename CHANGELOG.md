@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.6.1
+
+### English
+- **Fix embedded Tailscale HTTPS certificates on ARM64 (`TLSV1_ALERT_INTERNAL_ERROR`)**: build `arm64-v8a` `tsnet-helper` with `GOOS=linux` (instead of `GOOS=android`, where Tailscale's `ipn/localapi/cert.go` is stubbed out), include Android 14+ Conscrypt APEX CA roots (`/apex/com.android.conscrypt/cacerts`), disable `netns` `SO_BINDTODEVICE("lo")` fallback for userspace `tsnet`, proactively warm up Let's Encrypt certificates in the background, and automatically reset stale `0.6.0` `GOOS=android` Tailscale node state on `node OS changed` so upgrades recover cleanly.
+- **Fix browser `HTTP 403` when submitting the OAuth authorization form**: change the OAuth consent page's `Referrer-Policy` from `no-referrer` to `same-origin` so Chromium/Edge sends the same-origin `Origin` header instead of `Origin: null` on form `POST /oauth/authorize`.
+- **On-demand 10-minute single-use pairing codes across all remote transports**: configuring Tailscale Funnel, Tailnet-only, or Custom external tunnel no longer asks for a static PIN upfront. Once running, tap **Pair new agent** in Remote Access to generate a visible, copyable 6-digit one-time pairing code (valid for 10 minutes) in place without resetting open OAuth authorizations.
+
+### 中文
+- **修复 ARM64 内置 Tailscale HTTPS 证书签发失败（`TLSV1_ALERT_INTERNAL_ERROR`）**：将 `arm64-v8a` 的 `tsnet-helper` 改为 `GOOS=linux` 编译（解决 `GOOS=android` 下 Tailscale 禁用 `localapi/cert.go` 的问题），补齐 Android 14+ Conscrypt 系统根证书路径（`/apex/com.android.conscrypt/cacerts`），为用户态 `tsnet` 关闭会回退绑死 `lo` 的 `netns`，增加后台 Let's Encrypt 证书预热，并在检测到旧版 `0.6.0` 节点的 `node OS changed` 告警时自动重置状态引导重登。
+- **修复浏览器提交 OAuth 授权表单报 `HTTP 403`**：将授权页 `Referrer-Policy` 从 `no-referrer` 改为 `same-origin`，避免 Chrome / Edge 提交同源表单时发送 `Origin: null` 触发同源校验拦截。
+- **全部三种远程连接方式升级为按需一次性配对码**：配置 Tailscale Funnel、仅 Tailnet 或自定义外部隧道时不再提前要求设置固定 PIN；开启后点击「**配对新智能体**」即可就地生成 10 分钟有效、单次使用、大字明文可复制的 6 位配对码，且不作废已打开的浏览器授权页。
+
 ## 0.6.0
 
 ### English

@@ -161,8 +161,10 @@ class DroidBridgeClient(
 
     override suspend fun remoteSettings(): String = mcpCall(IDroidBridgeRuntime::getRemoteSettings)
 
-    override suspend fun configureRemote(publicUrl: String, pin: String?, transport: String): String =
-        mcpCall { it.configureRemote(transport, publicUrl, pin) }
+    override suspend fun configureRemote(publicUrl: String, transport: String): String =
+        mcpCall { it.configureRemote(transport, publicUrl) }
+
+    override suspend fun pairRemote(): String = mcpCall(IDroidBridgeRuntime::pairRemote)
 
     override suspend fun setRemoteEnabled(enabled: Boolean): String =
         mcpCall { it.setRemoteEnabled(enabled) }

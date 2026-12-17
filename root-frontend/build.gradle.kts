@@ -181,7 +181,8 @@ val buildMagiskTsnet by tasks.registering(Exec::class) {
         ".",
     )
     environment("CGO_ENABLED", "0")
-    environment("GOOS", "android")
+    // Use GOOS=linux so Tailscale includes ipn/localapi/cert.go for Funnel/TLS certificates.
+    environment("GOOS", "linux")
     environment("GOARCH", "arm64")
     environment("TZ", "UTC")
 }

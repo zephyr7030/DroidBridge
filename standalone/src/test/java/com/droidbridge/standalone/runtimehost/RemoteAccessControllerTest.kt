@@ -25,7 +25,6 @@ class RemoteAccessControllerTest {
             tsnetBinary: String?,
             transport: String,
             publicUrl: String,
-            pin: String?,
         ): String {
             events += "configure:$transport"
             configureError?.let { return """{"schema_version":1,"error":"$it"}""" }
@@ -33,6 +32,11 @@ class RemoteAccessControllerTest {
             enabled = true
             state = if (transport == "external") "running" else "needs_login"
             return statusReply()
+        }
+
+        override fun pair(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String {
+            events += "pair"
+            return """{"schema_version":1,"configured":$configured,"enabled":$enabled,"state":"$state","pairing_code":"482913","pairing_expires_ms":9999999999999,"clients":[]}"""
         }
 
         override fun setEnabled(
@@ -99,7 +103,7 @@ class RemoteAccessControllerTest {
             val observed = mutableListOf<Boolean>()
             controller.enabledObserver = { observed += it }
 
-            controller.configure("tailscale_funnel", "", "246813") { active ->
+            controller.configure("tailscale_funnel", "") { active ->
                 port.events += "fg:$active"
             }
             assertEquals(listOf("fg:true", "configure:tailscale_funnel"), port.events)
@@ -132,14 +136,14 @@ class RemoteAccessControllerTest {
             val port = FakeRemotePort()
             val controller = RemoteAccessController(dir, 8765, "0.6.0", null, port)
 
-            val rejected = controller.configure("external", "https://phone.example.com", "246813") {
+            val rejected = controller.configure("external", "https://phone.example.com") {
                 throw SecurityException("background start blocked")
             }
             assertTrue(rejected.contains("FGS_START_REJECTED"))
             assertTrue(port.events.isEmpty())
 
             port.configureError = "INVALID_URL"
-            val failed = controller.configure("external", "http://bad", "246813") { active ->
+            val failed = controller.configure("external", "http://bad") { active ->
                 port.events += "fg:$active"
             }
             assertTrue(failed.contains("INVALID_URL"))

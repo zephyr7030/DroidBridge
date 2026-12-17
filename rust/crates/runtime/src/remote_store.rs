@@ -6,8 +6,8 @@
 //! authority and one file format.
 
 use crate::{
-    OAuthPersistence, OAuthRecords, OAuthServer, RemoteAccessConfig, TsnetHandle, TsnetMode,
-    TsnetPhase, clear_tsnet_state, tsnet_state_dir,
+    OAuthPersistence, OAuthRecords, OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle,
+    TsnetMode, TsnetPhase, clear_tsnet_state, tsnet_state_dir,
 };
 use contract::ErrorCode;
 use domain::DomainError;
@@ -74,30 +74,27 @@ pub struct RemoteSettings {
     #[serde(default)]
     pub transport: RemoteTransport,
     pub public_origin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pin_salt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pin_hash: String,
     #[serde(default)]
     pub records: OAuthRecords,
 }
 
 impl RemoteSettings {
-    pub fn new(public_origin: String, pin_salt: String, pin_hash: String) -> Self {
-        Self::with_transport(RemoteTransport::External, public_origin, pin_salt, pin_hash)
+    pub fn new(public_origin: String) -> Self {
+        Self::with_transport(RemoteTransport::External, public_origin)
     }
 
-    pub fn with_transport(
-        transport: RemoteTransport,
-        public_origin: String,
-        pin_salt: String,
-        pin_hash: String,
-    ) -> Self {
+    pub fn with_transport(transport: RemoteTransport, public_origin: String) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             enabled: false,
             transport,
             public_origin,
-            pin_salt,
-            pin_hash,
+            pin_salt: String::new(),
+            pin_hash: String::new(),
             records: OAuthRecords::default(),
         }
     }
@@ -109,8 +106,6 @@ impl RemoteSettings {
     pub fn config(&self) -> RemoteAccessConfig {
         RemoteAccessConfig {
             public_origin: self.public_origin.clone(),
-            pin_salt: self.pin_salt.clone(),
-            pin_hash: self.pin_hash.clone(),
         }
     }
 
@@ -121,10 +116,7 @@ impl RemoteSettings {
             crate::normalize_public_origin(&self.public_origin).as_ref()
                 == Some(&self.public_origin)
         };
-        self.schema_version == SCHEMA_VERSION
-            && origin_ok
-            && !self.pin_salt.is_empty()
-            && !self.pin_hash.is_empty()
+        self.schema_version == SCHEMA_VERSION && origin_ok
     }
 }
 
@@ -385,25 +377,21 @@ impl RemoteAccessManager {
             .is_some_and(|settings| settings.enabled)
     }
 
-    /// Commits the transport, address (required for `External`), and PIN when given; a first
-    /// configuration needs a PIN and turns remote access on.
+    /// Commits the transport and address (required for `External`); a first configuration turns
+    /// remote access on. Pairing codes are issued on demand while running.
     pub fn configure(
         &mut self,
         transport: RemoteTransport,
         public_url: &str,
-        pin: Option<&str>,
     ) -> Result<RemoteSettings, &'static str> {
         let external_origin = if transport == RemoteTransport::External {
             Some(crate::normalize_public_origin(public_url).ok_or("INVALID_URL")?)
         } else {
             None
         };
-        if pin.is_some_and(|pin| !crate::valid_pin(pin)) {
-            return Err("INVALID_PIN");
-        }
         let current = self.store.read().map_err(|_| "IO_ERROR")?;
-        let settings = match (current, pin) {
-            (Some(mut current), pin) => {
+        let settings = match current {
+            Some(mut current) => {
                 let next_origin = match external_origin {
                     Some(origin) => origin,
                     None => {
@@ -419,25 +407,18 @@ impl RemoteAccessManager {
                     current.records = OAuthRecords::default();
                 }
                 current.transport = transport;
-                if let Some(pin) = pin {
-                    current.pin_salt = crate::random_token();
-                    current.pin_hash = crate::hash_pin(current.pin_salt.as_bytes(), pin);
-                }
+                current.pin_salt.clear();
+                current.pin_hash.clear();
                 current
             }
-            (None, Some(pin)) => {
-                let salt = crate::random_token();
-                let hash = crate::hash_pin(salt.as_bytes(), pin);
+            None => {
                 let mut created = RemoteSettings::with_transport(
                     transport,
                     external_origin.unwrap_or_default(),
-                    salt,
-                    hash,
                 );
                 created.enabled = true;
                 created
             }
-            (None, None) => return Err("PIN_REQUIRED"),
         };
         if !settings.transport.is_tailscale() {
             self.tsnet = None;
@@ -446,6 +427,21 @@ impl RemoteAccessManager {
         self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
         self.reconcile();
         Ok(settings)
+    }
+
+    /// Issues an ephemeral 6-digit pairing code on the running OAuthServer in place.
+    pub fn start_pairing(&mut self) -> Result<(RemoteSettings, PairingSession), &'static str> {
+        let settings = match self.store.read() {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return Err("NOT_CONFIGURED"),
+            Err(_) => return Err("IO_ERROR"),
+        };
+        if !settings.enabled || !settings.has_origin() {
+            return Err("NOT_RUNNING");
+        }
+        let server = self.reconcile().ok_or("NOT_RUNNING")?;
+        let session = server.start_pairing();
+        Ok((settings, session))
     }
 
     pub fn set_enabled(&mut self, enabled: bool) -> Result<RemoteSettings, &'static str> {
@@ -586,6 +582,22 @@ impl RemoteAccessManager {
         {
             reply["tsnet_detail"] = Value::from(detail.clone());
         }
+        if let Some(expires_ms) = running.and_then(|(server, _)| server.pairing_expires_ms()) {
+            reply["pairing_expires_ms"] = Value::from(expires_ms);
+        }
+        reply
+    }
+
+    pub fn pairing_reply_json(
+        &self,
+        settings: RemoteSettings,
+        listener_running: bool,
+        port: u16,
+        session: &PairingSession,
+    ) -> Value {
+        let mut reply = self.status_json(Some(settings), listener_running, port);
+        reply["pairing_code"] = Value::from(session.code.clone());
+        reply["pairing_expires_ms"] = Value::from(session.expires_ms);
         reply
     }
 }
@@ -714,11 +726,7 @@ mod tests {
     fn stale_authorization_server_cannot_commit_records() {
         let (store, base) = temp_store("stale");
         assert_eq!(store.read().unwrap(), None);
-        let mut settings = RemoteSettings::new(
-            "https://pad.example.xyz".to_owned(),
-            "c2FsdA==".to_owned(),
-            "hash".to_owned(),
-        );
+        let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
         settings.enabled = true;
         store.commit(&settings).unwrap();
         let records = store.records_persistence(settings.config());
@@ -732,7 +740,7 @@ mod tests {
         records.commit(&approved).unwrap();
         assert_eq!(store.read().unwrap().unwrap().records, approved);
 
-        settings.pin_hash = "changed".to_owned();
+        settings.public_origin = "https://other.example.xyz".to_owned();
         settings.records = OAuthRecords::default();
         store.commit(&settings).unwrap();
         assert!(records.commit(&approved).is_err());
@@ -750,20 +758,17 @@ mod tests {
         let (store, base) = temp_store("manager");
         let mut manager = RemoteAccessManager::new(store.clone());
         assert_eq!(
-            manager.configure(RemoteTransport::External, "https://phone.example.com/", None),
-            Err("PIN_REQUIRED")
+            manager.configure(RemoteTransport::External, "not-a-url"),
+            Err("INVALID_URL")
         );
         let configured = manager
-            .configure(
-                RemoteTransport::TailscaleFunnel,
-                "",
-                Some("246813"),
-            )
+            .configure(RemoteTransport::TailscaleFunnel, "")
             .unwrap();
         assert!(configured.enabled);
         assert_eq!(configured.transport, RemoteTransport::TailscaleFunnel);
         assert!(configured.public_origin.is_empty());
         assert!(manager.active_server().is_none());
+        assert_eq!(manager.start_pairing(), Err("NOT_RUNNING"));
 
         assert!(
             store
@@ -773,10 +778,12 @@ mod tests {
         assert!(manager.reconcile().is_some());
         let updated = store.read().unwrap().unwrap();
         assert_eq!(updated.public_origin, "https://droidbridge.tail123.ts.net");
+        let (_, session) = manager.start_pairing().unwrap();
+        assert_eq!(session.code.len(), 6);
 
         // Switching to External requires a valid URL and revokes previous Tailscale approvals.
         let external = manager
-            .configure(RemoteTransport::External, "https://phone.example.com/", None)
+            .configure(RemoteTransport::External, "https://phone.example.com/")
             .unwrap();
         assert_eq!(external.transport, RemoteTransport::External);
         assert_eq!(external.public_origin, "https://phone.example.com");

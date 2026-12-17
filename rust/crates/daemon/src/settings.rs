@@ -291,11 +291,7 @@ mod tests {
         let (store, base) = store("remote");
         let remote = store.remote_store();
         assert_eq!(remote.read().unwrap(), None);
-        let mut settings = RemoteSettings::new(
-            "https://pad.example.xyz".to_owned(),
-            "c2FsdA==".to_owned(),
-            "hash".to_owned(),
-        );
+        let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
         settings.enabled = true;
         remote.commit(&settings).unwrap();
         let records = remote.records_persistence(settings.config());
@@ -309,7 +305,7 @@ mod tests {
         records.commit(&approved).unwrap();
         assert_eq!(remote.read().unwrap().unwrap().records, approved);
 
-        settings.pin_hash = "changed".to_owned();
+        settings.public_origin = "https://other.example.xyz".to_owned();
         settings.records = OAuthRecords::default();
         remote.commit(&settings).unwrap();
         assert!(records.commit(&approved).is_err());

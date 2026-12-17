@@ -21,7 +21,12 @@ internal object NativeRuntime {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
-        pin: String?,
+    ): String?
+    external fun nativeRemotePair(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
     ): String?
     external fun nativeRemoteSetEnabled(
         baseDir: String,

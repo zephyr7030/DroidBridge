@@ -495,8 +495,6 @@ mod tests {
         let remote = crate::OAuthServer::new(
             crate::RemoteAccessConfig {
                 public_origin: "https://pad.example.xyz".to_owned(),
-                pin_salt: "salt".to_owned(),
-                pin_hash: crate::hash_pin(b"salt", "246813"),
             },
             records,
             Arc::new(NoCommit),
@@ -579,8 +577,6 @@ mod tests {
         let remote = crate::OAuthServer::new(
             crate::RemoteAccessConfig {
                 public_origin: "https://pad.example.xyz".to_owned(),
-                pin_salt: "salt".to_owned(),
-                pin_hash: crate::hash_pin(b"salt", "246813"),
             },
             records,
             Arc::new(NoCommit),

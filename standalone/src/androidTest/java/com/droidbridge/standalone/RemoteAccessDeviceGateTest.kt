@@ -45,7 +45,7 @@ class RemoteAccessDeviceGateTest {
             client.clearRemote()
 
             val (configured, configureError) = RemoteReplies.parse(
-                client.configureRemote("https://$REMOTE_HOST/", PIN),
+                client.configureRemote("https://$REMOTE_HOST/"),
             )
             assertEquals(null, configureError)
             assertNotNull(configured)
@@ -103,13 +103,19 @@ class RemoteAccessDeviceGateTest {
             val start = page.body.indexOf(marker).also { assertTrue(page.body, it >= 0) } + marker.length
             val requestToken = page.body.substring(start, page.body.indexOf('"', start))
 
+            // Issue on-demand pairing code AFTER opening /oauth/authorize to prove in-place pairing.
+            val (paired, pairError) = RemoteReplies.parse(client.pairRemote())
+            assertEquals(null, pairError)
+            val pairingCode = requireNotNull(paired?.pairingCode)
+            assertEquals(6, pairingCode.length)
+
             val approved = sendHttp(
                 port = port,
                 host = REMOTE_HOST,
                 method = "POST",
                 target = "/oauth/authorize",
                 headers = listOf("Content-Type" to "application/x-www-form-urlencoded"),
-                body = "request=$requestToken&pin=$PIN&decision=allow",
+                body = "request=$requestToken&pin=$pairingCode&decision=allow",
             )
             assertEquals(approved.body, 302, approved.status)
             val location = requireNotNull(approved.headers["location"])
@@ -226,7 +232,7 @@ class RemoteAccessDeviceGateTest {
             assertTrue("expected libdroidbridge_tsnet.so to be available: $initial", initial!!.tsnetAvailable)
 
             val (started, startError) = RemoteReplies.parse(
-                client.configureRemote("", PIN, "tailscale_funnel"),
+                client.configureRemote("", "tailscale_funnel"),
             )
             assertEquals(null, startError)
             assertNotNull(started)

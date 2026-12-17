@@ -122,16 +122,17 @@ class DaemonConnection(
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     override suspend fun remoteSettings(): String = request("remote_settings").toString()
 
-    /** Saves the transport, public address, and the PIN when one is given; null keeps the current PIN. */
-    override suspend fun configureRemote(publicUrl: String, pin: String?, transport: String): String =
+    /** Saves the transport and public address (for external). */
+    override suspend fun configureRemote(publicUrl: String, transport: String): String =
         request(
             "remote_configure",
             buildJsonObject {
                 put("transport", transport)
                 put("public_url", publicUrl)
-                if (pin != null) put("pin", pin)
             },
         ).toString()
+
+    override suspend fun pairRemote(): String = request("remote_pair").toString()
 
     override suspend fun setRemoteEnabled(enabled: Boolean): String =
         request("remote_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()

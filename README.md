@@ -178,24 +178,24 @@ on **Local MCP**.
 **Option A — Built-in Tailscale (recommended, no custom domain or Tailscale app needed):**
 
 1. Open **Agent connection → Remote access** and choose **Tailscale Funnel (public HTTPS)** for
-   cloud agents such as Gemini, or **Tailnet only** for agents on your own Tailscale network.
-   It runs in userspace and does not occupy Android's VPN slot.
-2. A 6-digit pairing PIN is generated automatically (you can regenerate or edit it). Save, then
-   sign in with your Tailscale account and enable Funnel once if prompted.
-3. In your agent add a connector with the **connector address** shown on that page
-   (`https://<device>.<tailnet>.ts.net/mcp`). It opens an authorization page: enter the PIN.
+   cloud agents such as Gemini or Antigravity, or **Tailnet only** for agents on your own Tailscale
+   network. It runs in userspace and does not occupy Android's VPN slot.
+2. Save and sign in with your Tailscale account (and enable Funnel once if prompted).
+3. Copy the **connector address** (`https://<device>.<tailnet>.ts.net/mcp`) into your agent, then
+   tap **Pair new agent** on the phone to get a one-time 6-digit pairing code (valid for 10
+   minutes) and enter it on the authorization page.
 
 **Option B — Custom external tunnel (for example Cloudflare Tunnel):**
 
 1. Put the phone behind your own HTTPS address on a domain you own. Point its service at
    `http://127.0.0.1:8765` (root edition: `8766`) and leave the `Host` header unchanged.
 2. Open **Agent connection → Remote access**, choose **Custom external tunnel**, enter your public
-   HTTPS address (such as `https://phone.example.com`), use or edit the PIN, and save.
-3. Add the **connector address** (`https://phone.example.com/mcp`) in your agent and enter the PIN
-   on the authorization page.
+   HTTPS address (such as `https://phone.example.com`), and save.
+3. Add the **connector address** (`https://phone.example.com/mcp`) in your agent, tap **Pair new
+   agent** on the phone, and enter the one-time 6-digit pairing code on the authorization page.
 
-Approved agents are listed on the page with their last call, and each can be revoked there. Five
-wrong PINs lock authorization for 15 minutes.
+Approved agents are listed on the page with their last call, and each can be revoked there. Each
+pairing code is single-use, expires after 10 minutes, and is invalidated after five wrong attempts.
 
 ## Connect a local agent
 
@@ -243,9 +243,9 @@ To set it up by hand instead, copy the token and:
 - The local MCP endpoint listens on loopback only and requires its bearer token.
 - Remote access serves only the address you configure (or your assigned Tailscale hostname when
   using built-in Tailscale, which runs in userspace without taking Android's VPN slot). The local
-  token is never accepted there; agents get their own tokens after you enter the PIN, and only
-  hashes of the PIN and the tokens are stored. Access tokens last one hour and refresh tokens 30
-  days; a refresh token used twice revokes the agent.
+  token is never accepted there; new agents require an on-demand 10-minute single-use 6-digit
+  pairing code generated on the device, and only hashes of the issued tokens are stored. Access
+  tokens last one hour and refresh tokens 30 days; a refresh token used twice revokes the agent.
 - Text that the system `input` command cannot type (for example Chinese or emoji) is pasted
   through the clipboard: the clip is marked sensitive and your previous clipboard is restored.
 

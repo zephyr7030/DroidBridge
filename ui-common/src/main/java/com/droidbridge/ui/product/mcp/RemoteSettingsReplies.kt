@@ -27,6 +27,8 @@ data class RemoteSettings(
     val publicOrigin: String?,
     val endpoint: String?,
     val tunnelTarget: String?,
+    val pairingExpiresMillis: Long? = null,
+    val pairingCode: String? = null,
     val clients: List<RemoteClient>,
 ) {
     val isTailscale: Boolean
@@ -62,6 +64,8 @@ object RemoteReplies {
                 publicOrigin = value.text("public_origin"),
                 endpoint = value.text("endpoint"),
                 tunnelTarget = value.text("tunnel_target"),
+                pairingExpiresMillis = value.number("pairing_expires_ms"),
+                pairingCode = value.text("pairing_code"),
                 clients = (value["clients"] as? JsonArray).orEmpty().map { element ->
                     val client = element.jsonObject
                     RemoteClient(

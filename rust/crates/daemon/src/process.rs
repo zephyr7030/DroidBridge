@@ -289,10 +289,9 @@ impl Daemon {
             "remote_configure" => {
                 let transport = text("transport").unwrap_or("external");
                 let public_url = text("public_url").unwrap_or("");
-                Ok(self
-                    .ingress()
-                    .remote_configure(transport, public_url, text("pin")))
+                Ok(self.ingress().remote_configure(transport, public_url))
             }
+            "remote_pair" => Ok(self.ingress().remote_pair()),
             "remote_set_enabled" => flag("enabled")
                 .map(|enabled| self.ingress().remote_set_enabled(enabled))
                 .ok_or_else(invalid_payload),

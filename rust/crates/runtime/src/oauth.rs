@@ -20,9 +20,9 @@ use std::{
 const ACCESS_TOKEN_MS: u64 = 60 * 60 * 1000;
 const REFRESH_TOKEN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const AUTHORIZATION_MS: u64 = 10 * 60 * 1000;
+const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
 const CODE_MS: u64 = 60 * 1000;
 const PIN_ATTEMPTS: u32 = 5;
-const PIN_LOCK_MS: u64 = 15 * 60 * 1000;
 pub const PIN_MIN_CHARS: usize = 6;
 pub const PIN_MAX_CHARS: usize = 64;
 /// Registration needs no credential, so unapproved clients stay in memory and the oldest one
@@ -42,8 +42,13 @@ pub const OAUTH_BODY_LIMIT_BYTES: usize = 16 * 1024;
 pub struct RemoteAccessConfig {
     /// `https://host[:port]`, as [normalize_public_origin] returns it.
     pub public_origin: String,
-    pub pin_salt: String,
-    pub pin_hash: String,
+}
+
+/// An active on-demand 6-digit pairing code shown once on the device UI.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairingSession {
+    pub code: String,
+    pub expires_ms: u64,
 }
 
 /// What survives a restart: the approved clients and their grants, with token hashes only.
@@ -128,13 +133,27 @@ pub struct OAuthServer {
     inner: Mutex<Inner>,
 }
 
+struct ActivePairing {
+    salt: String,
+    hash: String,
+    expires_ms: u64,
+    failures: u32,
+}
+
+#[derive(Clone, Copy)]
+enum PairingNotice {
+    None,
+    NotActive,
+    Wrong(u32),
+    Locked,
+}
+
 struct Inner {
     records: OAuthRecords,
     pending_clients: VecDeque<OAuthClient>,
     authorizations: HashMap<String, PendingAuthorization>,
     codes: HashMap<String, IssuedCode>,
-    failures: u32,
-    locked_until_ms: u64,
+    pairing: Option<ActivePairing>,
     last_used: HashMap<String, u64>,
 }
 
@@ -177,8 +196,7 @@ impl OAuthServer {
                 pending_clients: VecDeque::new(),
                 authorizations: HashMap::new(),
                 codes: HashMap::new(),
-                failures: 0,
-                locked_until_ms: 0,
+                pairing: None,
                 last_used: HashMap::new(),
             }),
         })
@@ -221,6 +239,38 @@ impl OAuthServer {
             _ => status_only(404),
         };
         RemoteOutcome::Reply(reply)
+    }
+
+    /// Issues a fresh 6-digit, 10-minute, single-use pairing code in place without disturbing
+    /// any pending client registrations or open authorization pages.
+    pub fn start_pairing(&self) -> PairingSession {
+        let now = now_ms();
+        let code = random_pairing_code();
+        let salt = random_token();
+        let hash = hash_pin(salt.as_bytes(), &code);
+        let expires_ms = now + PAIRING_TTL_MS;
+        let mut inner = self.lock();
+        inner.pairing = Some(ActivePairing {
+            salt,
+            hash,
+            expires_ms,
+            failures: 0,
+        });
+        PairingSession { code, expires_ms }
+    }
+
+    /// Returns the expiry timestamp (epoch ms) of the active pairing session, if any.
+    pub fn pairing_expires_ms(&self) -> Option<u64> {
+        let now = now_ms();
+        let mut inner = self.lock();
+        if inner
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| pairing.expires_ms <= now)
+        {
+            inner.pairing = None;
+        }
+        inner.pairing.as_ref().map(|pairing| pairing.expires_ms)
     }
 
     /// The approved clients, one entry each, newest approval first.
@@ -480,11 +530,10 @@ impl OAuthServer {
                 created_ms: now,
             },
         );
-        let locked = inner.locked_until_ms > now;
         drop(inner);
         page(
             200,
-            &self.consent(&client, &redirect_uri, &request_id, None, locked),
+            &self.consent(&client, &redirect_uri, &request_id, PairingNotice::None),
         )
     }
 
@@ -529,39 +578,37 @@ impl OAuthServer {
                 &self.notice("未知的客户端 / Unknown client", "客户端注册已过期。"),
             );
         };
-        if inner.locked_until_ms > now {
-            let redirect_uri = pending.redirect_uri.clone();
-            inner.authorizations.insert(request_id.clone(), pending);
-            return page(
-                429,
-                &self.consent(&client, &redirect_uri, request_id, None, true),
-            );
-        }
-        if inner.locked_until_ms != 0 {
-            inner.locked_until_ms = 0;
-            inner.failures = 0;
-        }
-        let pin = params.get("pin").map(String::as_str).unwrap_or_default();
-        if !self.pin_matches(pin) {
-            inner.failures += 1;
-            let remaining = PIN_ATTEMPTS.saturating_sub(inner.failures);
-            if remaining == 0 {
-                inner.locked_until_ms = now + PIN_LOCK_MS;
+        let raw_pin = params.get("pin").map(String::as_str).unwrap_or_default();
+        let pin: String = raw_pin.chars().filter(|c| !c.is_whitespace()).collect();
+        let matched = match inner.pairing.as_mut() {
+            Some(pairing) if pairing.expires_ms > now => {
+                if constant_eq(&hash_pin(pairing.salt.as_bytes(), &pin), &pairing.hash) {
+                    inner.pairing = None;
+                    Ok(())
+                } else {
+                    pairing.failures += 1;
+                    let remaining = PIN_ATTEMPTS.saturating_sub(pairing.failures);
+                    if remaining == 0 {
+                        inner.pairing = None;
+                        Err((429, PairingNotice::Locked))
+                    } else {
+                        Err((401, PairingNotice::Wrong(remaining)))
+                    }
+                }
             }
+            _ => {
+                inner.pairing = None;
+                Err((401, PairingNotice::NotActive))
+            }
+        };
+        if let Err((status, notice)) = matched {
             let redirect_uri = pending.redirect_uri.clone();
             inner.authorizations.insert(request_id.clone(), pending);
             return page(
-                if remaining == 0 { 429 } else { 401 },
-                &self.consent(
-                    &client,
-                    &redirect_uri,
-                    request_id,
-                    Some(remaining),
-                    remaining == 0,
-                ),
+                status,
+                &self.consent(&client, &redirect_uri, request_id, notice),
             );
         }
-        inner.failures = 0;
         inner.codes.retain(|_, code| code.expires_ms > now);
         if inner.codes.len() >= MAX_CODES
             && let Some(oldest) = inner
@@ -730,13 +777,6 @@ impl OAuthServer {
         status_only(200)
     }
 
-    fn pin_matches(&self, pin: &str) -> bool {
-        constant_eq(
-            &hash_pin(self.config.pin_salt.as_bytes(), pin),
-            &self.config.pin_hash,
-        )
-    }
-
     fn redirect(
         &self,
         redirect_uri: &str,
@@ -779,8 +819,7 @@ impl OAuthServer {
         client: &OAuthClient,
         redirect_uri: &str,
         request_id: &str,
-        remaining: Option<u32>,
-        locked: bool,
+        notice: PairingNotice,
     ) -> String {
         let name = client
             .client_name
@@ -794,31 +833,40 @@ impl OAuthServer {
             "<h1>授权远程访问 / Authorize remote access</h1>\
              <p><b>{}</b> 请求控制这台手机上的卓爱桥（DroidBridge）。<br>\
              <b>{}</b> is asking to control DroidBridge on this phone.</p>\
-             <p>授权后会返回到 / Returns to: <code>{}</code></p>",
+             <p>授权后会返回到 / Returns to: <code>{}</code></p>\
+             <p>请在手机「卓爱桥 → 智能体连接 → 远程访问」点击<b>配对新智能体</b>获取 6 位配对码。<br>\
+             Tap <b>Pair new agent</b> in DroidBridge → Agent connection → Remote access on your phone for a 6-digit code.</p>",
             escape_html(name),
             escape_html(name),
             escape_html(&destination),
         );
-        if locked {
-            html.push_str(
-                "<p class=e>PIN 错误次数过多，请 15 分钟后再试。<br>Too many wrong PINs; try again in 15 minutes.</p>",
-            );
-        } else if let Some(remaining) = remaining {
-            let _ = write!(
-                html,
-                "<p class=e>PIN 不正确，还可以再试 {remaining} 次。<br>Wrong PIN; {remaining} attempts left.</p>"
-            );
+        match notice {
+            PairingNotice::None => {}
+            PairingNotice::NotActive => {
+                html.push_str(
+                    "<p class=e>当前未开启配对或配对码已过期。请在手机点击「配对新智能体」获取新配对码后再点授权。<br>Pairing is not active or has expired. Tap 'Pair new agent' on your phone, then try again.</p>",
+                );
+            }
+            PairingNotice::Locked => {
+                html.push_str(
+                    "<p class=e>配对码错误次数过多，已自动作废。请在手机重新点击「配对新智能体」生成新配对码。<br>Too many wrong codes; this code has been invalidated. Tap 'Pair new agent' on your phone for a new code.</p>",
+                );
+            }
+            PairingNotice::Wrong(remaining) => {
+                let _ = write!(
+                    html,
+                    "<p class=e>配对码不正确，还可以再试 {remaining} 次。<br>Wrong pairing code; {remaining} attempts left.</p>"
+                );
+            }
         }
         let _ = write!(
             html,
             "<form method=post action=\"/oauth/authorize\">\
              <input type=hidden name=request value=\"{}\">\
-             <label>PIN <input type=password name=pin autocomplete=current-password autofocus{}></label>\
-             <p><button name=decision value=allow{}>授权 / Authorize</button> \
+             <label>配对码 / Pairing code <input type=text inputmode=numeric name=pin autocomplete=one-time-code autofocus></label>\
+             <p><button name=decision value=allow>授权 / Authorize</button> \
              <button name=decision value=deny>拒绝 / Deny</button></p></form>",
             escape_html(request_id),
-            if locked { " disabled" } else { "" },
-            if locked { " disabled" } else { "" },
         );
         html
     }
@@ -914,6 +962,18 @@ pub fn random_token() -> String {
     bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
     bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Uniformly random 6-digit numeric pairing code using OS entropy.
+fn random_pairing_code() -> String {
+    const BOUND: u32 = (u32::MAX / 1_000_000) * 1_000_000;
+    loop {
+        let bytes = *uuid::Uuid::new_v4().as_bytes();
+        let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if value < BOUND {
+            return format!("{:06}", value % 1_000_000);
+        }
+    }
 }
 
 pub(crate) fn token_hash(token: &str) -> String {
@@ -1117,7 +1177,7 @@ fn page(status: u16, content: &str) -> HttpReply {
          <meta name=viewport content=\"width=device-width,initial-scale=1\">\
          <title>DroidBridge</title><style>body{{font-family:sans-serif;max-width:28rem;\
          margin:2rem auto;padding:0 1rem;line-height:1.5}}input,button{{font-size:1rem;\
-         padding:.5rem}}input[type=password]{{width:100%;box-sizing:border-box}}\
+         padding:.5rem}}input[type=text],input[type=password]{{width:100%;box-sizing:border-box}}\
          .e{{color:#b3261e}}code{{word-break:break-all}}</style></head><body>{content}</body></html>"
     );
     HttpReply {
@@ -1130,7 +1190,7 @@ fn page(status: u16, content: &str) -> HttpReply {
                 "Content-Security-Policy",
                 "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'".to_owned(),
             ),
-            ("Referrer-Policy", "no-referrer".to_owned()),
+            ("Referrer-Policy", "same-origin".to_owned()),
         ],
         body: body.into_bytes(),
     }
@@ -1150,7 +1210,6 @@ mod tests {
 
     const ORIGIN: &str = "https://pad.example.xyz";
     const REDIRECT: &str = "https://client.example.com/oauth/callback";
-    const PIN: &str = "246813";
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
     #[derive(Default)]
@@ -1171,11 +1230,8 @@ mod tests {
 
     fn server() -> (OAuthServer, Arc<Memory>) {
         let memory = Arc::new(Memory::default());
-        let salt = "0123456789abcdef";
         let config = RemoteAccessConfig {
             public_origin: ORIGIN.to_owned(),
-            pin_salt: salt.to_owned(),
-            pin_hash: hash_pin(salt.as_bytes(), PIN),
         };
         let server = OAuthServer::new(config, OAuthRecords::default(), memory.clone()).unwrap();
         (server, memory)
@@ -1345,16 +1401,26 @@ mod tests {
 
         let client_id = register(&server);
         assert!(memory.committed.lock().unwrap().is_empty());
+        // Opening /oauth/authorize BEFORE tapping "Pair new agent" works seamlessly.
         let request = begin(&server, &client_id);
         assert_eq!(approve(&server, &request, "000000").status, 401);
-        let code = code_from(&approve(&server, &request, PIN));
+        let pairing = server.start_pairing();
+        assert_eq!(pairing.code.len(), 6);
+        assert!(server.pairing_expires_ms().is_some());
+        let wrong = if pairing.code == "000000" { "111111" } else { "000000" };
+        assert_eq!(approve(&server, &request, wrong).status, 401);
+        let spaced = format!("{} {}", &pairing.code[..3], &pairing.code[3..]);
+        let code = code_from(&approve(&server, &request, &spaced));
+        // Pairing code is single-use and cleared on success.
+        assert!(server.pairing_expires_ms().is_none());
 
         assert_eq!(
             exchange(&server, &client_id, &code, "x".repeat(43).as_str()).status,
             400
         );
         let request = begin(&server, &client_id);
-        let code = code_from(&approve(&server, &request, PIN));
+        let pairing = server.start_pairing();
+        let code = code_from(&approve(&server, &request, &pairing.code));
         let issued = exchange(&server, &client_id, &code, VERIFIER);
         assert_eq!(issued.status, 200);
         let tokens = json_body(&issued);
@@ -1395,15 +1461,18 @@ mod tests {
     }
 
     #[test]
-    fn five_wrong_pins_lock_authorization_and_a_denial_returns_access_denied() {
+    fn five_wrong_pins_invalidate_pairing_and_a_denial_returns_access_denied() {
         let (server, _) = server();
         let client_id = register(&server);
         let request = begin(&server, &client_id);
+        let pairing = server.start_pairing();
+        let wrong = if pairing.code == "999999" { "888888" } else { "999999" };
         for _ in 0..4 {
-            assert_eq!(approve(&server, &request, "999999").status, 401);
+            assert_eq!(approve(&server, &request, wrong).status, 401);
         }
-        assert_eq!(approve(&server, &request, "999999").status, 429);
-        assert_eq!(approve(&server, &request, PIN).status, 429);
+        assert_eq!(approve(&server, &request, wrong).status, 429);
+        assert!(server.pairing_expires_ms().is_none());
+        assert_eq!(approve(&server, &request, &pairing.code).status, 401);
 
         let request = begin(&server, &client_id);
         let denied = reply(call(
@@ -1480,7 +1549,8 @@ mod tests {
         let (server, memory) = server();
         let client_id = register(&server);
         let request = begin(&server, &client_id);
-        let code = code_from(&approve(&server, &request, PIN));
+        let pairing = server.start_pairing();
+        let code = code_from(&approve(&server, &request, &pairing.code));
         memory
             .refuse
             .store(true, std::sync::atomic::Ordering::SeqCst);

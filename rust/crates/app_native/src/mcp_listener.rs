@@ -552,7 +552,6 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     tsnet_binary: JString,
     transport: JString,
     public_url: JString,
-    pin: JString,
 ) -> jstring {
     match env
         .with_env(|owned| -> jni::errors::Result<jstring> {
@@ -562,11 +561,6 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
             let tsnet_binary = optional_path(owned, tsnet_binary)?;
             let transport_raw = transport.mutf8_chars(owned)?.to_str().into_owned();
             let public_url = public_url.mutf8_chars(owned)?.to_str().into_owned();
-            let pin = if pin.is_null() {
-                None
-            } else {
-                Some(pin.mutf8_chars(owned)?.to_str().into_owned())
-            };
             let reply = match (
                 RemoteTransport::from_wire(&transport_raw),
                 validate_port(port).and_then(|port| Ok((port, ingress_slot()?))),
@@ -575,7 +569,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                 (Some(transport), Ok((port, mut state))) => {
                     let configured = state
                         .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
-                        .configure(transport, &public_url, pin.as_deref());
+                        .configure(transport, &public_url);
                     match configured {
                         Ok(settings) => {
                             let _ = state.reconcile_listener();
@@ -590,6 +584,46 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     }
                 }
                 (_, Err(_)) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemotePair(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            initialize_host_bridge(owned)?;
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let listener_running = state.listener_running();
+                    let paired = state
+                        .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
+                        .start_pairing();
+                    match paired {
+                        Ok((settings, session)) => state
+                            .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
+                            .pairing_reply_json(settings, listener_running, port, &session)
+                            .to_string(),
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
             };
             Ok(owned.new_string(reply)?.into_raw())
         })

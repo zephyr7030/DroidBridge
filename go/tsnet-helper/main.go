@@ -293,7 +293,32 @@ func extractAuthURL(msg string) string {
 	return strings.TrimRight(fields[0], ".,;)")
 }
 
+var errNodeOSChanged = errors.New("tailscale node OS changed since last connection")
+
+func hasNodeOSChangedHealth(health []string) bool {
+	for _, entry := range health {
+		if strings.Contains(strings.ToLower(entry), "node os changed") {
+			return true
+		}
+	}
+	return false
+}
+
 func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
+	for attempt := range 2 {
+		err := runTsnetOnce(ctx, cfg, emit)
+		if errors.Is(err, errNodeOSChanged) && attempt == 0 {
+			// Migrating from 0.6.0 (GOOS=android) to GOOS=linux changes Hostinfo.OS; Tailscale
+			// control rejects the persisted node state, so reset the state dir once and re-login.
+			_ = os.RemoveAll(cfg.stateDir)
+			continue
+		}
+		return err
+	}
+	return nil
+}
+
+func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 	if err := os.MkdirAll(cfg.stateDir, 0o700); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
@@ -339,10 +364,12 @@ func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
 		return fmt.Errorf("tsnet local client: %w", err)
 	}
 
-	watchCtx, watchCancel := context.WithCancel(ctx)
-	defer watchCancel()
+	upCtx, upCancel := context.WithCancel(ctx)
+	defer upCancel()
+	var osChanged atomic.Bool
+
 	go func() {
-		watcher, err := lc.WatchIPNBus(watchCtx, ipn.NotifyInitialState)
+		watcher, err := lc.WatchIPNBus(upCtx, ipn.NotifyInitialState)
 		if err != nil {
 			return
 		}
@@ -355,17 +382,47 @@ func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
 			if n.BrowseToURL != nil && *n.BrowseToURL != "" {
 				reportAuthURL(*n.BrowseToURL)
 			}
+			if n.Health != nil {
+				if st, stErr := lc.StatusWithoutPeers(upCtx); stErr == nil && st != nil && hasNodeOSChangedHealth(st.Health) {
+					osChanged.Store(true)
+					upCancel()
+					return
+				}
+			}
 		}
 	}()
 
-	status, err := srv.Up(ctx)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-upCtx.Done():
+				return
+			case <-ticker.C:
+				qCtx, qCancel := context.WithTimeout(upCtx, 2*time.Second)
+				st, stErr := lc.StatusWithoutPeers(qCtx)
+				qCancel()
+				if stErr == nil && st != nil && hasNodeOSChangedHealth(st.Health) {
+					osChanged.Store(true)
+					upCancel()
+					return
+				}
+			}
+		}
+	}()
+
+	status, err := srv.Up(upCtx)
+	upCancel()
+	if osChanged.Load() {
+		return errNodeOSChanged
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("tsnet up: %w", err)
 	}
-	watchCancel()
 
 	if status == nil || status.Self == nil {
 		return errors.New("tailscale status missing self node")
@@ -461,6 +518,14 @@ func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
 	}()
 
 	emit.send(eventPayload{Event: "running", Mode: cfg.mode, Origin: origin})
+
+	// Proactively warm up and cache the Let's Encrypt certificate in the background so the
+	// first external MCP/OAuth client connection does not time out waiting on DNS-01 issuance.
+	go func() {
+		certCtx, certCancel := context.WithTimeout(ctx, 90*time.Second)
+		defer certCancel()
+		_, _, _ = lc.CertPair(certCtx, dnsName)
+	}()
 
 	select {
 	case <-ctx.Done():
