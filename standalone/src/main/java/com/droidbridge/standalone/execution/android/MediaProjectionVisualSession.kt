@@ -13,6 +13,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -37,7 +38,9 @@ internal class MediaProjectionVisualController(
     private val validatesFence: (String, Long, String) -> Boolean,
     private val setForeground: (Boolean) -> Unit,
 ) {
-    private val componentGeneration = AtomicLong(1)
+    // The registry outlives this Service, so a recreated controller must start above every
+    // generation its predecessor registered, as the accessibility service's does.
+    private val componentGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos().coerceAtLeast(1))
     private val slot = ProjectionSessionSlot<MediaProjectionVisualSession>()
 
     @Synchronized
@@ -58,13 +61,14 @@ internal class MediaProjectionVisualController(
             return
         }
         val generation = componentGeneration.incrementAndGet()
+        var created: MediaProjectionVisualSession? = null
         val session = try {
             MediaProjectionVisualSession.create(
                 projection = projection,
                 display = display,
                 encoder = encoder,
-                onStopped = ::stop,
-            )
+                onStopped = { stopped(created) },
+            ).also { created = it }
         } catch (_: Exception) {
             runCatching { projection.stop() }
             setForeground(false)
@@ -83,7 +87,7 @@ internal class MediaProjectionVisualController(
                         executor = MediaProjectionVisualAdapter(
                             session,
                             validatesFence,
-                            onFatal = ::stop,
+                            onFatal = { stopped(session) },
                         ),
                         primitives = setOf(AndroidPrimitive.MediaProjectionCapture),
                     ),
@@ -95,6 +99,13 @@ internal class MediaProjectionVisualController(
             removed?.close()
             setForeground(false)
         }
+    }
+
+    /** A late stop of a session that was already replaced never ends its successor. */
+    @Synchronized
+    private fun stopped(session: MediaProjectionVisualSession?) {
+        if (session != null && slot.current() !== session) return
+        stop()
     }
 
     @Synchronized

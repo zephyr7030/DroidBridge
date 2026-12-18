@@ -146,6 +146,7 @@ struct PortState {
     transform_sources: Vec<&'static str>,
     stale_interaction: bool,
     fatal_hierarchy: bool,
+    node_text: Option<String>,
 }
 
 impl Default for FixtureVisualPort {
@@ -159,6 +160,7 @@ impl Default for FixtureVisualPort {
                 transform_sources: Vec::new(),
                 stale_interaction: false,
                 fatal_hierarchy: false,
+                node_text: None,
             })),
         }
     }
@@ -187,6 +189,10 @@ impl FixtureVisualPort {
 
     fn fail_hierarchy_without_cleanup_proof(&self) {
         self.state.lock().unwrap().fatal_hierarchy = true;
+    }
+
+    fn show_text(&self, text: Option<&str>) {
+        self.state.lock().unwrap().node_text = text.map(str::to_owned);
     }
 }
 
@@ -285,9 +291,15 @@ impl VisualPrimitivePort for FixtureVisualPort {
                 package: Some("com.android.settings".to_owned()),
                 activity: None,
             }),
-            nodes: vec![node(
-                accessibility.then(|| format!("dbnode:{}:1", observation_id.as_str())),
-            )],
+            nodes: vec![VisualNode {
+                text: Some(
+                    state
+                        .node_text
+                        .clone()
+                        .unwrap_or_else(|| "Settings".to_owned()),
+                ),
+                ..node(accessibility.then(|| format!("dbnode:{}:1", observation_id.as_str())))
+            }],
             truncated: false,
             proof: if accessibility {
                 VisualSceneProof::Accessibility {
@@ -1206,4 +1218,108 @@ async fn i8_vis_lease_lapses_without_use_and_is_renewed_by_use() {
     assert_eq!(lapsed["outcome"], "success", "{lapsed}");
     let gone = submit(&core, 64, key_back(Some(&lease)), NOW_MS + 2_001).await;
     assert_eq!(gone["error"]["code"], "STALE_REFERENCE", "{gone}");
+}
+
+/// A boot clock whose sleeps wait until the test releases them.
+struct HeldClock {
+    boot_ms: std::sync::atomic::AtomicU64,
+    sleeps: std::sync::atomic::AtomicU64,
+    gate: tokio::sync::Semaphore,
+}
+
+impl runtime::AutomationClock for HeldClock {
+    fn boot_millis(&self) -> Result<u64, DomainError> {
+        Ok(self.boot_ms.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn sleep<'a>(&'a self, duration_ms: u64) -> PortFuture<'a, Result<(), DomainError>> {
+        Box::pin(async move {
+            self.sleeps
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.gate.acquire().await.unwrap().forget();
+            self.boot_ms
+                .fetch_add(duration_ms, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    fn wall(&self) -> Result<(String, u64), DomainError> {
+        Ok((TIMESTAMP.to_owned(), NOW_MS))
+    }
+}
+
+#[tokio::test]
+async fn i8_vis_cancelling_an_element_wait_never_acts_on_the_element_that_appears() {
+    let (core, port) = core(CapabilityState::Unavailable, CapabilityState::Available);
+    port.show_text(Some("Loading"));
+    let saved = submit(
+        &core,
+        20,
+        serde_json::json!({
+            "tool": "automation",
+            "action": "save",
+            "input": {
+                "name": "element",
+                "enabled": true,
+                "trigger": {"type": "interval", "every_ms": 60_000},
+                "action": {"type": "call", "tool": "visual", "action": "element", "args": {
+                    "operation": "tap", "by": "text", "value": "Settings", "wait_ms": 30_000,
+                }},
+            },
+        }),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(saved["outcome"], "success", "{saved}");
+    let automation_id = UuidV4::parse(
+        saved["result"]["automation_id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+    .unwrap();
+    let execution = match core
+        .admit_due_automation(&automation_id, "2026-09-13T00:01:00.000Z".to_owned())
+        .await
+        .unwrap()
+    {
+        runtime::AutomationAdmission::Admitted(execution) => *execution,
+        other => panic!("expected admission, got {other:?}"),
+    };
+    let task_id = execution.summary.task_id.clone();
+    let clock = Arc::new(HeldClock {
+        boot_ms: std::sync::atomic::AtomicU64::new(1_000),
+        sleeps: std::sync::atomic::AtomicU64::new(0),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let run = {
+        let core = core.clone();
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move { core.run_automation_execution(execution, &*clock).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while clock.sleeps.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the element step waits for its element");
+
+    // The element appears exactly as the owner cancels the wait.
+    port.show_text(None);
+    let cancelled = submit(
+        &core,
+        21,
+        serde_json::json!({"tool": "task_control", "action": "cancel", "input": {"task_id": task_id}}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(cancelled["result"]["cancel_requested"], true, "{cancelled}");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .expect("cancellation wakes the element wait")
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.state, contract::AutomationExecutionState::Cancelled);
+    assert!(port.interactions().is_empty(), "{:?}", port.interactions());
 }

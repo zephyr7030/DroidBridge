@@ -37,6 +37,7 @@ class I12_UpdateManagerTest {
         properties.getProperty("apk_signer_sha256"),
         properties.getProperty("release_key_id"),
         Base64.getEncoder().encodeToString(File("../tools/fixtures/release/manifest-test-public-key.der").readBytes()),
+        "arm64-v8a",
     )
 
     /** Serves the signed fixture manifest and fixed artifact bytes; records every requested URL. */

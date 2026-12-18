@@ -330,6 +330,17 @@ fun RemoteAccessRoute(
                     }
                 }
                 if (!editing) {
+                    // The form shows its own; out of it, a refused switch, pairing, revoke or clear
+                    // is reported here.
+                    state.error?.let { error ->
+                        item {
+                            Text(
+                                stringResource(errorLabel(error)),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 16.dp).testTag("remote:error"),
+                            )
+                        }
+                    }
                     item {
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.remote_transport_section)) },

@@ -23,8 +23,9 @@ use std::{
 
 const REMOTE_FILE: &str = "remote.json";
 const SCHEMA_VERSION: u32 = 1;
-/// Room for the approved clients and grants the authorization server keeps at most.
-const MAX_REMOTE_BYTES: u64 = 64 * 1024;
+/// The bound `remote.json` is both read and written under, so no commit leaves a file the next
+/// read refuses; ordinary clients stay far below it, and a commit past it is refused instead.
+const MAX_REMOTE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -482,10 +483,11 @@ impl RemoteAccessManager {
     pub fn clear(&mut self) -> Result<(), &'static str> {
         self.tsnet = None;
         self.tsnet_start_error = None;
-        self.store.clear().map_err(|_| "IO_ERROR")?;
-        clear_tsnet_state(self.store.base()).map_err(|_| "IO_ERROR")?;
+        let cleared = self.store.clear();
+        // The running server answers only for what is still stored, whichever removal failed.
         self.reconcile();
-        Ok(())
+        cleared.map_err(|_| "IO_ERROR")?;
+        clear_tsnet_state(self.store.base()).map_err(|_| "IO_ERROR")
     }
 
     pub fn settings_json(&self, listener_running: bool, port: u16) -> Value {
@@ -652,6 +654,12 @@ fn read_bounded<T: for<'de> Deserialize<'de>>(
 fn write_owner_only<T: Serialize>(base: &Path, name: &str, value: &T) -> Result<(), DomainError> {
     let body = serde_json::to_vec(value)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "settings encoding failed"))?;
+    if body.len() as u64 > MAX_REMOTE_BYTES {
+        return Err(DomainError::new(
+            ErrorCode::ResourceLimit,
+            "settings exceed their bound",
+        ));
+    }
     let temporary = base.join(format!(".{name}.tmp"));
     let target = base.join(name);
     let mut options = fs::OpenOptions::new();
@@ -750,6 +758,45 @@ mod tests {
         );
         store.clear().unwrap();
         assert_eq!(store.read().unwrap(), None);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn records_past_the_read_bound_are_refused_and_the_last_commit_stays_readable() {
+        let (store, base) = temp_store("bound");
+        let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
+        settings.enabled = true;
+        store.commit(&settings).unwrap();
+        let records = store.records_persistence(settings.config());
+        let oversized = OAuthRecords {
+            clients: (0..600)
+                .map(|index| OAuthClient {
+                    client_id: format!("client-{index}"),
+                    client_name: None,
+                    redirect_uris: vec![format!("https://client.example/{}", "p".repeat(2_000))],
+                    registered_ms: 1,
+                })
+                .collect(),
+            ..OAuthRecords::default()
+        };
+        assert!(records.commit(&oversized).is_err());
+        assert_eq!(store.read().unwrap(), Some(settings));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_failed_clear_never_leaves_the_old_server_answering() {
+        let (store, base) = temp_store("clear");
+        let mut manager = RemoteAccessManager::new(store);
+        manager
+            .configure(RemoteTransport::External, "https://pad.example.xyz")
+            .unwrap();
+        assert!(manager.reconcile().is_some());
+        // A file where the Tailscale state directory belongs cannot be removed as a directory.
+        fs::write(base.join("tsnet"), b"").unwrap();
+
+        assert_eq!(manager.clear(), Err("IO_ERROR"));
+        assert!(manager.active_server().is_none());
         fs::remove_dir_all(base).unwrap();
     }
 

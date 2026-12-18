@@ -27,13 +27,17 @@ class I12_ReleaseManifestTest {
     private val signature = File(fixture, "release.json.sig").readBytes()
     private val testPublicKey = File("../tools/fixtures/release/manifest-test-public-key.der").readBytes()
 
-    private fun config(publicKeyBase64: String = Base64.getEncoder().encodeToString(testPublicKey)) = ReleaseConfig.from(
+    private fun config(
+        publicKeyBase64: String = Base64.getEncoder().encodeToString(testPublicKey),
+        abi: String = "arm64-v8a",
+    ) = ReleaseConfig.from(
         properties.getProperty("github_owner"),
         properties.getProperty("github_repo"),
         properties.getProperty("manifest_url"),
         properties.getProperty("apk_signer_sha256"),
         properties.getProperty("release_key_id"),
         publicKeyBase64,
+        abi,
     ) as ReleaseConfig.Configured
 
     private fun signWithTestKey(bytes: ByteArray): ByteArray {
@@ -61,6 +65,21 @@ class I12_ReleaseManifestTest {
         assertEquals("droidbridge-0.1.0-arm64-v8a.apk", manifest.apk.name)
         assertEquals("https://github.com/zephyr7030/DroidBridge/releases/download/apk-v0.1.0/droidbridge-0.1.0-arm64-v8a.apk", manifest.apk.url)
         assertTrue(ReleaseManifests.HEX64.matches(manifest.apk.sha256))
+    }
+
+    @Test
+    fun I12_G01_eachAbiReadsItsOwnManifestAndRefusesAnotherAbisApk() {
+        assertEquals("arm64-v8a", ReleaseConfig.installedAbi("/data/app/~~a/com.droidbridge.standalone-b/lib/arm64"))
+        assertEquals("x86_64", ReleaseConfig.installedAbi("/data/app/~~a/com.droidbridge.standalone-b/lib/x86_64"))
+        assertEquals(properties.getProperty("manifest_url"), config().abiManifestUrl)
+        val x86 = config(abi = "x86_64")
+        assertEquals(
+            "https://github.com/zephyr7030/DroidBridge/releases/latest/download/release-x86_64.json",
+            x86.abiManifestUrl,
+        )
+        assertEquals("droidbridge-0.1.0-x86_64.apk", x86.apkName("0.1.0"))
+        // The arm64-v8a manifest names the arm64-v8a APK, which an x86_64 install never takes.
+        assertThrows(ReleaseRejected::class.java) { ReleaseManifests.verify(x86, manifestBytes, signature) }
     }
 
     @Test
@@ -120,11 +139,23 @@ class I12_ReleaseManifestTest {
     fun I12_G01_releaseConfigurationAndHostsAreClosed() {
         assertSame(
             ReleaseConfig.Unconfigured,
-            ReleaseConfig.from("UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED"),
+            ReleaseConfig.from("UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "UNCONFIGURED", "arm64-v8a"),
         )
         assertSame(
             ReleaseConfig.Unconfigured,
-            ReleaseConfig.from("zephyr7030", "DroidBridge", "https://example.com/release.json", "0".repeat(64), "p256-x", properties.getProperty("release_public_key_base64")),
+            ReleaseConfig.from("zephyr7030", "DroidBridge", "https://example.com/release.json", "0".repeat(64), "p256-x", properties.getProperty("release_public_key_base64"), "arm64-v8a"),
+        )
+        assertSame(
+            ReleaseConfig.Unconfigured,
+            ReleaseConfig.from(
+                properties.getProperty("github_owner"),
+                properties.getProperty("github_repo"),
+                properties.getProperty("manifest_url"),
+                properties.getProperty("apk_signer_sha256"),
+                properties.getProperty("release_key_id"),
+                properties.getProperty("release_public_key_base64"),
+                "armeabi-v7a",
+            ),
         )
         assertTrue(ReleaseManifests.allowedUrl("https://release-assets.githubusercontent.com/a/b"))
         assertFalse(ReleaseManifests.allowedUrl("http://github.com/a"))

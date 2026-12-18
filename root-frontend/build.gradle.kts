@@ -173,8 +173,10 @@ val buildMagiskTsnet by tasks.registering(Exec::class) {
     val outFile = tsnetBinary.get().asFile
     outputs.file(tsnetBinary)
     doFirst { outFile.parentFile.mkdirs() }
+    // No VCS stamp: the binary must depend only on the declared inputs, or an up-to-date
+    // check reuses one that names an earlier commit.
     commandLine(
-        goExecutable, "build", "-mod=readonly", "-trimpath",
+        goExecutable, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
         "-tags", tsnetBuildTags,
         "-ldflags=-s -w -buildid=",
         "-o", outFile.absolutePath,

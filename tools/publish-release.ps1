@@ -31,7 +31,8 @@ $moduleTag = "magisk-v$version"
 $dist = Join-Path $root "build/release/$version-signed"
 $apkDist = Join-Path $dist 'apk'
 $moduleDist = Join-Path $dist 'magisk'
-$apkFiles = @("droidbridge-$version-arm64-v8a.apk", "droidbridge-$version-x86_64.apk", 'release.json', 'release.json.sig', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
+$apkFiles = @("droidbridge-$version-arm64-v8a.apk", "droidbridge-$version-x86_64.apk", 'release.json', 'release.json.sig',
+    'release-x86_64.json', 'release-x86_64.json.sig', 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
 $moduleFiles = @("droidbridge-magisk-$version.zip", 'THIRD_PARTY_NOTICES.txt', 'SHA256SUMS.txt')
 
 # 1. The signed artifacts are this revision's, complete and still verifiable.
@@ -143,10 +144,12 @@ if ($Prerelease) {
     Write-Output "RESULT PASS publish-release ${version} (prerelease): $releases/$apkTag, $releases/$moduleTag, public $publicRevision"
     return
 }
-$latest = Join-Path $check 'latest-release.json'
-Invoke-WebRequest -UseBasicParsing -OutFile $latest "https://github.com/$repository/releases/latest/download/release.json"
-if ((Get-FileHash $latest).Hash -ne (Get-FileHash (Join-Path $apkDist 'release.json')).Hash) { Fail 'the App update check reads this release.json' }
-Pass 'releases/latest/download/release.json is this release'
+foreach ($manifestName in 'release.json', 'release-x86_64.json') {
+    $latest = Join-Path $check "latest-$manifestName"
+    Invoke-WebRequest -UseBasicParsing -OutFile $latest "https://github.com/$repository/releases/latest/download/$manifestName"
+    if ((Get-FileHash $latest).Hash -ne (Get-FileHash (Join-Path $apkDist $manifestName)).Hash) { Fail "the App update check reads this $manifestName" }
+    Pass "releases/latest/download/$manifestName is this release"
+}
 # raw.githubusercontent.com caches for a few minutes, so the new updateJson may take a moment.
 $update = Join-Path $check 'update.json'
 $deadline = (Get-Date).AddMinutes(6)

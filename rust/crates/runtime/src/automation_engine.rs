@@ -333,6 +333,9 @@ where
                 // A failed command still reports how it exited.
                 TaskState::Failed if snapshot.result.is_some() => return Ok(snapshot),
                 TaskState::Failed | TaskState::Cancelled | TaskState::Interrupted => {
+                    if snapshot.state == TaskState::Interrupted {
+                        self.cleanup_unverified = true;
+                    }
                     return Err(DomainError::new(
                         snapshot
                             .error
@@ -424,8 +427,8 @@ where
                     if index > 0 {
                         // The editor a press focused takes a moment to accept text.
                         self.clock.sleep(FOCUS_SETTLE_MS).await?;
-                        self.checkpoint()?;
                     }
+                    self.checkpoint()?;
                     let input = serde_json::to_value(interaction).map_err(|_| {
                         DomainError::new(
                             ErrorCode::InternalError,
@@ -463,7 +466,7 @@ where
             result = self.clock.sleep(wait) => result?,
             () = self.cancellation.requested() => {}
         }
-        Ok(())
+        self.checkpoint()
     }
 }
 
@@ -477,6 +480,13 @@ where
     K: AutomationClock,
 {
     fn checkpoint(&mut self) -> Result<(), DomainError> {
+        // A child whose cleanup is unverified may still be acting; no step policy continues past it.
+        if self.cleanup_unverified {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "Automation child Task cleanup was not verified",
+            ));
+        }
         if self.cancellation.is_requested() {
             return Err(DomainError::new(
                 ErrorCode::Cancelled,

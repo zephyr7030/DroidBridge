@@ -22,8 +22,9 @@ import kotlinx.serialization.json.put
 
 /** When a template Automation runs. Every variant maps to exactly one saved trigger. */
 sealed interface PlanTrigger {
-    data class Daily(val time: LocalTime) : PlanTrigger
-    data class Weekly(val days: Set<DayOfWeek>, val time: LocalTime) : PlanTrigger
+    /** A saved schedule keeps its own start date; a new one starts on the day it is saved. */
+    data class Daily(val time: LocalTime, val start: LocalDate? = null) : PlanTrigger
+    data class Weekly(val days: Set<DayOfWeek>, val time: LocalTime, val start: LocalDate? = null) : PlanTrigger
     data class Every(val minutes: Long) : PlanTrigger
     data class Once(val at: LocalDateTime) : PlanTrigger
     data object RuntimeStarted : PlanTrigger
@@ -106,8 +107,8 @@ object AutomationPlans {
         })
     }
 
-    fun decode(automation: JsonObject): AutomationPlan? {
-        val trigger = decodeTrigger(automation.obj("trigger") ?: return null) ?: return null
+    fun decode(automation: JsonObject, zone: ZoneId = ZoneId.systemDefault()): AutomationPlan? {
+        val trigger = decodeTrigger(automation.obj("trigger") ?: return null, zone) ?: return null
         val action = automation.obj("action") ?: return null
         val nodes = if (action.str("type") == "sequence") {
             (action["children"] as? JsonArray)?.map { it as? JsonObject ?: return null } ?: return null
@@ -127,13 +128,13 @@ object AutomationPlans {
         when (trigger) {
             is PlanTrigger.Daily -> {
                 put("type", "rrule")
-                put("rrule", rrule(today, trigger.time, "FREQ=DAILY"))
+                put("rrule", rrule(trigger.start ?: today, trigger.time, "FREQ=DAILY"))
                 put("timezone", zone.id)
             }
             is PlanTrigger.Weekly -> {
                 put("type", "rrule")
                 val days = DayOfWeek.entries.filter { it in trigger.days }.joinToString(",") { it.rruleDay() }
-                put("rrule", rrule(today, trigger.time, "FREQ=WEEKLY;BYDAY=$days"))
+                put("rrule", rrule(trigger.start ?: today, trigger.time, "FREQ=WEEKLY;BYDAY=$days"))
                 put("timezone", zone.id)
             }
             is PlanTrigger.Every -> {
@@ -156,16 +157,17 @@ object AutomationPlans {
         }
     }
 
-    fun decodeTrigger(trigger: JsonObject): PlanTrigger? = when (trigger.str("type")) {
+    /** A schedule kept in another zone than the device's is not one the template can show. */
+    fun decodeTrigger(trigger: JsonObject, zone: ZoneId = ZoneId.systemDefault()): PlanTrigger? = when (trigger.str("type")) {
         "interval" -> trigger.long("every_ms")?.takeIf { it % 60_000 == 0L }?.let { PlanTrigger.Every(it / 60_000) }
         "at" -> trigger.str("at")?.let { at ->
             try {
-                PlanTrigger.Once(OffsetDateTime.parse(at).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime())
+                PlanTrigger.Once(OffsetDateTime.parse(at).atZoneSameInstant(zone).toLocalDateTime())
             } catch (_: DateTimeParseException) {
                 null
             }
         }
-        "rrule" -> decodeRrule(trigger.str("rrule") ?: "")
+        "rrule" -> decodeRrule(trigger.str("rrule") ?: "").takeIf { trigger.str("timezone") == zone.id }
         "event" -> when (trigger.str("name")) {
             RUNTIME_READY -> PlanTrigger.RuntimeStarted.takeIf { trigger["match"] == null }
             NETWORK_CHANGED -> {
@@ -191,16 +193,21 @@ object AutomationPlans {
         if (lines.size != 2) return null
         val start = lines[0].removePrefix("DTSTART:").takeIf { it != lines[0] } ?: return null
         val rule = lines[1].removePrefix("RRULE:").takeIf { it != lines[1] } ?: return null
-        val time = try {
-            LocalDateTime.parse(start, DTSTART).toLocalTime()
+        val first = try {
+            LocalDateTime.parse(start, DTSTART)
         } catch (_: DateTimeParseException) {
             return null
         }
+        val time = first.toLocalTime()
         if (time.second != 0) return null
-        if (rule == "FREQ=DAILY") return PlanTrigger.Daily(time)
+        if (rule == "FREQ=DAILY") return PlanTrigger.Daily(time, first.toLocalDate())
         val days = rule.removePrefix("FREQ=WEEKLY;BYDAY=").takeIf { it != rule } ?: return null
         val parsed = days.split(',').map { token -> DayOfWeek.entries.firstOrNull { it.rruleDay() == token } ?: return null }
-        return if (parsed.isEmpty() || parsed.toSet().size != parsed.size) null else PlanTrigger.Weekly(parsed.toSet(), time)
+        return if (parsed.isEmpty() || parsed.toSet().size != parsed.size) {
+            null
+        } else {
+            PlanTrigger.Weekly(parsed.toSet(), time, first.toLocalDate())
+        }
     }
 
     private fun encodeStep(step: PlanStep): JsonObject = when (step) {

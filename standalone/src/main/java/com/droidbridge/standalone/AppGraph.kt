@@ -48,6 +48,7 @@ class AppGraph(application: Application) {
             BuildConfig.APK_SIGNER_SHA256,
             BuildConfig.RELEASE_KEY_ID,
             BuildConfig.RELEASE_PUBLIC_KEY_BASE64,
+            ReleaseConfig.installedAbi(application.applicationInfo.nativeLibraryDir),
         ),
         installedVersionCode = application.packageManager.getPackageInfo(application.packageName, 0).longVersionCode,
         cacheRoot = updateCache,

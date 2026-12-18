@@ -755,9 +755,10 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     let cleared = state
                         .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
                         .clear();
+                    // A partly failed clear has already stopped what it removed.
+                    let _ = state.reconcile_listener();
                     match cleared {
                         Ok(()) => {
-                            let _ = state.reconcile_listener();
                             let listener_running = state.listener_running();
                             state
                                 .ensure_remote(&base_dir, port, &product_version, tsnet_binary)

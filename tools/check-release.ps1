@@ -165,7 +165,9 @@ Pass 'every third-party component requiring attribution appears in the generated
 # 8. The standalone release: manifest, signature, checksums and full verification.
 $publishedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
 Native 'manifest' { java tools/ReleaseTool.java manifest $version $publishedAt $apkDist }
-Native 'manifest signature' { java tools/ReleaseTool.java sign (Join-Path $apkDist 'release.json') $manifestKey (Join-Path $apkDist 'release.json.sig') }
+foreach ($manifestName in 'release.json', 'release-x86_64.json') {
+    Native "$manifestName signature" { java tools/ReleaseTool.java sign (Join-Path $apkDist $manifestName) $manifestKey (Join-Path $apkDist "$manifestName.sig") }
+}
 Native 'APK checksums' { java tools/ReleaseTool.java sums $apkDist $version apk }
 Native 'verify-release' { java tools/ReleaseTool.java verify-release $apkDist $version $Mode }
 

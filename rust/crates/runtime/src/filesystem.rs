@@ -2268,20 +2268,13 @@ fn primitive_publish_path<P: FilesystemPrimitivePort>(
     }
     let sync_error = primitive_sync_rename(primitives, execution, source, destination).err();
     if destination_exists
-        && let Err(cleanup_error) = primitive_remove_path(primitives, execution, source, true, None)
+        && primitive_remove_path(primitives, execution, source, true, None).is_err()
     {
-        let rollback = primitives
-            .rename_atomic(execution, source, destination, true)
-            .and_then(|()| primitive_sync_rename(primitives, execution, source, destination));
-        return if rollback.is_ok() {
-            Err(cleanup_error)
-        } else {
-            cleanup_claim.mark_cleanup_unverified();
-            Err(DomainError::new(
-                ErrorCode::IoError,
-                "filesystem replacement cleanup and rollback failed",
-            ))
-        };
+        // A removal that failed part way has already destroyed part of the displaced entry, so
+        // exchanging it back could only restore a damaged copy: the publication stands, and what
+        // is left of the displaced entry at `source` is cleanup this execution could not verify.
+        cleanup_claim.mark_cleanup_unverified();
+        return Err(displaced_cleanup_error());
     }
     sync_error.map_or(Ok(()), Err)
 }
@@ -5066,19 +5059,20 @@ fn publish_renamed_path(
             };
         }
     }
-    if destination_exists && let Err(cleanup_error) = remove_path(source, true) {
-        let rollback = renameat_with(CWD, source, CWD, destination, RenameFlags::EXCHANGE);
-        return if rollback.is_ok() {
-            Err(cleanup_error)
-        } else {
-            Err(DomainError::new(
-                ErrorCode::IoError,
-                "filesystem replacement cleanup and rollback failed",
-            ))
-        };
+    if destination_exists && remove_path(source, true).is_err() {
+        // As in the primitive publication: a part-way removal is never exchanged back.
+        return Err(displaced_cleanup_error());
     }
     sync_parent(source)?;
     sync_parent(destination)
+}
+
+/// The publication replaced the destination, but the displaced old entry was not fully removed.
+fn displaced_cleanup_error() -> DomainError {
+    DomainError::new(
+        ErrorCode::IoError,
+        "filesystem replacement was published but the displaced entry was not fully removed",
+    )
 }
 
 #[cfg(not(unix))]

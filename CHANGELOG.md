@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.6.5
+
+### English
+- Cancelling an automation while it waits for an element no longer taps it; scheduling and remote access recover better from storage errors.
+- x86_64 devices now update to the x86_64 APK (coming from 0.6.4 or earlier, install 0.6.5 once by hand).
+- Editing a daily or weekly automation keeps its start date; the remote access page shows failed actions.
+
+### 中文
+- 自动化等待元素时取消，不会再点下去；存储出错后调度和远程连接恢复得更可靠。
+- x86_64 设备的应用内更新改为下载 x86_64 安装包（从 0.6.4 及更早版本升级需手动安装一次 0.6.5）。
+- 编辑每日/每周自动化会保留原起始日期；远程连接页能看到操作失败的提示。
+
 ## 0.6.4
 
 ### English

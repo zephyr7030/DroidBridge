@@ -13,7 +13,7 @@ use chrono::DateTime;
 use contract::{AutomationId, ErrorCode, ScalarValue};
 use domain::DomainError;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -47,6 +47,9 @@ pub struct AutomationScheduler<P, A, E, C, H, K> {
     core: RuntimeCore<P, A, E, C, H>,
     clock: Arc<K>,
     runtime_ready_published: AtomicBool,
+    /// The `runtime.ready` candidates this instance already admitted, busy-dropped or rejected,
+    /// so a publication retried after a failed commit never admits one of them twice.
+    runtime_ready_seen: StdMutex<HashSet<AutomationId>>,
     busy_dropped: AtomicU64,
     rejected: AtomicU64,
     network_events_unavailable: StdMutex<Option<DomainError>>,
@@ -67,6 +70,7 @@ where
             core,
             clock,
             runtime_ready_published: AtomicBool::new(false),
+            runtime_ready_seen: StdMutex::new(HashSet::new()),
             busy_dropped: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             network_events_unavailable: StdMutex::new(None),
@@ -157,6 +161,8 @@ where
         // After a failed canonical write, each pass first proves the store takes writes again;
         // until it does the pass fails and the loop's backoff paces the next probe.
         self.core.recover_store().await?;
+        // Until it is whole, `runtime.ready` is retried with every pass like any other admission.
+        self.publish_runtime_ready().await?;
         // Requested runs need no time wake: the request itself is the canonical change.
         self.admit_requested_runs().await?;
         if let Some(projection) = projection {
@@ -198,9 +204,11 @@ where
         Ok(())
     }
 
-    /// Publishes `runtime.ready:{host,host_generation}` once for this ready Runtime instance.
+    /// Publishes `runtime.ready:{host,host_generation}` once for this ready Runtime instance. A
+    /// publication that fails part way is repeated by the next call for the candidates it did not
+    /// reach; it counts as published only once every candidate was decided.
     pub async fn publish_runtime_ready(&self) -> Result<usize, DomainError> {
-        if self.runtime_ready_published.swap(true, Ordering::AcqRel) {
+        if self.runtime_ready_published.load(Ordering::Acquire) {
             return Ok(0);
         }
         let capability = self.core.capability_snapshot()?;
@@ -223,7 +231,40 @@ where
                 ScalarValue::Integer(generation),
             ),
         ]);
-        self.admit_event(RUNTIME_READY_EVENT, facts).await
+        let (timestamp, _) = self.clock.wall()?;
+        let mut admitted = 0;
+        for automation_id in self
+            .core
+            .event_automation_candidates(RUNTIME_READY_EVENT, &facts)
+            .await?
+        {
+            if self.ready_seen().contains(&automation_id) {
+                continue;
+            }
+            let admission = self
+                .core
+                .admit_event_automation(
+                    &automation_id,
+                    RUNTIME_READY_EVENT,
+                    &facts,
+                    timestamp.clone(),
+                )
+                .await?;
+            if matches!(admission, AutomationAdmission::Admitted(_)) {
+                admitted += 1;
+            }
+            self.ready_seen().insert(automation_id);
+            self.start(admission);
+        }
+        self.runtime_ready_published.store(true, Ordering::Release);
+        self.ready_seen().clear();
+        Ok(admitted)
+    }
+
+    fn ready_seen(&self) -> std::sync::MutexGuard<'_, HashSet<AutomationId>> {
+        self.runtime_ready_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Admits `network.default_changed` Automations for one delivered default-network change.
@@ -267,11 +308,11 @@ where
     ) -> Result<usize, DomainError> {
         let (timestamp, _) = self.clock.wall()?;
         let mut admitted = 0;
-        for admission in self
-            .core
-            .admit_event_automations(event, facts, timestamp)
-            .await?
-        {
+        for automation_id in self.core.event_automation_candidates(event, &facts).await? {
+            let admission = self
+                .core
+                .admit_event_automation(&automation_id, event, &facts, timestamp.clone())
+                .await?;
             if matches!(admission, AutomationAdmission::Admitted(_)) {
                 admitted += 1;
             }

@@ -826,7 +826,6 @@ fn spawn_automation_scheduler(
     );
     async_runtime.spawn(async move {
         let ended = async {
-            scheduler.publish_runtime_ready().await?;
             if wake_alarm_ready {
                 let wake = RealtimeAlarmWake::new()?;
                 scheduler.run(&wake).await

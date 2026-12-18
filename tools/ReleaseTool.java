@@ -44,7 +44,8 @@ import java.util.zip.ZipOutputStream;
  *   --i0-probe
  *   check-config                                   fail unless all six release values are provisioned and valid
  *   module-zip STAGING_DIR OUT_ZIP                 deterministic Magisk ZIP
- *   manifest VERSION PUBLISHED_AT DIST_DIR         canonical DIST_DIR/release.json from the final APK
+ *   manifest VERSION PUBLISHED_AT DIST_DIR         canonical DIST_DIR/release.json (arm64-v8a) and
+ *                                                  release-x86_64.json, one per APK ABI
  *   sign RELEASE_JSON PKCS8_PEM OUT_SIG            SHA256withECDSA over the exact manifest bytes
  *   sums DIST_DIR VERSION apk|magisk               DIST_DIR/SHA256SUMS.txt over that release's fixed files
  *   update-json VERSION OUT                        canonical Magisk updateJson for the module release
@@ -253,6 +254,20 @@ public final class ReleaseTool {
         return "droidbridge-" + version + "-x86_64.apk";
     }
 
+    /**
+     * The APK ABIs, each with its own signed manifest. release.json stays the arm64-v8a one in the
+     * exact shape every App before 0.6.5 accepts, so their updates keep working.
+     */
+    private static final List<String> ABIS = List.of("arm64-v8a", "x86_64");
+
+    private static String apkName(String version, String abi) {
+        return "droidbridge-" + version + "-" + abi + ".apk";
+    }
+
+    private static String manifestName(String abi) {
+        return "arm64-v8a".equals(abi) ? "release.json" : "release-" + abi + ".json";
+    }
+
     private static String moduleName(String version) {
         return "droidbridge-magisk-" + version + ".zip";
     }
@@ -264,7 +279,8 @@ public final class ReleaseTool {
     /** The fixed, sorted file set one edition's release publishes besides SHA256SUMS.txt. */
     private static List<String> releaseFiles(String version, String edition) {
         List<String> names = new ArrayList<>(switch (edition) {
-            case "apk" -> List.of(apkName(version), apkX86_64Name(version), "release.json", "release.json.sig", "THIRD_PARTY_NOTICES.txt");
+            case "apk" -> List.of(apkName(version), apkX86_64Name(version), "release.json", "release.json.sig",
+                    "release-x86_64.json", "release-x86_64.json.sig", "THIRD_PARTY_NOTICES.txt");
             case "magisk" -> List.of(moduleName(version), "THIRD_PARTY_NOTICES.txt");
             default -> throw new IllegalStateException("edition must be apk or magisk");
         });
@@ -347,9 +363,15 @@ public final class ReleaseTool {
         provenance.put("apk_signer_sha256", config.apkSignerSha256());
         provenance.put("release_key_id", config.releaseKeyId());
 
-        Map<String, Object> artifacts = new LinkedHashMap<>();
-        artifacts.put("apk", artifact(dist, apkName(version), config.releaseBase(version)));
+        for (String abi : ABIS) {
+            Map<String, Object> artifacts = new LinkedHashMap<>();
+            artifacts.put("apk", artifact(dist, apkName(version, abi), config.releaseBase(version)));
+            writeManifest(dist.resolve(manifestName(abi)), version, code, publishedAt, provenance, artifacts, config);
+        }
+    }
 
+    private static void writeManifest(Path out, String version, long code, String publishedAt,
+            Map<String, Object> provenance, Map<String, Object> artifacts, ReleaseConfig config) throws IOException {
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("schema_version", 1L);
         manifest.put("channel", "stable");
@@ -366,8 +388,8 @@ public final class ReleaseTool {
         StringBuilder json = new StringBuilder();
         writeJson(json, manifest);
         json.append('\n');
-        Files.writeString(dist.resolve("release.json"), json, StandardCharsets.UTF_8);
-        System.out.println("wrote " + dist.resolve("release.json"));
+        Files.writeString(out, json, StandardCharsets.UTF_8);
+        System.out.println("wrote " + out);
     }
 
     private static Map<String, Object> artifact(Path dist, String name, String base) throws IOException {
@@ -459,10 +481,10 @@ public final class ReleaseTool {
         }
     }
 
-    private static void verifyRelease(Path dist, String version, Mode mode) throws Exception {
+    private static void verifyManifest(Path dist, String version, Mode mode, String abi) throws Exception {
         ReleaseConfig config = ReleaseConfig.provisioned(loadConfig());
-        byte[] manifestBytes = Files.readAllBytes(dist.resolve("release.json"));
-        byte[] signature = Files.readAllBytes(dist.resolve("release.json.sig"));
+        byte[] manifestBytes = Files.readAllBytes(dist.resolve(manifestName(abi)));
+        byte[] signature = Files.readAllBytes(dist.resolve(manifestName(abi) + ".sig"));
         byte[] testKey = Files.readAllBytes(TEST_PUBLIC_KEY);
         byte[] trusted = mode == Mode.SIGNED ? config.publicKey() : testKey;
         if (mode == Mode.SIGNED && Arrays.equals(config.publicKey(), testKey)) {
@@ -502,7 +524,12 @@ public final class ReleaseTool {
         check(config.releaseKeyId().equals(provenance.get("release_key_id")), "provenance release_key_id matches configuration");
 
         Map<String, Object> artifacts = objectOf(manifest.get("artifacts"), List.of("apk"), "artifacts");
-        verifyArtifact(dist, objectOf(artifacts.get("apk"), ARTIFACT_KEYS, "apk"), apkName(version), config.releaseBase(version));
+        verifyArtifact(dist, objectOf(artifacts.get("apk"), ARTIFACT_KEYS, "apk"), apkName(version, abi), config.releaseBase(version));
+        System.out.println("PASS " + manifestName(abi) + " names the " + abi + " APK");
+    }
+
+    private static void verifyRelease(Path dist, String version, Mode mode) throws Exception {
+        for (String abi : ABIS) verifyManifest(dist, version, mode, abi);
         verifySums(dist, releaseFiles(version, "apk"));
 
         Path apk = dist.resolve(apkName(version));

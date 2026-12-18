@@ -410,9 +410,11 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     }
 
     pub(crate) fn remote_clear(&mut self) -> Value {
-        match self.remote.clear() {
+        let cleared = self.remote.clear();
+        // A partly failed clear has already stopped what it removed.
+        self.reconcile_listener();
+        match cleared {
             Ok(()) => {
-                self.reconcile_listener();
                 self.remote
                     .status_json(None, self.listener_running(), self.port)
             }

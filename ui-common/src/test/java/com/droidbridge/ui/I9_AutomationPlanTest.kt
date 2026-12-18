@@ -57,14 +57,36 @@ class I9_AutomationPlanTest {
         )
         triggers.forEach { trigger ->
             val plan = AutomationPlan("morning", true, trigger, steps)
-            val decoded = AutomationPlans.decode(saved(plan))
-            if (trigger is PlanTrigger.Once) {
+            val decoded = AutomationPlans.decode(saved(plan), zone)
+            when (trigger) {
                 // A one-off time is stored as an instant and read back in the device zone.
-                assertEquals(plan.copy(trigger = decoded!!.trigger), decoded)
-            } else {
-                assertEquals(plan, decoded)
+                is PlanTrigger.Once -> assertEquals(plan.copy(trigger = decoded!!.trigger), decoded)
+                // A new schedule starts on the day it is saved and keeps that date from then on.
+                is PlanTrigger.Daily -> assertEquals(plan.copy(trigger = trigger.copy(start = today)), decoded)
+                is PlanTrigger.Weekly -> assertEquals(plan.copy(trigger = trigger.copy(start = today)), decoded)
+                else -> assertEquals(plan, decoded)
             }
         }
+    }
+
+    @Test
+    fun editingASavedScheduleKeepsItsStartDateAndAnotherZoneIsNotEdited() {
+        val stored = JsonObject(
+            saved(AutomationPlan("later", true, PlanTrigger.Daily(LocalTime.of(8, 0)), emptyList())) +
+                ("trigger" to Json.parseToJsonElement(
+                    """{"type":"rrule","rrule":"DTSTART:20261201T080000\nRRULE:FREQ=DAILY","timezone":"Asia/Shanghai"}""",
+                )),
+        )
+        val plan = AutomationPlans.decode(stored, zone)!!
+        val renamed = AutomationPlans.encode(plan.copy(name = "renamed"), zone, today)
+        assertEquals(stored.getValue("trigger"), renamed.getValue("trigger"))
+
+        val elsewhere = JsonObject(
+            stored + ("trigger" to Json.parseToJsonElement(
+                """{"type":"rrule","rrule":"DTSTART:20261201T080000\nRRULE:FREQ=DAILY","timezone":"America/New_York"}""",
+            )),
+        )
+        assertEquals(null, AutomationPlans.decode(elsewhere, zone))
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.droidbridge.standalone.runtimehost
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.ServiceConnection
@@ -172,8 +173,9 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
 }
 
 /**
- * Boot, package-replacement, time and timezone broadcasts only reload the owner/store and
- * reconcile the APK-hosted alarm from canonical due truth (S-LIFE-004); no tool side effect runs.
+ * Boot, package-replacement, time, timezone and exact-alarm grant broadcasts only reload the
+ * owner/store and reconcile the APK-hosted alarm from canonical due truth (S-LIFE-004); no tool
+ * side effect runs. A grant needs it because revoking the permission cancelled the armed alarm.
  */
 class RuntimeReconcileReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -187,6 +189,7 @@ class RuntimeReconcileReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
         )
     }
 }

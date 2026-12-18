@@ -197,8 +197,10 @@ fun registerTsnetBuild(taskName: String, abi: String, goOs: String, goArch: Stri
         val outFile = outProvider.get().asFile
         outputs.file(outProvider)
         doFirst { outFile.parentFile.mkdirs() }
+        // No VCS stamp: the binary must depend only on the declared inputs, or an up-to-date
+        // check reuses one that names an earlier commit.
         commandLine(
-            goExecutable, "build", "-mod=readonly", "-trimpath",
+            goExecutable, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
             "-tags", tsnetBuildTags,
             "-ldflags=-s -w -buildid=",
             "-o", outFile.absolutePath,

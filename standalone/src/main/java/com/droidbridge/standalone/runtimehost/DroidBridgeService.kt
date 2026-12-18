@@ -240,11 +240,15 @@ class DroidBridgeService : Service() {
         override fun resetRuntimeData(): String {
             verifyCaller()
             val reply = hostController.resetRuntimeData()
-            if (runCatching { JSONObject(reply).optBoolean("reset", false) }.getOrDefault(false)) {
-                this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
+            // Remote access is Runtime data too: a reset that could not clear it did not finish.
+            val finished = if (runCatching { JSONObject(reply).optBoolean("reset", false) }.getOrDefault(false)) {
+                val remote = this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
+                if (runCatching { JSONObject(remote).has("error") }.getOrDefault(true)) remote else reply
+            } else {
+                reply
             }
             publishHint(PROJECTION_CONTEXT)
-            return reply
+            return finished
         }
 
         override fun getUpdateMaintenance(): String {

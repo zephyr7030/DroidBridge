@@ -44,6 +44,7 @@ class I12_UpdateMaintenanceControllerTest {
         signer,
         properties.getProperty("release_key_id"),
         Base64.getEncoder().encodeToString(File("../tools/fixtures/release/manifest-test-public-key.der").readBytes()),
+        "arm64-v8a",
     )
     private val base = Files.createTempDirectory("canonical").toFile()
     private val cache = Files.createTempDirectory("updates").toFile()

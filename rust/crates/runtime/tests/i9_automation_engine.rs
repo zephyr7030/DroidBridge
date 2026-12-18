@@ -368,6 +368,57 @@ async fn i9_g09_budget_expiry_cancels_the_awaited_child_task_before_settling() {
 }
 
 #[tokio::test]
+async fn i9_child_task_with_unverified_cleanup_interrupts_even_a_continuing_step() {
+    let (core, persistence, executions) = make_core();
+    let mut call = command_call(true);
+    call["on_failure"] = json!("continue");
+    let execution = admitted(
+        &core,
+        json!({"type": "sequence", "children": [
+            call,
+            {"type": "set_state", "key": "after_child", "value": true},
+        ]}),
+    )
+    .await;
+    executions.push(Ok(ExecutionCompletion {
+        fence: fence(),
+        capability_generation: APP_GENERATION,
+        outcome: ExecutionOutcome::Failed {
+            error: contract::PublicError {
+                code: ErrorCode::ExecutionFailed,
+                operation: "command.run".to_owned(),
+                retryable: false,
+                message: None,
+                capability: None,
+                details: None,
+            },
+            encoded_bytes: 16,
+        },
+        cleanup_verified: false,
+    }));
+
+    let summary = tokio::time::timeout(
+        Duration::from_secs(10),
+        core.run_automation_execution(execution, &FakeClock::at(DUE)),
+    )
+    .await
+    .expect("the run loop settles once its child settles")
+    .unwrap();
+
+    // The child settled on its own as Interrupted: the step's continue policy cannot turn the
+    // unverified cleanup into a completed run, and no later step runs.
+    assert_eq!(summary.state, AutomationExecutionState::Interrupted);
+    let stored = persistence.snapshot();
+    let child = stored
+        .tasks
+        .iter()
+        .find(|task| task.state() == TaskState::Interrupted)
+        .expect("the child Task settled as Interrupted");
+    assert!(child.lifecycle.is_terminal());
+    assert!(stored.automations[0].automation.state.is_empty());
+}
+
+#[tokio::test]
 async fn i9_g08_cancelling_a_running_execution_stops_before_its_next_action() {
     let (core, persistence, _) = make_core();
     let execution = admitted(

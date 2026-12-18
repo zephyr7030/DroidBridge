@@ -418,11 +418,7 @@ fn spawn_automation_scheduler(
         }),
     );
     async_runtime.spawn(async move {
-        let ended = async {
-            scheduler.publish_runtime_ready().await?;
-            scheduler.run(wake.as_ref()).await
-        }
-        .await;
+        let ended = scheduler.run(wake.as_ref()).await;
         if let Err(error) = ended {
             // The fault file is the last channel a detached scheduler has; if it cannot be
             // written either, the stopped scheduler still leaves persisted dues unchanged.

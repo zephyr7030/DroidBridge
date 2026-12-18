@@ -3346,3 +3346,37 @@ fn event_automation(name: &str, r#match: Option<BTreeMap<String, ScalarValue>>) 
         updated_at: TIMESTAMP.to_owned(),
     }
 }
+
+#[test]
+fn i8_net_tls_probe_ends_within_its_timeout_however_slowly_the_peer_answers() {
+    // A peer that answers the ClientHello with a handshake record one byte at a time: every
+    // single read finishes quickly, so only a budget for the whole handshake ends the probe.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            if let Ok((mut socket, _)) = listener.accept() {
+                let mut buffer = [0u8; 1_024];
+                let _ = socket.read(&mut buffer);
+                let _ = socket.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]);
+                while !stop.load(std::sync::atomic::Ordering::SeqCst)
+                    && socket.write_all(&[0x02]).is_ok()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        })
+    };
+    let started = std::time::Instant::now();
+    let tls = network_tls_probe("127.0.0.1", port, None, 500).unwrap();
+    let elapsed = started.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    server.join().unwrap();
+    let NetworkDiagnoseResult::Tls { outcome, .. } = tls else {
+        panic!("the tls probe answered another test");
+    };
+    assert_eq!(outcome, DiagnosticOutcome::Timeout);
+    assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+}

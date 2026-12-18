@@ -1979,6 +1979,126 @@ async fn i8_fs_g01_shizuku_move_cannot_replace_a_directory_without_recursive_del
     assert_eq!(fs::read(destination.join("keep.txt")).unwrap(), b"keep");
 }
 
+/// Removes everything but `locked.txt`, as a removal that fails part way through a tree does.
+#[derive(Clone, Copy)]
+struct PartialRemovalPrimitivePort;
+
+impl FilesystemPrimitivePort for PartialRemovalPrimitivePort {
+    fn lstat(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<FilesystemPrimitiveMetadata, domain::DomainError> {
+        FixturePrimitivePort.lstat(execution, path)
+    }
+
+    fn open_read(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<fs::File, domain::DomainError> {
+        FixturePrimitivePort.open_read(execution, path)
+    }
+
+    fn read_directory(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+        cookie: u64,
+        limit: usize,
+    ) -> Result<runtime::FilesystemPrimitiveDirectoryPage, domain::DomainError> {
+        let mut page = FixturePrimitivePort.read_directory(execution, path, cookie, limit)?;
+        // The locked entry comes last, so the entries before it are already gone when it fails.
+        page.names.sort_by_key(|name| name == "locked.txt");
+        Ok(page)
+    }
+
+    fn access_write_search(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), domain::DomainError> {
+        FixturePrimitivePort.access_write_search(execution, path)
+    }
+
+    fn rename_atomic(
+        &self,
+        execution: &AdmittedExecution,
+        source: &Path,
+        destination: &Path,
+        exchange: bool,
+    ) -> Result<(), domain::DomainError> {
+        FixturePrimitivePort.rename_atomic(execution, source, destination, exchange)
+    }
+
+    fn fsync_directory(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), domain::DomainError> {
+        FixturePrimitivePort.fsync_directory(execution, path)
+    }
+
+    fn unlink(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), domain::DomainError> {
+        if path.file_name().is_some_and(|name| name == "locked.txt") {
+            return Err(domain::DomainError::new(
+                contract::ErrorCode::PermissionDenied,
+                "fixture entry is locked",
+            ));
+        }
+        FixturePrimitivePort.unlink(execution, path)
+    }
+}
+
+#[tokio::test]
+async fn i8_fs_g01_shizuku_replacement_never_restores_a_partly_removed_destination() {
+    let fixture = Fixture::new("shizuku-partial-removal");
+    let source = fixture.root.join("new");
+    let destination = fixture.root.join("old");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("fresh.txt"), b"fresh").unwrap();
+    fs::create_dir(&destination).unwrap();
+    for name in ["a.txt", "b.txt", "locked.txt"] {
+        fs::write(destination.join(name), name).unwrap();
+    }
+    let snapshot = capability(RuntimeHost::ApkRuntime);
+    let surface = NativeFilesystemExecutionSurface::new(
+        fixture.root.clone(),
+        FakeArtifacts::default(),
+        FakeCapabilities::new(snapshot.clone()),
+        ProviderToken::AppNative,
+    )
+    .with_primitives(PartialRemovalPrimitivePort);
+
+    let failure = surface
+        .claim_and_start(shizuku_execution(
+            &snapshot,
+            88,
+            None,
+            FilesystemCall::Manage(FilesystemManageInput::Move {
+                source: fixture.target("new"),
+                destination: fixture.target("old"),
+                recursive: true,
+                overwrite: true,
+            }),
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.error.code, contract::ErrorCode::IoError);
+    assert!(!failure.cleanup_verified, "{}", failure.error.reason);
+    // The publication stands: the destination is the moved tree, not the damaged old one.
+    assert_eq!(fs::read(destination.join("fresh.txt")).unwrap(), b"fresh");
+    assert!(!destination.join("locked.txt").exists());
+    // What is left of the displaced tree is reported, not exchanged back.
+    assert!(source.join("locked.txt").exists());
+    assert!(!source.join("a.txt").exists());
+}
+
 #[tokio::test]
 async fn i8_fs_g01_shizuku_replacement_rolls_back_when_destination_identity_changes() {
     let fixture = Fixture::new("shizuku-replacement-race");

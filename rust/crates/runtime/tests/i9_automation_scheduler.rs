@@ -405,7 +405,7 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
     .await;
 
     let unregistered = core
-        .admit_event_automations("visual.window_changed", BTreeMap::new(), at_minutes(1))
+        .event_automation_candidates("visual.window_changed", &BTreeMap::new())
         .await
         .unwrap_err();
     assert_eq!(unregistered.code, ErrorCode::InvalidArgument);
@@ -447,6 +447,38 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
 }
 
 #[tokio::test]
+async fn i9_runtime_ready_that_fails_part_way_starts_what_it_admitted_and_retries_the_rest() {
+    let (core, persistence) = make_core();
+    let event = json!({"type": "event", "name": "runtime.ready"});
+    let first = save(&core, 1, "first", true, event.clone()).await;
+    let second = save(&core, 2, "second", true, event).await;
+    let scheduler = AutomationScheduler::new(core.clone(), ManualClock::at(&at_minutes(1)));
+
+    // The first admission commits; the second one's commit fails.
+    persistence.unwritable_after(1);
+    let failed = scheduler.publish_runtime_ready().await.unwrap_err();
+    assert_eq!(failed.code, ErrorCode::IoError);
+    let owners = |persistence: &FakePersistence| {
+        persistence
+            .snapshot()
+            .automation_executions
+            .iter()
+            .map(|execution| execution.automation_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owners(&persistence), vec![first.clone()]);
+
+    persistence.set_unwritable(false);
+    core.recover_store().await.unwrap();
+    // Only the candidate the failed publication did not reach is admitted now, and the
+    // first one, started at once, settles on its own.
+    assert_eq!(scheduler.publish_runtime_ready().await.unwrap(), 1);
+    assert_eq!(scheduler.publish_runtime_ready().await.unwrap(), 0);
+    settled(&persistence, 2).await;
+    assert_eq!(owners(&persistence), vec![first, second]);
+}
+
+#[tokio::test]
 async fn i9_g08_busy_event_arrivals_are_dropped_not_queued() {
     let (core, persistence) = make_core();
     let wifi = save(
@@ -461,14 +493,17 @@ async fn i9_g08_busy_event_arrivals_are_dropped_not_queued() {
         "transport".to_owned(),
         ScalarValue::String("wifi".to_owned()),
     )]);
+    assert_eq!(
+        core.event_automation_candidates("network.default_changed", &facts)
+            .await
+            .unwrap(),
+        vec![wifi.clone()]
+    );
     let first = core
-        .admit_event_automations("network.default_changed", facts.clone(), at_minutes(1))
+        .admit_event_automation(&wifi, "network.default_changed", &facts, at_minutes(1))
         .await
         .unwrap();
-    assert!(matches!(
-        first.as_slice(),
-        [AutomationAdmission::Admitted(_)]
-    ));
+    assert!(matches!(first, AutomationAdmission::Admitted(_)));
 
     let scheduler = AutomationScheduler::new(core.clone(), ManualClock::at(&at_minutes(2)));
     let busy = NetworkDefaultChangedEvent::new(None, Some("wifi".to_owned()));

@@ -114,7 +114,7 @@ internal class UpdateMaintenanceController(
     fun installApk(updateId: String): String = reply("validate_install") {
         val record = current(updateId)
         if (record.phase != MaintenancePhase.Prepared) refuse(INVALID_ARGUMENT, "APK install is legal only from prepared")
-        val apk = cachedFile(record.targetVersion, apkName(record.targetVersion))
+        val apk = cachedFile(record.targetVersion, configured().apkName(record.targetVersion))
         if (!matches(apk, record.targetApkSize, record.targetApkSha256)) refuse(INVALID_ARGUMENT, "verified APK is no longer cached")
         installWithPackageInstaller(record, apk, this)
     }
@@ -170,7 +170,10 @@ internal class UpdateMaintenanceController(
     /** Maintenance operations and cache cleanup share the same executor and record observation. */
     fun cleanupDownloads() {
         val record = store.read()
-        val referenced = record?.let { setOf(cachedFile(it.targetVersion, apkName(it.targetVersion))) } ?: emptySet()
+        val configured = config as? ReleaseConfig.Configured
+        val referenced = record?.let { recorded ->
+            configured?.let { setOf(cachedFile(recorded.targetVersion, it.apkName(recorded.targetVersion))) }
+        } ?: emptySet()
         cleanupUpdateCache(cacheRoot, referenced, nowMillis())
     }
 
@@ -318,8 +321,6 @@ internal class UpdateMaintenanceController(
         if (!matches(file, artifact.size, artifact.sha256)) refuse(INVALID_ARGUMENT, "${artifact.name} is not a verified download")
         return file
     }
-
-    private fun apkName(version: String) = "droidbridge-$version-arm64-v8a.apk"
 
     private fun cachedFile(version: String, name: String) = File(File(cacheRoot, version), name)
 

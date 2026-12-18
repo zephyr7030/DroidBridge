@@ -129,10 +129,8 @@ internal class RemoteAccessController(
         }
         val reply = native.configure(baseDir, port, productVersion, tsnetBinary, transport, publicUrl)
             ?: IO_ERROR
-        val active = isActiveReply(reply)
-        val nowEnabled = native.isEnabled(baseDir)
-        if (!active) foreground(false)
-        enabledObserver?.invoke(nowEnabled)
+        if (!activeAfter(reply)) foreground(false)
+        enabledObserver?.invoke(native.isEnabled(baseDir))
         reply
     }
 
@@ -150,13 +148,12 @@ internal class RemoteAccessController(
                 return FGS_START_REJECTED
             }
             val reply = native.setEnabled(baseDir, port, productVersion, tsnetBinary, true) ?: IO_ERROR
-            val active = isActiveReply(reply)
-            if (!active) foreground(false)
+            if (!activeAfter(reply)) foreground(false)
             enabledObserver?.invoke(native.isEnabled(baseDir))
             reply
         } else {
             val reply = native.setEnabled(baseDir, port, productVersion, tsnetBinary, false) ?: IO_ERROR
-            foreground(false)
+            if (!activeAfter(reply)) foreground(false)
             enabledObserver?.invoke(native.isEnabled(baseDir))
             reply
         }
@@ -170,8 +167,8 @@ internal class RemoteAccessController(
     fun clear(foreground: (Boolean) -> Unit): String = synchronized(lock) {
         ensureDirectory()
         val reply = native.clear(baseDir, port, productVersion, tsnetBinary) ?: IO_ERROR
-        foreground(false)
-        enabledObserver?.invoke(false)
+        if (!activeAfter(reply)) foreground(false)
+        enabledObserver?.invoke(native.isEnabled(baseDir))
         reply
     }
 
@@ -198,6 +195,16 @@ internal class RemoteAccessController(
     }
 
     private fun ensureDirectory(): Boolean = directory.isDirectory || directory.mkdirs()
+
+    /**
+     * Whether remote access still runs after an operation. A refused operation changed nothing it
+     * reports, so its error reply is no status: the service's current one is read back instead.
+     */
+    private fun activeAfter(reply: String): Boolean {
+        val failed = runCatching { "error" in Json.parseToJsonElement(reply).jsonObject }.getOrDefault(true)
+        val status = if (failed) native.settings(baseDir, port, productVersion, tsnetBinary) ?: return false else reply
+        return isActiveReply(status)
+    }
 
     private fun isActiveReply(reply: String): Boolean = runCatching {
         Json.parseToJsonElement(reply).jsonObject["state"]?.jsonPrimitive?.content in ACTIVE_STATES

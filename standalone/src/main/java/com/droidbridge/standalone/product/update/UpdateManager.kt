@@ -128,10 +128,10 @@ class UpdateManager(
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = atStage("fetch_manifest") {
-                    transport.get(configured.manifestUrl, ReleaseManifests.MAX_METADATA_BYTES.toLong()) { it.readBytes() }
+                    transport.get(configured.abiManifestUrl, ReleaseManifests.MAX_METADATA_BYTES.toLong()) { it.readBytes() }
                 }
                 val signature = atStage("fetch_signature") {
-                    transport.get(configured.manifestUrl + ".sig", ReleaseManifests.MAX_METADATA_BYTES.toLong()) { it.readBytes() }
+                    transport.get(configured.abiManifestUrl + ".sig", ReleaseManifests.MAX_METADATA_BYTES.toLong()) { it.readBytes() }
                 }
                 atStage("verify_manifest") {
                     UpdateCheck.Checked(

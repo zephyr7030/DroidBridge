@@ -191,39 +191,42 @@ where
         .await
     }
 
-    /// Admits one execution for every enabled Automation of a registered v1 event whose exact
-    /// matches accept `facts`, each in its own commit; busy Automations drop the arrival.
-    pub async fn admit_event_automations(
+    /// The enabled Automations of a registered v1 event whose exact matches accept `facts`.
+    pub async fn event_automation_candidates(
         &self,
         event: &str,
-        facts: BTreeMap<String, ScalarValue>,
-        timestamp: String,
-    ) -> Result<Vec<AutomationAdmission>, DomainError> {
+        facts: &BTreeMap<String, ScalarValue>,
+    ) -> Result<Vec<AutomationId>, DomainError> {
         if !AUTOMATION_EVENT_NAMES.contains(&event) {
             return Err(DomainError::invalid(
                 "Automation event is not a registered v1 event",
             ));
         }
-        let candidates = self
-            .read_state(|state| {
-                Ok(state
-                    .automations
-                    .iter()
-                    .filter(|record| accepts_event(record, event, &facts))
-                    .map(|record| record.automation.automation_id.clone())
-                    .collect::<Vec<_>>())
-            })
-            .await?;
-        let mut admissions = Vec::with_capacity(candidates.len());
-        for automation_id in candidates {
-            admissions.push(
-                self.state_transition(|state, capability| {
-                    admit_event(state, capability, &automation_id, event, &facts, &timestamp)
-                })
-                .await?,
-            );
-        }
-        Ok(admissions)
+        self.read_state(|state| {
+            Ok(state
+                .automations
+                .iter()
+                .filter(|record| accepts_event(record, event, facts))
+                .map(|record| record.automation.automation_id.clone())
+                .collect::<Vec<_>>())
+        })
+        .await
+    }
+
+    /// Admits one execution of one event candidate in its own commit; a busy Automation drops
+    /// the arrival. The caller starts each admitted execution before admitting the next, so a
+    /// later failed commit can never strand one that is already persisted as queued.
+    pub async fn admit_event_automation(
+        &self,
+        automation_id: &AutomationId,
+        event: &str,
+        facts: &BTreeMap<String, ScalarValue>,
+        timestamp: String,
+    ) -> Result<AutomationAdmission, DomainError> {
+        self.state_transition(|state, capability| {
+            admit_event(state, capability, automation_id, event, facts, &timestamp)
+        })
+        .await
     }
 }
 

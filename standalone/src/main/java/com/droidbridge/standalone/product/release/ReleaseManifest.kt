@@ -28,7 +28,14 @@ sealed interface ReleaseConfig {
         val apkSignerSha256: String,
         val releaseKeyId: String,
         val publicKey: PublicKey,
+        /** The ABI of the installed APK: each one has its own signed manifest and APK. */
+        val abi: String,
     ) : ReleaseConfig {
+        /** release.json is the arm64-v8a manifest, in the shape every earlier App reads. */
+        val abiManifestUrl: String =
+            if (abi == ARM64) manifestUrl else manifestUrl.removeSuffix("release.json") + "release-$abi.json"
+
+        fun apkName(version: String) = "droidbridge-$version-$abi.apk"
         fun releaseBase(version: String) = "https://github.com/$owner/$repository/releases/download/apk-v$version/"
         fun notesUrl(version: String) = "https://github.com/$owner/$repository/releases/tag/apk-v$version"
     }
@@ -37,6 +44,17 @@ sealed interface ReleaseConfig {
         private const val UNCONFIGURED = "UNCONFIGURED"
         private val REPO_PART = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
         private val KEY_ID = Regex("[a-z0-9][a-z0-9-]{0,63}")
+        private const val ARM64 = "arm64-v8a"
+        private val ABIS = setOf(ARM64, "x86_64")
+
+        /**
+         * The ABI the package manager installed, named by the directory it extracts native code
+         * into (`lib/arm64`, `lib/x86_64`): one APK carries one ABI, so this is the APK's own.
+         */
+        fun installedAbi(nativeLibraryDir: String): String = when (val dir = File(nativeLibraryDir).name) {
+            "arm64" -> ARM64
+            else -> dir
+        }
 
         /** Any sentinel or malformed value makes the whole configuration unavailable. */
         fun from(
@@ -46,14 +64,16 @@ sealed interface ReleaseConfig {
             apkSignerSha256: String,
             releaseKeyId: String,
             publicKeyBase64: String,
+            abi: String,
         ): ReleaseConfig {
             val values = listOf(owner, repository, manifestUrl, apkSignerSha256, releaseKeyId, publicKeyBase64)
             if (values.any { it == UNCONFIGURED }) return Unconfigured
             if (!REPO_PART.matches(owner) || !REPO_PART.matches(repository)) return Unconfigured
             if (manifestUrl != "https://github.com/$owner/$repository/releases/latest/download/release.json") return Unconfigured
             if (!ReleaseManifests.HEX64.matches(apkSignerSha256) || !KEY_ID.matches(releaseKeyId)) return Unconfigured
+            if (abi !in ABIS) return Unconfigured
             val key = runCatching { p256(Base64.getDecoder().decode(publicKeyBase64)) }.getOrNull() ?: return Unconfigured
-            return Configured(owner, repository, manifestUrl, apkSignerSha256, releaseKeyId, key)
+            return Configured(owner, repository, manifestUrl, apkSignerSha256, releaseKeyId, key, abi)
         }
 
         internal fun p256(spki: ByteArray): PublicKey {
@@ -175,7 +195,7 @@ object ReleaseManifests {
             version = version,
             versionCode = versionCode,
             publishedAt = publishedAt,
-            apk = artifact(artifacts.getValue("apk"), "droidbridge-$version-arm64-v8a.apk", base),
+            apk = artifact(artifacts.getValue("apk"), config.apkName(version), base),
             releaseNotesUrl = notes,
         )
     }

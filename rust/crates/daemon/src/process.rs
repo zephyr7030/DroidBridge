@@ -474,10 +474,12 @@ impl Daemon {
         if let Err(error) = reset {
             return error_payload(&error);
         }
-        let _ = self.ingress().remote_clear();
+        let remote = self.ingress().remote_clear();
         slot.failures = 0;
         self.activate(&mut slot);
         match &slot.failure {
+            // Remote access is Runtime data too: a reset that could not clear it did not finish.
+            None if remote.get("error").is_some() => remote,
             None => json!({"reset": true}),
             Some(error) => error_payload(error),
         }

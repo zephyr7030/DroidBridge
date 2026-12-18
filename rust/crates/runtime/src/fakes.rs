@@ -16,6 +16,7 @@ use tokio::sync::Semaphore;
 pub struct FakePersistence {
     state: Arc<Mutex<RuntimeState>>,
     unwritable: Arc<std::sync::atomic::AtomicBool>,
+    commits_before_unwritable: Arc<Mutex<Option<u64>>>,
 }
 
 impl FakePersistence {
@@ -23,6 +24,7 @@ impl FakePersistence {
         Self {
             state: Arc::new(Mutex::new(state)),
             unwritable: Arc::default(),
+            commits_before_unwritable: Arc::default(),
         }
     }
 
@@ -34,6 +36,14 @@ impl FakePersistence {
     pub fn set_unwritable(&self, unwritable: bool) {
         self.unwritable
             .store(unwritable, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Lets `commits` more commits through, then turns the store unwritable.
+    pub fn unwritable_after(&self, commits: u64) {
+        *self
+            .commits_before_unwritable
+            .lock()
+            .expect("fake store fault lock") = Some(commits);
     }
 }
 
@@ -52,6 +62,20 @@ impl PersistencePort for FakePersistence {
         expected_revision: u64,
         candidate: RuntimeState,
     ) -> Result<(), DomainError> {
+        {
+            let mut armed = self
+                .commits_before_unwritable
+                .lock()
+                .expect("fake store fault lock");
+            match armed.as_mut() {
+                Some(0) => {
+                    *armed = None;
+                    self.set_unwritable(true);
+                }
+                Some(left) => *left -= 1,
+                None => {}
+            }
+        }
         if self.unwritable.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(DomainError::new(
                 ErrorCode::IoError,

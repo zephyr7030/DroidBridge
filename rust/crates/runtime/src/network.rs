@@ -2954,7 +2954,8 @@ pub fn network_dns_probe(name: &str, record_type: DnsRecordType) -> NetworkDiagn
 
 pub fn network_tcp_probe(host: &str, port: u16, timeout_ms: u64) -> NetworkDiagnoseResult {
     let started = Instant::now();
-    let (outcome, remote_ip) = match connect_first(host, port, Duration::from_millis(timeout_ms)) {
+    let deadline = started + Duration::from_millis(timeout_ms);
+    let (outcome, remote_ip) = match connect_first(host, port, deadline) {
         Ok(stream) => (DiagnosticOutcome::Success, peer_ip(&stream)),
         Err(outcome) => (outcome, None),
     };
@@ -2979,19 +2980,16 @@ pub fn network_tls_probe(
     let name = server_name.unwrap_or(host).to_owned();
     let target = rustls::pki_types::ServerName::try_from(name.clone())
         .map_err(|_| DomainError::invalid("network.diagnose tls server name is invalid"))?;
-    let timeout = Duration::from_millis(timeout_ms);
-    let (outcome, remote_ip, certificate_verified) = match connect_first(host, port, timeout) {
+    let deadline = started + Duration::from_millis(timeout_ms);
+    let (outcome, remote_ip, certificate_verified) = match connect_first(host, port, deadline) {
         Err(outcome) => (outcome, None, false),
-        Ok(socket) => {
+        Ok(mut socket) => {
             let remote_ip = peer_ip(&socket);
-            let _ = socket.set_read_timeout(Some(timeout));
-            let _ = socket.set_write_timeout(Some(timeout));
-            let connection = rustls::ClientConnection::new(network_tls_client_config(), target)
+            let mut connection = rustls::ClientConnection::new(network_tls_client_config(), target)
                 .map_err(|_| DomainError::invalid("network.diagnose tls server name is invalid"))?;
-            let mut stream = rustls::StreamOwned::new(connection, socket);
-            match stream.conn.complete_io(&mut stream.sock) {
-                Ok(_) => (DiagnosticOutcome::Success, remote_ip, true),
-                Err(error) => (tls_failure(&error), remote_ip, false),
+            match handshake_within(&mut connection, &mut socket, deadline) {
+                Ok(()) => (DiagnosticOutcome::Success, remote_ip, true),
+                Err(outcome) => (outcome, remote_ip, false),
             }
         }
     };
@@ -3017,11 +3015,71 @@ fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ()> {
         .map_err(|_| ())
 }
 
+/// Resolves within the probe budget. The platform resolver blocks, so it runs on its own thread,
+/// which a lapsed budget leaves to finish on its own.
+fn resolve_within(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<Vec<SocketAddr>, DiagnosticOutcome> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let owned = host.to_owned();
+    std::thread::Builder::new()
+        .name("droidbridge-resolve".to_owned())
+        .spawn(move || {
+            let _ = sender.send(resolve(&owned, port));
+        })
+        .map_err(|_| DiagnosticOutcome::DnsError)?;
+    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(addresses)) => Ok(addresses),
+        Ok(Err(())) => Err(DiagnosticOutcome::DnsError),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(DiagnosticOutcome::Timeout),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(DiagnosticOutcome::DnsError),
+    }
+}
+
+/// Drives the TLS handshake with every read and write bounded by what is left of the probe
+/// budget, so the handshake as a whole ends by `deadline`.
+fn handshake_within(
+    connection: &mut rustls::ClientConnection,
+    socket: &mut TcpStream,
+    deadline: Instant,
+) -> Result<(), DiagnosticOutcome> {
+    while connection.is_handshaking() || connection.wants_write() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DiagnosticOutcome::Timeout);
+        }
+        socket
+            .set_read_timeout(Some(remaining))
+            .and_then(|()| socket.set_write_timeout(Some(remaining)))
+            .map_err(|_| DiagnosticOutcome::TlsError)?;
+        if connection.wants_write() {
+            connection
+                .write_tls(socket)
+                .map_err(|error| tls_failure(&error))?;
+        } else if connection.wants_read() {
+            if connection
+                .read_tls(socket)
+                .map_err(|error| tls_failure(&error))?
+                == 0
+            {
+                return Err(DiagnosticOutcome::TlsError);
+            }
+            connection
+                .process_new_packets()
+                .map_err(|_| DiagnosticOutcome::TlsError)?;
+        } else {
+            return Err(DiagnosticOutcome::TlsError);
+        }
+    }
+    Ok(())
+}
+
 /// One candidate address at a time inside the single probe budget, in the platform
 /// resolver's own preference order, so a probe can never outlive its stated timeout.
-fn connect_first(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, DiagnosticOutcome> {
-    let deadline = Instant::now() + timeout;
-    let addresses = resolve(host, port).map_err(|()| DiagnosticOutcome::DnsError)?;
+fn connect_first(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, DiagnosticOutcome> {
+    let addresses = resolve_within(host, port, deadline)?;
     let mut failure = None;
     for address in addresses {
         let remaining = deadline.saturating_duration_since(Instant::now());
