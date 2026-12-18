@@ -159,7 +159,12 @@ pub enum ContextCall {
     Status(ContextStatusInput),
     #[serde(rename = "catalog")]
     Catalog(ContextCatalogInput),
+    #[serde(rename = "diagnostics")]
+    Diagnostics(ContextDiagnosticsInput),
 }
+#[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextDiagnosticsInput {}
 #[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextStatusInput {
@@ -214,6 +219,60 @@ pub struct ContextStatusCompact {
     pub device: DeviceCompact,
     pub runtime: RuntimeStatus,
     pub capabilities: EffectiveCapabilities,
+    pub product: ProductStatus,
+}
+/// DroidBridge itself: the installed version, the newest signed release once one was checked, and
+/// where its source and issue tracker are.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductStatus {
+    pub version: String,
+    /// Absent until the Runtime has verified the signed release manifest; it checks at most every
+    /// few hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_release: Option<LatestRelease>,
+    pub source_url: String,
+    pub issues_url: String,
+}
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LatestRelease {
+    pub version: String,
+    pub published_at: String,
+    /// Whether this release is newer than the installed version. Installing it is the owner's
+    /// choice, made in the DroidBridge app (or the root manager for the root edition).
+    pub newer: bool,
+    pub release_url: String,
+    pub checked_at: String,
+}
+/// The fault records the App's diagnostics export contains, newest first.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextDiagnosticsResult {
+    pub product_version: String,
+    pub faults: Vec<FaultFact>,
+    /// Roles whose fault file could not be read or was malformed; their faults are unknown.
+    pub unreadable: Vec<FaultRoleName>,
+    /// Where a fault is reported: include these records, the product version and the device's
+    /// SDK level.
+    pub issues_url: String,
+    pub source_url: String,
+}
+string_enum!(FaultRoleName { Runtime=>"runtime", Host=>"host", Supervisor=>"supervisor", Maintenance=>"maintenance" });
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaultFact {
+    pub role: FaultRoleName,
+    pub at: String,
+    pub component: String,
+    pub code: String,
+    pub phase: String,
+    pub product_version: String,
+    pub repeat_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +283,7 @@ pub struct ContextStatusFull {
     pub grants: GrantFacts,
     pub components: ComponentStatus,
     pub compatibility: Compatibility,
+    pub product: ProductStatus,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1787,7 +1847,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 31] = [
+pub const ACTION_SPECS: [ActionSpec; 32] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -1797,6 +1857,12 @@ pub const ACTION_SPECS: [ActionSpec; 31] = [
     ActionSpec {
         tool: "context",
         action: "catalog",
+        automation_compatible: false,
+        capability_requirement: "none",
+    },
+    ActionSpec {
+        tool: "context",
+        action: "diagnostics",
         automation_compatible: false,
         capability_requirement: "none",
     },

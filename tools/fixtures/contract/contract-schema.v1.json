@@ -2567,6 +2567,10 @@
             "full"
           ]
         },
+        "ContextDiagnosticsInput": {
+          "type": "object",
+          "additionalProperties": false
+        },
         "ContextStatusInput": {
           "type": "object",
           "properties": {
@@ -3567,6 +3571,22 @@
                     },
                     "input": {
                       "$ref": "#/$defs/ContextCatalogInput"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "input"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "diagnostics"
+                    },
+                    "input": {
+                      "$ref": "#/$defs/ContextDiagnosticsInput"
                     }
                   },
                   "required": [
@@ -9809,6 +9829,108 @@
         }
       }
     },
+    "result.context.diagnostics": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ContextDiagnosticsResult",
+      "description": "The fault records the App's diagnostics export contains, newest first.",
+      "type": "object",
+      "properties": {
+        "faults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FaultFact"
+          }
+        },
+        "issues_url": {
+          "description": "Where a fault is reported: include these records, the product version and the device's\nSDK level.",
+          "type": "string"
+        },
+        "product_version": {
+          "type": "string"
+        },
+        "source_url": {
+          "type": "string"
+        },
+        "unreadable": {
+          "description": "Roles whose fault file could not be read or was malformed; their faults are unknown.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FaultRoleName"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "product_version",
+        "faults",
+        "unreadable",
+        "issues_url",
+        "source_url"
+      ],
+      "$defs": {
+        "FaultFact": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "component": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "product_version": {
+              "type": "string"
+            },
+            "repeat_count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "role": {
+              "$ref": "#/$defs/FaultRoleName"
+            },
+            "signal": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "at",
+            "component",
+            "code",
+            "phase",
+            "product_version",
+            "repeat_count"
+          ]
+        },
+        "FaultRoleName": {
+          "type": "string",
+          "enum": [
+            "runtime",
+            "host",
+            "supervisor",
+            "maintenance"
+          ]
+        }
+      }
+    },
     "result.context.status.compact": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ContextStatusCompact",
@@ -9820,6 +9942,9 @@
         "device": {
           "$ref": "#/$defs/DeviceCompact"
         },
+        "product": {
+          "$ref": "#/$defs/ProductStatus"
+        },
         "runtime": {
           "$ref": "#/$defs/RuntimeStatus"
         }
@@ -9828,7 +9953,8 @@
       "required": [
         "device",
         "runtime",
-        "capabilities"
+        "capabilities",
+        "product"
       ],
       "$defs": {
         "Availability": {
@@ -9956,6 +10082,67 @@
             "android.notification_access"
           ]
         },
+        "LatestRelease": {
+          "type": "object",
+          "properties": {
+            "checked_at": {
+              "type": "string"
+            },
+            "newer": {
+              "description": "Whether this release is newer than the installed version. Installing it is the owner's\nchoice, made in the DroidBridge app (or the root manager for the root edition).",
+              "type": "boolean"
+            },
+            "published_at": {
+              "type": "string"
+            },
+            "release_url": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "published_at",
+            "newer",
+            "release_url",
+            "checked_at"
+          ]
+        },
+        "ProductStatus": {
+          "description": "DroidBridge itself: the installed version, the newest signed release once one was checked, and\nwhere its source and issue tracker are.",
+          "type": "object",
+          "properties": {
+            "issues_url": {
+              "type": "string"
+            },
+            "latest_release": {
+              "description": "Absent until the Runtime has verified the signed release manifest; it checks at most every\nfew hours.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LatestRelease"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_url": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "source_url",
+            "issues_url"
+          ]
+        },
         "RuntimeHost": {
           "type": "string",
           "enum": [
@@ -10021,6 +10208,9 @@
         "grants": {
           "$ref": "#/$defs/GrantFacts"
         },
+        "product": {
+          "$ref": "#/$defs/ProductStatus"
+        },
         "runtime": {
           "$ref": "#/$defs/RuntimeStatus"
         }
@@ -10032,7 +10222,8 @@
         "capabilities",
         "grants",
         "components",
-        "compatibility"
+        "compatibility",
+        "product"
       ],
       "$defs": {
         "Availability": {
@@ -10328,6 +10519,35 @@
             "state"
           ]
         },
+        "LatestRelease": {
+          "type": "object",
+          "properties": {
+            "checked_at": {
+              "type": "string"
+            },
+            "newer": {
+              "description": "Whether this release is newer than the installed version. Installing it is the owner's\nchoice, made in the DroidBridge app (or the root manager for the root edition).",
+              "type": "boolean"
+            },
+            "published_at": {
+              "type": "string"
+            },
+            "release_url": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "published_at",
+            "newer",
+            "release_url",
+            "checked_at"
+          ]
+        },
         "MagiskComponent": {
           "type": "object",
           "properties": {
@@ -10356,6 +10576,38 @@
           "additionalProperties": false,
           "required": [
             "state"
+          ]
+        },
+        "ProductStatus": {
+          "description": "DroidBridge itself: the installed version, the newest signed release once one was checked, and\nwhere its source and issue tracker are.",
+          "type": "object",
+          "properties": {
+            "issues_url": {
+              "type": "string"
+            },
+            "latest_release": {
+              "description": "Absent until the Runtime has verified the signed release manifest; it checks at most every\nfew hours.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LatestRelease"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_url": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "source_url",
+            "issues_url"
           ]
         },
         "RuntimeComponent": {

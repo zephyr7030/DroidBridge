@@ -18,6 +18,7 @@ mod mcp_listener;
 mod network;
 mod oauth;
 mod ports;
+mod release;
 mod remote_store;
 mod state;
 mod tsnet;

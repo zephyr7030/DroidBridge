@@ -13,6 +13,12 @@
       "tool": "context"
     },
     {
+      "action": "diagnostics",
+      "automation_compatible": false,
+      "capability_requirement": "none",
+      "tool": "context"
+    },
+    {
       "action": "inspect",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
@@ -300,6 +306,9 @@
     ],
     "context.catalog": [
       "result.context.catalog"
+    ],
+    "context.diagnostics": [
+      "result.context.diagnostics"
     ],
     "context.status": [
       "result.context.status.compact",

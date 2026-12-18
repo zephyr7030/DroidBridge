@@ -55,8 +55,10 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Device context",
             concat!(
                 "- Check device, Runtime readiness and capabilities with status.\n",
+                "- status.product names the installed version, the newest signed release once checked, and DroidBridge's source and issue URLs.\n",
                 "- Use detail=\"full\" for versions, grants and compatibility.\n",
-                "- Use catalog for capability details."
+                "- Use catalog for capability details.\n",
+                "- diagnostics returns the fault records the App's diagnostics export holds."
             ),
             true,
             false,
@@ -171,6 +173,10 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "input": {
                     "detail": "full"
                 }
+            },
+            {
+                "action": "diagnostics",
+                "input": {}
             }
         ]),
         "filesystem" => json!([

@@ -66,6 +66,10 @@ fn schema_bundle() -> SchemaBundle {
     schemas.insert("result.command.run.accepted", schema_for!(TaskAccepted));
     schemas.insert("result.context.catalog", schema_for!(ContextCatalogResult));
     schemas.insert(
+        "result.context.diagnostics",
+        schema_for!(ContextDiagnosticsResult),
+    );
+    schemas.insert(
         "result.context.status.compact",
         schema_for!(ContextStatusCompact),
     );
@@ -170,6 +174,7 @@ pub fn result_schema_bindings() -> Value {
             ],
         ),
         ("context.catalog", vec!["result.context.catalog"]),
+        ("context.diagnostics", vec!["result.context.diagnostics"]),
         ("filesystem.inspect", vec!["result.filesystem.inspect"]),
         ("filesystem.read", vec!["result.filesystem.read"]),
         ("filesystem.write", vec!["result.filesystem.write"]),

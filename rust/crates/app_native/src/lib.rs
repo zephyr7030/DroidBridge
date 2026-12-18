@@ -1334,7 +1334,7 @@ fn submit_apk_public(host: &NativeHost, encoded: &[u8]) -> Result<Vec<u8>, Domai
                     || matches!(
                         &request.payload,
                         PublicPayload::Context {
-                            call: ContextCall::Status(_)
+                            call: ContextCall::Status(_) | ContextCall::Diagnostics(_)
                         }
                     )
                 {

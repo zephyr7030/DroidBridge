@@ -110,7 +110,7 @@ impl HostSubmitter {
                         || matches!(
                             &request.payload,
                             PublicPayload::Context {
-                                call: ContextCall::Status(_)
+                                call: ContextCall::Status(_) | ContextCall::Diagnostics(_)
                             }
                         )
                     {
@@ -262,6 +262,10 @@ impl MagiskHost {
             host_generation: owner.host_generation,
         };
         let vertical = ApkRuntimeVertical::new_for_host(environment, RuntimeHost::MagiskBackend)?;
+        vertical.set_fault_source(Arc::new(persistence::PersistedFaultSource::new(
+            canonical_base,
+        )))?;
+        vertical.enable_release_checks();
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
                 canonical_base,

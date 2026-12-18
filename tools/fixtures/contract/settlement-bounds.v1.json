@@ -10,6 +10,10 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
+      "operation": "context.diagnostics"
+    },
+    {
+      "maximum_escaped_terminal_bytes": 262144,
       "operation": "filesystem.inspect"
     },
     {

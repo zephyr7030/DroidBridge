@@ -1,8 +1,9 @@
 use contract::{
     Availability, CapabilityState, Compatibility, CompatibilityState, ComponentStatus, ContextCall,
-    ContextDetail, ContextStatusCompact, ContextStatusFull, DeviceCompact, DeviceFull, ErrorCode,
-    GrantFacts, IntegrationFact, MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent,
-    RuntimeHost, RuntimeReadiness, RuntimeStatus, UuidV4, VersionFact,
+    ContextDetail, ContextDiagnosticsResult, ContextStatusCompact, ContextStatusFull,
+    DeviceCompact, DeviceFull, ErrorCode, FaultFact, FaultRoleName, GrantFacts, IntegrationFact,
+    MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent, RuntimeHost, RuntimeReadiness,
+    RuntimeStatus, UuidV4, VersionFact,
 };
 use domain::{
     AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts,
@@ -16,6 +17,19 @@ use std::{
 };
 
 pub const UI_ENVELOPE_LIMIT_BYTES: usize = 262_144;
+
+/// The host's S-SEC-005 fault files, which only the host knows how to locate and read.
+pub trait FaultSource: Send + Sync {
+    /// Every readable role's records, and the roles whose file could not be read.
+    fn read(&self) -> (Vec<FaultFact>, Vec<FaultRoleName>);
+}
+
+const ALL_FAULT_ROLES: [FaultRoleName; 4] = [
+    FaultRoleName::Runtime,
+    FaultRoleName::Host,
+    FaultRoleName::Supervisor,
+    FaultRoleName::Maintenance,
+];
 /// The pinned Shizuku API the APK integrates (R-CONTEXT-005).
 const SHIZUKU_INTEGRATION_VERSION: &str = "13.1.5";
 
@@ -52,6 +66,8 @@ pub struct ApkRuntimeVertical {
     app_execution_surface: Arc<Mutex<CapabilityState>>,
     /// Seeded from the environment; a host that can read the Settings name only later sets it.
     device_name: Arc<Mutex<String>>,
+    release: crate::release::ReleaseWatch,
+    faults: Arc<Mutex<Option<Arc<dyn FaultSource>>>>,
 }
 
 impl ApkRuntimeVertical {
@@ -83,6 +99,12 @@ impl ApkRuntimeVertical {
         }
         Ok(Self {
             device_name: Arc::new(Mutex::new(environment.name.clone())),
+            release: crate::release::ReleaseWatch::new(
+                host,
+                environment.version_name.clone(),
+                environment.version_code,
+            ),
+            faults: Arc::default(),
             environment,
             host,
             registrations: Arc::new(Mutex::new(registrations)),
@@ -183,11 +205,47 @@ impl ApkRuntimeVertical {
             PublicPayload::Context {
                 call: ContextCall::Status(input),
             } => self.context_status(input.detail),
+            PublicPayload::Context {
+                call: ContextCall::Diagnostics(_),
+            } => self.context_diagnostics(),
             _ => Err(DomainError::new(
                 ErrorCode::Unsupported,
                 "the I5 APK vertical does not own this action",
             )),
         }
+    }
+
+    /// Lets `context status` check the signed release manifest in the background.
+    pub fn enable_release_checks(&self) {
+        self.release.enable();
+    }
+
+    pub fn set_fault_source(&self, source: Arc<dyn FaultSource>) -> Result<(), DomainError> {
+        *self.faults.lock().map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "fault source lock failed")
+        })? = Some(source);
+        Ok(())
+    }
+
+    fn context_diagnostics(&self) -> Result<Value, DomainError> {
+        let source = self
+            .faults
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "fault source lock failed"))?
+            .clone();
+        let (mut faults, unreadable) = match source {
+            Some(source) => source.read(),
+            None => (Vec::new(), ALL_FAULT_ROLES.to_vec()),
+        };
+        faults.sort_by(|left, right| right.at.cmp(&left.at));
+        serde_json::to_value(ContextDiagnosticsResult {
+            product_version: self.environment.version_name.clone(),
+            faults,
+            unreadable,
+            issues_url: crate::release::issues_url(),
+            source_url: crate::release::source_url(),
+        })
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "diagnostics serialization failed"))
     }
 
     pub fn set_device_name(&self, name: String) -> Result<(), DomainError> {
@@ -256,6 +314,7 @@ impl ApkRuntimeVertical {
                 },
                 runtime,
                 capabilities,
+                product: self.release.product(now_ms()),
             }),
             ContextDetail::Full => {
                 // Component state is the observed integration fact the owning adapter registered;
@@ -306,6 +365,7 @@ impl ApkRuntimeVertical {
                         protocol: CompatibilityState::Compatible,
                         store_schema: CompatibilityState::Compatible,
                     },
+                    product: self.release.product(now_ms()),
                 })
             }
         }
@@ -320,6 +380,14 @@ impl ApkRuntimeVertical {
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "registration lock failed"))?;
         grant_facts(&values)
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn grant_facts(values: &BTreeMap<String, Registration>) -> Result<GrantFacts, DomainError> {

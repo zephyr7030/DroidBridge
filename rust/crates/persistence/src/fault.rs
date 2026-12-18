@@ -236,3 +236,52 @@ fn timestamp_ms(value: &str) -> Option<u64> {
     }
     parsed.timestamp_millis().try_into().ok()
 }
+
+/// The fault files under one canonical base, as `context diagnostics` reads them. A file that does
+/// not exist yet holds no faults; one that cannot be read or validated is reported unreadable.
+pub struct PersistedFaultSource {
+    canonical_base: PathBuf,
+}
+
+impl PersistedFaultSource {
+    pub fn new(canonical_base: &Path) -> Self {
+        Self {
+            canonical_base: canonical_base.to_path_buf(),
+        }
+    }
+}
+
+impl runtime::FaultSource for PersistedFaultSource {
+    fn read(&self) -> (Vec<contract::FaultFact>, Vec<contract::FaultRoleName>) {
+        let mut faults = Vec::new();
+        let mut unreadable = Vec::new();
+        for (role, name) in [
+            (FaultRole::Runtime, contract::FaultRoleName::Runtime),
+            (FaultRole::Host, contract::FaultRoleName::Host),
+            (FaultRole::Supervisor, contract::FaultRoleName::Supervisor),
+            (FaultRole::Maintenance, contract::FaultRoleName::Maintenance),
+        ] {
+            let store = FaultFileStore::new(&self.canonical_base, role);
+            if !store.path().exists() {
+                continue;
+            }
+            match store.read() {
+                Ok(file) => {
+                    faults.extend(file.records.into_iter().map(|record| contract::FaultFact {
+                        role: name,
+                        at: record.at,
+                        component: record.component,
+                        code: record.code,
+                        phase: record.phase,
+                        product_version: record.product_version,
+                        repeat_count: record.repeat_count,
+                        exit_code: record.exit_code,
+                        signal: record.signal,
+                    }))
+                }
+                Err(_) => unreadable.push(name),
+            }
+        }
+        (faults, unreadable)
+    }
+}

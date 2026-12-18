@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## 0.6.4
+
+### English
+- `context status` now tells agents the newest signed release, and where DroidBridge's source and issues are.
+- New read-only `context diagnostics`: the same fault records as the App's diagnostics export.
+
+### 中文
+- `context status` 会告知智能体最新正式版本，以及源码和 issue 地址。
+- 新增只读的 `context diagnostics`：与 App「导出排查信息」相同的故障记录。
+
 ## 0.6.3
 
 ### English

@@ -192,6 +192,8 @@ fn activate_app_host(
     environment.host_generation = owner.host_generation;
     let product_version = environment.version_name.clone();
     let runtime = ApkRuntimeVertical::new(environment)?;
+    runtime.set_fault_source(Arc::new(persistence::PersistedFaultSource::new(&base)))?;
+    runtime.enable_release_checks();
     guard::publish_scope(guard::GuardScope::new(
         base.clone(),
         owner.runtime_epoch.clone(),

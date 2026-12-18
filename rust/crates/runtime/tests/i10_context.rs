@@ -273,7 +273,18 @@ fn i10_g01_compact_status_exposes_effective_capabilities_without_grants() {
         let compact = status(&vertical, input);
         assert_eq!(
             keys(&compact),
-            BTreeSet::from(["capabilities", "device", "runtime"])
+            BTreeSet::from(["capabilities", "device", "product", "runtime"])
+        );
+        // No release check runs until the host enables it, so no release is reported yet.
+        assert_eq!(
+            keys(&compact["product"]),
+            BTreeSet::from(["issues_url", "source_url", "version"])
+        );
+        assert!(
+            compact["product"]["issues_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://github.com/")
         );
         assert_eq!(
             keys(&compact["device"]),
@@ -318,6 +329,7 @@ fn i10_g02_full_status_separately_exposes_grants_and_observed_components() {
             "components",
             "device",
             "grants",
+            "product",
             "runtime"
         ])
     );
@@ -378,4 +390,66 @@ async fn i10_g03_catalog_rejects_a_namespace_outside_the_eight_mother_tools() {
         assert_eq!(response["error"]["code"], "NOT_FOUND");
         assert_eq!(response["error"]["operation"], "context.catalog");
     }
+}
+
+struct Faults;
+
+impl runtime::FaultSource for Faults {
+    fn read(&self) -> (Vec<contract::FaultFact>, Vec<contract::FaultRoleName>) {
+        let fault = |role, at: &str, code: &str| contract::FaultFact {
+            role,
+            at: at.to_owned(),
+            component: "runtime".to_owned(),
+            code: code.to_owned(),
+            phase: "start".to_owned(),
+            product_version: "0.6.3".to_owned(),
+            repeat_count: 1,
+            exit_code: None,
+            signal: None,
+        };
+        (
+            vec![
+                fault(
+                    contract::FaultRoleName::Runtime,
+                    "2026-12-18T01:00:00.000Z",
+                    "OLDER",
+                ),
+                fault(
+                    contract::FaultRoleName::Host,
+                    "2026-12-18T02:00:00.000Z",
+                    "NEWER",
+                ),
+            ],
+            vec![contract::FaultRoleName::Supervisor],
+        )
+    }
+}
+
+#[test]
+fn i10_diagnostics_returns_the_hosts_faults_newest_first() {
+    let vertical = ApkRuntimeVertical::new(environment()).unwrap();
+    let request = |id: u64| {
+        serde_json::from_value::<contract::PublicRequest>(json!({
+            "protocol_version": 1,
+            "request_id": uuid(id),
+            "payload": {"tool": "context", "action": "diagnostics", "input": {}},
+        }))
+        .unwrap()
+    };
+    let unset = vertical.dispatch_installed(request(0x3000)).unwrap();
+    assert_eq!(unset["unreadable"].as_array().unwrap().len(), 4);
+
+    vertical
+        .set_fault_source(std::sync::Arc::new(Faults))
+        .unwrap();
+    let result = vertical.dispatch_installed(request(0x3001)).unwrap();
+    let codes: Vec<_> = result["faults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fault| fault["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["NEWER", "OLDER"]);
+    assert_eq!(result["unreadable"], json!(["supervisor"]));
+    assert!(result["issues_url"].as_str().unwrap().ends_with("/issues"));
 }
