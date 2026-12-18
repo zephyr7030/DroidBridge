@@ -108,10 +108,15 @@ impl McpListener {
         Ok(())
     }
 
+    /// A changed token also forgets the last call, which was made with the previous one.
     pub fn set_token(&self, token: Option<String>) -> Result<(), DomainError> {
-        *self.token.write().map_err(|_| {
+        let mut slot = self.token.write().map_err(|_| {
             DomainError::new(ErrorCode::InternalError, "MCP token slot is unavailable")
-        })? = token;
+        })?;
+        if *slot != token {
+            self.last_local_call.store(0, Ordering::SeqCst);
+        }
+        *slot = token;
         Ok(())
     }
 
@@ -129,7 +134,7 @@ impl McpListener {
         }
     }
 
-    /// When an agent last reached Local MCP with the token, since this listener started.
+    /// When an agent last reached Local MCP with the current token.
     pub fn last_local_call_ms(&self) -> Option<u64> {
         Some(self.last_local_call.load(Ordering::SeqCst)).filter(|ms| *ms > 0)
     }
@@ -255,10 +260,16 @@ async fn respond<H: McpHost>(
         )
         .await;
     // The facade answers a refused method, origin or token before any protocol work, never 2xx.
-    if (200..300).contains(&response.status) {
+    // A call admitted under a token replaced meanwhile is not a call with the current one.
+    let current = token
+        .read()
+        .is_ok_and(|slot| slot.as_deref() == Some(accepted.as_str()));
+    if current && (200..300).contains(&response.status) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            });
         last_local_call.store(now, Ordering::SeqCst);
     }
     Ok(facade_response(response))
@@ -448,8 +459,15 @@ mod tests {
             "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),
         }});
         let wrong_token = exchange(port, "/mcp", ROTATED, "tools/call", &call);
-        assert!(wrong_token.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{wrong_token}");
-        assert_eq!(served.last_local_call_ms(), None, "a refused token is not a call");
+        assert!(
+            wrong_token.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{wrong_token}"
+        );
+        assert_eq!(
+            served.last_local_call_ms(),
+            None,
+            "a refused token is not a call"
+        );
         let answered = exchange(port, "/mcp", TOKEN, "tools/call", &call);
         assert!(served.last_local_call_ms().is_some());
         assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"), "{answered}");
@@ -465,6 +483,11 @@ mod tests {
 
         // Rotation replaces the accepted token for the very next request.
         served.set_token(Some(ROTATED.to_owned())).unwrap();
+        assert_eq!(
+            served.last_local_call_ms(),
+            None,
+            "a call with the old token is forgotten"
+        );
         let refused = exchange(port, "/mcp", TOKEN, "tools/call", &call);
         assert!(
             refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),

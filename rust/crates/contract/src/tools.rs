@@ -1302,7 +1302,10 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         for target in parent["oneOf"].as_array().expect("nested target union") {
             let child = object(target, &["type", "properties", "required"], "point target");
             let target_value = child["properties"]["target"]["const"].clone();
-            assert!(target_value.is_string(), "point target has no target constant");
+            assert!(
+                target_value.is_string(),
+                "point target has no target constant"
+            );
             let mut properties = parent_properties.clone();
             for (name, property) in child["properties"].as_object().expect("target properties") {
                 assert!(
@@ -1363,7 +1366,13 @@ pub(crate) fn publish_optional_without_null(value: &mut serde_json::Value) {
             let required = map
                 .get("required")
                 .and_then(Value::as_array)
-                .map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_else(Vec::<String>::new);
             if let Some(Value::Object(properties)) = map.get_mut("properties") {
                 for (name, property) in properties.iter_mut() {
@@ -1416,7 +1425,11 @@ fn drop_null_alternative(property: &mut serde_json::Value) {
         && types.contains(&json!("null"))
     {
         types.retain(|kind| kind != "null");
-        assert_eq!(types.len(), 1, "optional property has several non-null types");
+        assert_eq!(
+            types.len(),
+            1,
+            "optional property has several non-null types"
+        );
         let only = types.remove(0);
         map.insert("type".to_owned(), only);
         if let Some(Value::Array(values)) = map.get_mut("enum") {

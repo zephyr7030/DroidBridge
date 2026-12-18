@@ -156,7 +156,7 @@ func TestProxyGzipsLargeJSONOnlyForClientsThatAcceptIt(t *testing.T) {
 		t.Fatalf("compressed body %d is not smaller than %d", zipped.Body.Len(), len(payload))
 	}
 
-	for _, refused := range []string{"", "identity", "gzip;q=0"} {
+	for _, refused := range []string{"", "identity", "gzip;q=0", "gzip;q=0, *", "*;q=0"} {
 		plain := call(refused)
 		if plain.Header().Get("Content-Encoding") != "" || plain.Body.String() != payload {
 			t.Fatalf("Accept-Encoding %q must get the body unchanged", refused)

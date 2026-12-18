@@ -296,6 +296,16 @@ const META_REQUEST_ID: &str = "io.droidbridge/requestId";
 const META_REF_EXPIRIES: &str = "io.droidbridge/refExpiries";
 const META_CALL_STAGE: &str = "io.droidbridge/stage";
 
+/// Errors the phone may raise after the effect already happened, such as a start that timed out
+/// once Android had begun it; the caller must observe before repeating the call.
+const EFFECT_UNKNOWN_CODES: &[&str] = &[
+    "TIMEOUT",
+    "IO_ERROR",
+    "EXECUTION_FAILED",
+    "INTERNAL_ERROR",
+    "CANCEL_FAILED",
+];
+
 /// How far a `tools/call` got, as its reply reports it.
 #[derive(Clone, Copy)]
 enum CallStage {
@@ -861,14 +871,18 @@ impl<H: McpHost> McpFacade<H> {
                 );
             }
         };
-        let mut meta = self.call_meta(
-            &request_id,
-            if is_error {
-                CallStage::Failed
-            } else {
-                CallStage::Completed
-            },
-        );
+        let stage = if !is_error {
+            CallStage::Completed
+        } else if structured
+            .get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| EFFECT_UNKNOWN_CODES.contains(&code))
+        {
+            CallStage::Unknown
+        } else {
+            CallStage::Failed
+        };
+        let mut meta = self.call_meta(&request_id, stage);
         if !is_error {
             match self.ref_expiries(&structured).await {
                 Ok(Some(expiries)) => {
@@ -927,14 +941,7 @@ impl<H: McpHost> McpFacade<H> {
                 }
             }
         }
-        content.push(stage_note(
-            &request_id,
-            if is_error {
-                CallStage::Failed
-            } else {
-                CallStage::Completed
-            },
-        ));
+        content.push(stage_note(&request_id, stage));
         let response_id = id.clone();
         let response = rpc_result(
             id,
@@ -985,7 +992,15 @@ impl<H: McpHost> McpFacade<H> {
         message: &str,
         retryable: bool,
     ) -> McpResponse {
-        self.failure_reply(id, operation, code, message, retryable, None, self.server_meta())
+        self.failure_reply(
+            id,
+            operation,
+            code,
+            message,
+            retryable,
+            None,
+            self.server_meta(),
+        )
     }
 
     /// A failure of a call that has a request id: its reply names that id and how far the call got.

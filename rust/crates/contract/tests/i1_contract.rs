@@ -314,8 +314,12 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint_without_constant
     };
     for (index, first) in alternatives.iter().enumerate() {
         for second in &alternatives[index + 1..] {
-            let separated = required(first).iter().any(|name| !fields(second).contains(name))
-                || required(second).iter().any(|name| !fields(first).contains(name));
+            let separated = required(first)
+                .iter()
+                .any(|name| !fields(second).contains(name))
+                || required(second)
+                    .iter()
+                    .any(|name| !fields(first).contains(name));
             assert!(
                 separated,
                 "{first} and {second} can both match one call when constants are ignored"

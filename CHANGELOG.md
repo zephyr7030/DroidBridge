@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.6.3
+
+### English
+- Fix Gemini failing to connect (rejected redirect URL, then missing `state`).
+- Calls that may already have taken effect (such as a timeout) now report an unknown outcome, so agents look before repeating them; the "open with" chooser no longer counts as the app being in front.
+- Remote connection page shows the address and external tunnel target again; Local MCP's first call resets with a new token.
+
+### 中文
+- 修复 Gemini 无法连接（提示重定向网址被拒、缺少 `state`）。
+- 可能已生效的失败（如超时）标为结果未知，避免智能体重复操作；「打开方式」选择框不再算作应用已到前台。
+- 远程连接页恢复显示地址与外部隧道目标；本地 MCP 换令牌后重新等待首次调用。
+
 ## 0.6.2
 
 ### English

@@ -748,11 +748,25 @@ async fn i8_android_g03_launch_prefers_shizuku_and_reports_what_android_displaye
     )
     .await;
     assert_eq!(success(&packaged_view)["foreground"], "other_app");
+    for (index, chooser) in [(5, "android"), (6, "com.android.intentresolver")] {
+        port.with(|state| state.shown = Some(shown(chooser)));
+        let choosing = submit(
+            &core,
+            index,
+            "intent",
+            json!({"operation": "view", "data_uri": "https://example.com"}),
+            NOW_MS,
+        )
+        .await;
+        assert_eq!(success(&choosing)["foreground"], "other_app", "{chooser}");
+    }
     assert_eq!(
         port.calls(),
         vec![
             (ProviderToken::Shizuku, "launch"),
             (ProviderToken::Shizuku, "launch"),
+            (ProviderToken::Shizuku, "intent"),
+            (ProviderToken::Shizuku, "intent"),
             (ProviderToken::Shizuku, "intent"),
             (ProviderToken::Shizuku, "intent"),
         ]

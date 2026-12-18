@@ -13,9 +13,8 @@ use contract::{
     AndroidCall, AndroidClipboardInput, AndroidClipboardResult, AndroidIntentInput,
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
     AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, ForegroundCheck,
-    IntentExtraValue,
-    IntentOperation, LaunchResult, NotificationAction, NotificationSummary, PackageFact, RequestId,
-    RuntimeHost, True, UuidV4,
+    IntentExtraValue, IntentOperation, LaunchResult, NotificationAction, NotificationSummary,
+    PackageFact, RequestId, RuntimeHost, True, UuidV4,
 };
 use domain::{AndroidRoute, DomainError, ExecutorRequest, PackageInspectFact};
 use std::{
@@ -1473,14 +1472,23 @@ fn route_is_current(
 }
 
 /// Compares the activity Android reports displayed with the app the start named; a view that
-/// names no app is confirmed by any displayed activity.
+/// names no app is confirmed by any displayed app except the platform's app chooser.
 fn foreground_check(expected: Option<&str>, shown: Option<&ComponentName>) -> ForegroundCheck {
     match (expected, shown) {
         (_, None) => ForegroundCheck::Unverified,
-        (Some(expected), Some(shown)) if shown.package_name != expected => ForegroundCheck::OtherApp,
+        (Some(expected), Some(shown)) if shown.package_name != expected => {
+            ForegroundCheck::OtherApp
+        }
+        (None, Some(shown)) if CHOOSER_PACKAGES.contains(&shown.package_name.as_str()) => {
+            ForegroundCheck::OtherApp
+        }
         (_, Some(_)) => ForegroundCheck::Confirmed,
     }
 }
+
+/// Packages that host Android's "open with" chooser: the framework before Android 14 and the
+/// IntentResolver module since.
+const CHOOSER_PACKAGES: &[&str] = &["android", "com.android.intentresolver"];
 
 fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value, ExecutionFailure> {
     serde_json::to_value(value).map_err(|_| {

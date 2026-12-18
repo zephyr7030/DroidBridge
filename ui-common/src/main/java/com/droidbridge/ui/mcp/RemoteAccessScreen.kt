@@ -333,7 +333,19 @@ fun RemoteAccessRoute(
                     item {
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.remote_transport_section)) },
-                            supportingContent = { Text(stringResource(transportTitle(settings.transport))) },
+                            supportingContent = {
+                                Column {
+                                    Text(stringResource(transportTitle(settings.transport)))
+                                    if (settings.transport == REMOTE_TRANSPORT_EXTERNAL) {
+                                        Text(
+                                            stringResource(
+                                                R.string.remote_external_target,
+                                                settings.tunnelTarget ?: "http://127.0.0.1:8765",
+                                            ),
+                                        )
+                                    }
+                                }
+                            },
                             trailingContent = {
                                 TextButton(
                                     onClick = {
@@ -624,7 +636,27 @@ fun RemoteAccessRoute(
                             },
                         )
                     }
+                } else if (endpoint != null) {
+                    item {
+                        val copiedText = stringResource(R.string.remote_copied)
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.remote_endpoint)) },
+                            supportingContent = { Text(endpoint) },
+                            trailingContent = {
+                                TextButton(
+                                    onClick = {
+                                        context.getSystemService(ClipboardManager::class.java)
+                                            .setPrimaryClip(ClipData.newPlainText(copiedText, endpoint))
+                                        Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.testTag("remote:copy_endpoint"),
+                                ) { Text(stringResource(R.string.remote_copy)) }
+                            },
+                        )
+                    }
                 }
+            }
+            if (settings != null && configured) {
                 item { HorizontalDivider(modifier = Modifier.padding(top = 16.dp)) }
                 item {
                     Text(

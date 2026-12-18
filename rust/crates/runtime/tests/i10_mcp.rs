@@ -1338,15 +1338,14 @@ async fn i10_tool_call_replies_name_their_request_and_stage() {
     let stage_of = |reply: &Value| {
         let result = &reply["result"];
         assert_eq!(result["_meta"]["io.droidbridge/requestId"], REQUEST_ID);
-        let note = result["content"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["text"]
+        let note = result["content"].as_array().unwrap().last().unwrap()["text"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(note.starts_with(&format!("DroidBridge request {REQUEST_ID}: ")), "{note}");
+        assert!(
+            note.starts_with(&format!("DroidBridge request {REQUEST_ID}: ")),
+            "{note}"
+        );
         result["_meta"]["io.droidbridge/stage"]
             .as_str()
             .unwrap()
@@ -1361,7 +1360,10 @@ async fn i10_tool_call_replies_name_their_request_and_stage() {
     }));
     let completed = json_body(&facade.handle(call(), TOKEN).await);
     assert_eq!(stage_of(&completed), "completed");
-    assert_eq!(completed["result"]["structuredContent"], json!({"tasks": []}));
+    assert_eq!(
+        completed["result"]["structuredContent"],
+        json!({"tasks": []})
+    );
 
     host.reply_submit(json!({
         "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "error",
@@ -1370,6 +1372,17 @@ async fn i10_tool_call_replies_name_their_request_and_stage() {
     let failed = json_body(&facade.handle(call(), TOKEN).await);
     assert_eq!(stage_of(&failed), "failed");
     assert_eq!(failed["result"]["isError"], true);
+
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "error",
+        "error": {"code": "TIMEOUT", "operation": "task_control.list", "retryable": true},
+    }));
+    let timed_out = json_body(&facade.handle(call(), TOKEN).await);
+    assert_eq!(
+        stage_of(&timed_out),
+        "unknown",
+        "a timeout may follow the effect"
+    );
 
     host.fail_submit();
     let unknown = json_body(&facade.handle(call(), TOKEN).await);

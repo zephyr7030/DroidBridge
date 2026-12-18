@@ -716,7 +716,8 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
             let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
                 Ok((port, mut state)) => {
                     let listener_running = state.listener_running();
-                    let manager = state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
+                    let manager =
+                        state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
                     match manager.revoke(&client_id) {
                         Ok(settings) => manager
                             .status_json(settings, listener_running, port)
@@ -795,7 +796,8 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
             let active = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
                 Ok((port, mut state)) => {
                     let enabled = {
-                        let manager = state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
+                        let manager =
+                            state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
                         manager.reconcile();
                         manager.is_enabled()
                     };

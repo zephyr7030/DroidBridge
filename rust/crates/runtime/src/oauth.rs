@@ -31,10 +31,12 @@ const MAX_PENDING_CLIENTS: usize = 32;
 const MAX_PENDING_AUTHORIZATIONS: usize = 32;
 const MAX_CODES: usize = 32;
 const MAX_GRANTS: usize = 32;
-const MAX_REDIRECT_URIS: usize = 4;
+/// Gemini registers six: three Google redirect hosts, each with two paths.
+const MAX_REDIRECT_URIS: usize = 16;
 const MAX_URI_CHARS: usize = 2_048;
 const MAX_CLIENT_NAME_CHARS: usize = 100;
-const MAX_STATE_CHARS: usize = 1_024;
+/// `state` is opaque to us (RFC 6749 §4.1.1); Gemini sends an encrypted one of about 1.1 KiB.
+const MAX_STATE_CHARS: usize = 8_192;
 pub const OAUTH_BODY_LIMIT_BYTES: usize = 16 * 1024;
 
 /// The owner's settings for remote access.
@@ -378,7 +380,7 @@ impl OAuthServer {
             return oauth_error(
                 400,
                 "invalid_redirect_uri",
-                "one to four redirect_uris are accepted",
+                "one to sixteen redirect_uris are accepted",
             );
         }
         let mut redirect_uris = Vec::with_capacity(uris.len());
@@ -1301,6 +1303,50 @@ mod tests {
         body["client_id"].as_str().unwrap().to_owned()
     }
 
+    #[test]
+    fn gemini_registers_its_six_google_redirect_uris() {
+        let (server, _) = server();
+        let uris: Vec<String> = ["oauth-redirect-sandbox", "oauth-redirect-test", "oauth-redirect"]
+            .iter()
+            .flat_map(|host| {
+                ["r", "a"].map(|kind| {
+                    format!("https://{host}.googleusercontent.com/{kind}/user_bound_custom-mcp-15c9c8cc03295553b14a2a38")
+                })
+            })
+            .collect();
+        let registered = reply(call(
+            &server,
+            "POST",
+            "/oauth/register",
+            &[],
+            &json!({
+                "client_name": "Google",
+                "redirect_uris": uris,
+                "response_types": ["code"],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_method": "none",
+            })
+            .to_string(),
+        ));
+        assert_eq!(registered.status, 201);
+        assert_eq!(json_body(&registered)["redirect_uris"], json!(uris));
+    }
+
+    #[test]
+    fn gemini_authorizes_with_its_long_state() {
+        let (server, _) = server();
+        let client_id = register(&server);
+        let state = "s".repeat(1_102);
+        let page = reply(call(
+            &server,
+            "GET",
+            &authorization_query(&client_id).replace("state=s%201", &format!("state={state}")),
+            &[],
+            "",
+        ));
+        assert_eq!(page.status, 200);
+    }
+
     fn authorization_query(client_id: &str) -> String {
         format!(
             "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={}&state=s%201&code_challenge={}&code_challenge_method=S256&resource={}",
@@ -1407,7 +1453,11 @@ mod tests {
         let pairing = server.start_pairing();
         assert_eq!(pairing.code.len(), 6);
         assert!(server.pairing_expires_ms().is_some());
-        let wrong = if pairing.code == "000000" { "111111" } else { "000000" };
+        let wrong = if pairing.code == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
         assert_eq!(approve(&server, &request, wrong).status, 401);
         let spaced = format!("{} {}", &pairing.code[..3], &pairing.code[3..]);
         let code = code_from(&approve(&server, &request, &spaced));
@@ -1466,7 +1516,11 @@ mod tests {
         let client_id = register(&server);
         let request = begin(&server, &client_id);
         let pairing = server.start_pairing();
-        let wrong = if pairing.code == "999999" { "888888" } else { "999999" };
+        let wrong = if pairing.code == "999999" {
+            "888888"
+        } else {
+            "999999"
+        };
         for _ in 0..4 {
             assert_eq!(approve(&server, &request, wrong).status, 401);
         }

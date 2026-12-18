@@ -302,8 +302,10 @@ func compressibleType(contentType string) bool {
 	return false
 }
 
-// acceptsGzip reports whether an Accept-Encoding value admits gzip (RFC 9110 §12.5.3).
+// acceptsGzip reports whether an Accept-Encoding value admits gzip (RFC 9110 §12.5.3): an explicit
+// gzip entry decides, and "*" stands in only when gzip is not named.
 func acceptsGzip(header string) bool {
+	wildcard := false
 	for _, entry := range strings.Split(header, ",") {
 		coding, params, _ := strings.Cut(strings.TrimSpace(entry), ";")
 		coding = strings.ToLower(strings.TrimSpace(coding))
@@ -321,11 +323,12 @@ func acceptsGzip(header string) bool {
 				quality = parsed
 			}
 		}
-		if quality > 0 {
-			return true
+		if coding == "gzip" {
+			return quality > 0
 		}
+		wildcard = quality > 0
 	}
-	return false
+	return wildcard
 }
 
 func watchStdin(r io.Reader, dns *dnsRegistry, cancel context.CancelFunc) {
