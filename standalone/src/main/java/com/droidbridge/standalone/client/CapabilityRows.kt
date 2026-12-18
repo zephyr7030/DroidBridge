@@ -6,13 +6,17 @@ import com.droidbridge.ui.client.CapabilityAction
 import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
+import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.RuntimeSnapshot
 import com.droidbridge.ui.client.SetupRoute
+import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.client.settledCapabilityStates
 
 /** The access and background steps of a guided setup, in the order that route asks for them. */
-data class SetupSteps(val access: List<CapabilityRow>, val background: List<CapabilityRow>)
+data class SetupSteps(val access: List<CapabilityRow>, val background: List<CapabilityRow>) {
+    val pending: List<CapabilityRow> get() = (access + background).pending()
+}
 
 /** The capability facts of the App edition, which runs every primitive through Android and Shizuku. */
 object CapabilityRows {
@@ -66,6 +70,25 @@ object CapabilityRows {
         } else if (image.state != AvailabilityState.Available) {
             add(accessRow(CapabilityRowKey.ScreenCapture, image, CapabilityAction.StartCapture))
         }
+    }
+
+    /** The access rows for any client state: without a snapshot, only what is known of the Runtime itself. */
+    fun access(
+        clientState: ClientState,
+        notificationListenerGranted: Boolean,
+        overlayGranted: Boolean,
+    ): List<CapabilityRow> {
+        val runtime = when (clientState) {
+            is ClientState.Available -> return project(clientState.snapshot, notificationListenerGranted, overlayGranted)
+            is ClientState.Unavailable -> CapabilityRow(
+                CapabilityRowKey.Runtime,
+                CapabilityRowState.Unavailable,
+                runtimeAction(clientState.reason),
+                clientState.reason,
+            )
+            ClientState.Disconnected, ClientState.Connecting -> CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Starting)
+        }
+        return listOf(runtime, CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connecting))
     }
 
     /** The route this phone can take today, offered first while the user has not chosen one. */

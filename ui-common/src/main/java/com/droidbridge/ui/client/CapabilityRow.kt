@@ -78,6 +78,10 @@ val settledCapabilityStates = setOf(
     CapabilityRowState.Confirmed,
 )
 
+/** The rows that still ask the user for a step. */
+fun List<CapabilityRow>.pending(): List<CapabilityRow> =
+    filter { it.action != null && it.state !in settledCapabilityStates }
+
 /**
  * How the user chose to let DroidBridge act on this phone, picked once during first setup. It
  * shapes the setup guide only: afterwards the capabilities page reports every fact the device

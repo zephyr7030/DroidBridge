@@ -1,5 +1,13 @@
 # Changelog / 更新日志
 
+## 0.6.6
+
+### English
+- Settings now shows the same number of remaining setup steps as the Execution & access page.
+
+### 中文
+- 设置里显示的待设置项数，现在与「执行环境与权限」页一致。
+
 ## 0.6.5
 
 ### English

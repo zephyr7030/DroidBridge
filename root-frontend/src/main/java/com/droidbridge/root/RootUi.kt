@@ -71,7 +71,7 @@ import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
-import com.droidbridge.ui.client.settledCapabilityStates
+import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.diagnostics.DiagnosticsRoute
 import com.droidbridge.ui.diagnostics.DiagnosticsViewModel
@@ -247,7 +247,7 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                 val available = state.clientState is ClientState.Available
                 LaunchedEffect(selectedTab, available) { home.refresh() }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheck() }
-                val attention = rows.filter { it.action != null && it.state !in settledCapabilityStates }
+                val attention = rows.pending()
                 // Without a snapshot nothing has been checked yet, which is not the same as all set.
                 val checking = state.clientState !is ClientState.Available ||
                     rows.any { it.state in checkingCapabilityStates }
@@ -462,7 +462,7 @@ private fun CapabilitiesScreen(
             )
         },
     ) { padding ->
-        val pending = rows.filter { it.action != null && it.state !in settledCapabilityStates }
+        val pending = rows.pending()
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
             item(key = "capabilities:summary") {
                 val waiting = rows.any { it.state in checkingCapabilityStates }

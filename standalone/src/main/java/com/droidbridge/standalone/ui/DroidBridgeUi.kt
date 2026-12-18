@@ -105,12 +105,11 @@ import com.droidbridge.ui.client.AvailabilityState
 import com.droidbridge.standalone.client.BackgroundFacts
 import com.droidbridge.standalone.client.BackgroundRows
 import com.droidbridge.ui.client.CapabilityAction
-import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.standalone.client.CapabilityRows
 import com.droidbridge.standalone.client.SetupSteps
-import com.droidbridge.ui.client.settledCapabilityStates
+import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.product.home.HomeMcpRow
@@ -264,6 +263,21 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
     return facts
 }
 
+/**
+ * The steps of the capabilities page, which Settings counts too. First setup asks only for the
+ * chosen route's steps; opened later, the page reports every fact this device has, because a
+ * stronger backend may have arrived since.
+ */
+private fun setupSteps(state: AppUiState, setup: DeviceSetupState): SetupSteps {
+    val snapshot = (state.clientState as? ClientState.Available)?.snapshot
+    val access = CapabilityRows.access(state.clientState, setup.notificationListenerGranted, setup.overlayGranted)
+    val background = BackgroundRows.project(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled))
+    return state.setupRoute
+        ?.takeIf { state.onboardingCompleted != true }
+        ?.let { CapabilityRows.steps(access, background, it) }
+        ?: SetupSteps(access, background)
+}
+
 @Composable
 fun DroidBridgeUi(viewModel: AppViewModel, graph: AppGraph) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -389,10 +403,11 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                     homeState.remote?.enabled == true ||
                     homeState.projection?.mcp?.let { it != HomeMcpRow.Off } == true
                 val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
-                val attention = rows.filter { it.action != null && it.state !in settledCapabilityStates } +
+                val attention = rows.pending() +
                     BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled), connectionEnabled)
                 // Without a snapshot nothing has been checked yet, which is not the same as all set.
                 val checking = snapshot == null || rows.any { it.state in checkingCapabilityStates }
+                val steps = setupSteps(state, setup)
                 PrimaryShell(
                     selected = selectedTab,
                     select = { selectedTab = it },
@@ -426,7 +441,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                             theme = state.theme,
                             setTheme = viewModel::setTheme,
                             status = SettingsStatus(
-                                pendingSetup = attention.size,
+                                pendingSetup = steps.pending.size,
                                 checking = checking,
                                 agent = homeState.agentSummary(),
                                 versionName = graph.apkVersionName,
@@ -708,17 +723,7 @@ private fun CapabilitiesScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckRuntime() }
     val available = state.clientState as? ClientState.Available
     val snapshot = available?.snapshot
-    val unavailableReason = (state.clientState as? ClientState.Unavailable)?.reason
     val setup = rememberDeviceSetup(state)
-    val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) } ?: listOf(
-        CapabilityRow(
-            CapabilityRowKey.Runtime,
-            if (state.clientState is ClientState.Unavailable) CapabilityRowState.Unavailable else CapabilityRowState.Starting,
-            if (state.clientState is ClientState.Unavailable) CapabilityRows.runtimeAction(unavailableReason) else null,
-            unavailableReason,
-        ),
-        CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connecting),
-    )
     val actionHandler = rememberCapabilityActionHandler(viewModel, navigate)
     Scaffold(
         modifier = Modifier.testTag("route:Capabilities"),
@@ -760,16 +765,10 @@ private fun CapabilitiesScreen(
             }
         },
     ) { padding ->
-        val projected = BackgroundRows.project(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled))
-        // First setup asks only for the chosen route's steps; opened later, the page reports every
-        // fact this device has, because a stronger backend may have arrived since.
-        val steps = state.setupRoute
-            ?.takeIf { state.onboardingCompleted != true }
-            ?.let { CapabilityRows.steps(rows, projected, it) }
-            ?: SetupSteps(rows, projected)
+        val steps = setupSteps(state, setup)
         val access = steps.access
         val background = steps.background
-        val pending = (access + background).filter { it.action != null && it.state !in settledCapabilityStates }
+        val pending = steps.pending
         // The next step is the first open item; the others stay visible but quieter.
         val next = pending.firstOrNull()?.key
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {

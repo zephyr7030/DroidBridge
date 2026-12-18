@@ -11,6 +11,8 @@ import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.settledCapabilityStates
 import com.droidbridge.standalone.client.CapabilityRows
+import com.droidbridge.standalone.client.SetupSteps
+import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.SetupRoute
 import com.droidbridge.ui.client.RuntimeSnapshot
@@ -67,6 +69,27 @@ class I15_SetupGuideTest {
             listOf(CapabilityRowKey.BatteryOptimization, CapabilityRowKey.BackgroundRestriction, CapabilityRowKey.VendorAutostart),
             afterKill.map { it.key },
         )
+    }
+
+    @Test
+    fun the_capabilities_count_includes_the_steps_home_never_raises() {
+        val facts = openFacts.copy(batteryUnrestricted = true, backgroundRestricted = false, vendorAutostart = false)
+        assertTrue(BackgroundRows.attention(facts, BackgroundKeeper.None, connectionEnabled = true).isEmpty())
+        val access = CapabilityRows.access(
+            ClientState.Available(snapshot(mapOf("shizuku.shell" to AvailabilityFact(AvailabilityState.Available)))),
+            notificationListenerGranted = true,
+            overlayGranted = true,
+        )
+        val pending = SetupSteps(access, BackgroundRows.project(facts, BackgroundKeeper.None)).pending.map { it.key }
+        assertTrue(CapabilityRowKey.RecentsLock in pending)
+        assertTrue(CapabilityRowKey.Shizuku !in pending)
+    }
+
+    @Test
+    fun a_runtime_without_a_snapshot_counts_its_repair_only_once_it_is_unavailable() {
+        fun pending(state: ClientState) = SetupSteps(CapabilityRows.access(state, true, true), emptyList()).pending
+        assertTrue(pending(ClientState.Connecting).isEmpty())
+        assertEquals(CapabilityAction.Retry, pending(ClientState.Unavailable("FIXTURE")).single().action)
     }
 
     @Test

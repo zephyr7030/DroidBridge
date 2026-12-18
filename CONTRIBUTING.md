@@ -48,10 +48,22 @@ the root edition as the `droidbridge_debug` module with `com.droidbridge.root.de
 ## Before sending a pull request
 
 ```bash
-./gradlew :ui-common:testDebugUnitTest :standalone:testDebugUnitTest :standalone:lintDebug :root-frontend:lintDebug
+pwsh tools/check-tests.ps1
+```
+
+It runs what the release check runs, and needs the toolchain above. The parts, to run one alone:
+
+```bash
+pwsh tools/check-architecture.ps1
+pwsh tools/check-dependency-policy.ps1
+pwsh tools/test-notice-dependencies.ps1
+python -m unittest discover -s tools -p "test_*.py"
+./gradlew :ui-common:testDebugUnitTest :standalone:testDebugUnitTest :ui-common:lintDebug :standalone:lintDebug :root-frontend:lintDebug
+cd go/tsnet-helper && go test ./...
 cd rust
 cargo test --locked --workspace
 cargo ndk -t arm64-v8a --platform 33 clippy --locked -p daemon -p app_native --all-targets --features daemon/debug-module -- -D warnings
+cargo ndk -t arm64-v8a --platform 33 clippy --locked -p runtime -- -D warnings
 ```
 
 - Keep changes focused, and match the style of the surrounding code.

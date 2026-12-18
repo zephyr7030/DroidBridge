@@ -306,8 +306,9 @@ private fun <T> ChoiceDialog(
     )
 }
 
-/** What the Settings rows report live: the same facts Home shows, read once by the Main entry. */
+/** What the Settings rows report live, read once by the Main entry. */
 data class SettingsStatus(
+    /** The steps the capabilities page itself counts, which may be more than Home raises. */
     val pendingSetup: Int,
     val checking: Boolean,
     val agent: AgentConnectionSummary?,
