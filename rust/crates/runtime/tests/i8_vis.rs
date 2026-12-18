@@ -667,6 +667,11 @@ async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces()
     )
     .await;
     assert_eq!(observed["result"]["interact"]["coordinate"], true);
+    assert!(observed["result"].get("nodes").is_none());
+    assert_eq!(
+        observed["result"]["foreground"]["package"], "com.android.settings",
+        "{observed}"
+    );
     assert_eq!(
         observed["result"]["interact"]["node_unavailable_reason"],
         "NODES_NOT_REQUESTED"

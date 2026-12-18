@@ -542,6 +542,7 @@ mod tests {
                 refresh_hash: crate::oauth::token_hash("refresh"),
                 refresh_expires_ms: u64::MAX,
                 previous_refresh_hash: None,
+                replacement_unused: false,
             }],
         };
         let remote = crate::OAuthServer::new(
@@ -624,6 +625,7 @@ mod tests {
                 refresh_hash: crate::oauth::token_hash("refresh"),
                 refresh_expires_ms: u64::MAX,
                 previous_refresh_hash: None,
+                replacement_unused: false,
             }],
         };
         let remote = crate::OAuthServer::new(

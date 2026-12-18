@@ -3,12 +3,14 @@ package main
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateTargetRejectsNonLoopback(t *testing.T) {
@@ -161,5 +163,24 @@ func TestProxyGzipsLargeJSONOnlyForClientsThatAcceptIt(t *testing.T) {
 		if plain.Header().Get("Content-Encoding") != "" || plain.Body.String() != payload {
 			t.Fatalf("Accept-Encoding %q must get the body unchanged", refused)
 		}
+	}
+}
+
+func TestStartWaitsUntilInterfacesCanBeListed(t *testing.T) {
+	calls := 0
+	offlineTwice := func() error {
+		calls++
+		if calls < 3 {
+			return errors.New("netlinkrib: permission denied")
+		}
+		return nil
+	}
+	if !waitForInterfaces(context.Background(), offlineTwice, time.Millisecond) || calls != 3 {
+		t.Fatalf("did not wait for the network: %d calls", calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if waitForInterfaces(ctx, func() error { return errors.New("offline") }, time.Hour) {
+		t.Fatal("a stopped helper kept waiting")
 	}
 }

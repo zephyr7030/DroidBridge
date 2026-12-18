@@ -109,6 +109,7 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- Coordinates: current observation_id and native display pixels.\n",
                 "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
                 "- Text: focus the editor first. Verify the UI after interactions.\n",
+                "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
                 "- lease acquire takes screen input until release or ttl; send its lease_id with every interaction."
             ),
             false,
@@ -261,6 +262,19 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                     "operation": "list",
                     "include_system": false,
                     "limit": 10
+                }
+            },
+            {
+                "action": "launch",
+                "input": {
+                    "operation": "package",
+                    "package_name": "com.android.settings"
+                }
+            },
+            {
+                "action": "clipboard",
+                "input": {
+                    "operation": "read"
                 }
             }
         ]),
@@ -692,6 +706,31 @@ impl<H: McpHost> McpFacade<H> {
         )
     }
 
+    /// Names the first argument that does not fit the tool's advertised schema and what it takes.
+    fn refused_arguments(&self, name: &str, arguments: &Map<String, Value>) -> (String, String) {
+        let schema = self
+            .tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|tool| tool["name"] == name)
+            .map_or(&Value::Null, |tool| &tool["inputSchema"]);
+        SchemaMismatch {
+            definitions: &schema["$defs"],
+        }
+        .find(
+            schema,
+            &Value::Object(arguments.clone()),
+            "params.arguments",
+        )
+        .unwrap_or_else(|| {
+            (
+                "params.arguments".to_owned(),
+                "the action or input does not match this tool's advertised schema".to_owned(),
+            )
+        })
+    }
+
     async fn call_tool(&self, id: Value, params: &Map<String, Value>, legacy: bool) -> McpResponse {
         // Only the stateless revision carries `_meta` on every request.
         let (shaped, expected) = if legacy {
@@ -774,13 +813,8 @@ impl<H: McpHost> McpFacade<H> {
         // The arguments must be exactly this tool's generated `{action,input}` union; decoding
         // through the Contract type applies the same schema the tool definition advertises.
         if serde_json::from_value::<PublicPayload>(Value::Object(payload.clone())).is_err() {
-            return invalid_params(
-                id,
-                field_detail(
-                    "params.arguments",
-                    "the action or input does not match this tool's advertised schema",
-                ),
-            );
+            let (field, reason) = self.refused_arguments(name, arguments);
+            return invalid_params(id, field_detail(&field, &reason));
         }
         if !focused_input_names_observation(name, arguments) {
             return invalid_params(
@@ -1899,8 +1933,288 @@ fn rpc_error(status: u16, id: Value, code: i64, message: &str, data: Option<Valu
     json_response(status, &json!({"jsonrpc": "2.0", "id": id, "error": error}))
 }
 
+/// The message repeats the detail because many clients show a model the message and drop `data`.
 fn invalid_params(id: Value, data: Option<Value>) -> McpResponse {
-    rpc_error(200, id, INVALID_PARAMS, "Invalid params", data)
+    let detail = data
+        .as_ref()
+        .and_then(|data| Some((data["field"].as_str()?, data["reason"].as_str()?)));
+    let message = match detail {
+        Some((field, reason)) => format!("Invalid params: {field}: {reason}"),
+        None => "Invalid params".to_owned(),
+    };
+    rpc_error(200, id, INVALID_PARAMS, &message, data)
+}
+
+/// Explains a refused value against the generated schema. The contract decoder alone decides what
+/// is refused; this only words the refusal, and never repeats a value the caller sent.
+struct SchemaMismatch<'a> {
+    definitions: &'a Value,
+}
+
+impl SchemaMismatch<'_> {
+    fn find(&self, schema: &Value, value: &Value, path: &str) -> Option<(String, String)> {
+        let schema = self.resolve(schema);
+        let mut alternatives = self.alternatives(&schema);
+        let is_object = schema["type"] == "object"
+            || alternatives
+                .iter()
+                .all(|alternative| alternative["type"] == "object");
+        if !is_object {
+            return self
+                .scalar_reason(&schema, value)
+                .map(|reason| (path.to_owned(), reason));
+        }
+        let Some(fields) = value.as_object() else {
+            return Some((
+                path.to_owned(),
+                format!("expected an object; {}", self.takes(&alternatives)),
+            ));
+        };
+        let mut settled = Vec::new();
+        while alternatives.len() > 1 {
+            let Some(tag) = shared_tag(&alternatives, &settled) else {
+                break;
+            };
+            let given = fields.get(&tag).and_then(Value::as_str);
+            let matching = alternatives
+                .iter()
+                .filter(|alternative| {
+                    given.is_some_and(|given| {
+                        tag_values(&alternative["properties"][&tag]).contains(&given)
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if matching.is_empty() {
+                let mut names = Vec::new();
+                for alternative in &alternatives {
+                    for name in tag_values(&alternative["properties"][&tag]) {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                let names = names.join(", ");
+                return Some((
+                    format!("{path}.{tag}"),
+                    // Every action carries one `input`, so listing them all would say nothing.
+                    if tag == "action" {
+                        format!("required, one of: {names}")
+                    } else {
+                        format!("required, one of: {names}; {}", self.takes(&alternatives))
+                    },
+                ));
+            }
+            alternatives = matching;
+            settled.push(tag);
+        }
+        if alternatives.len() > 1 {
+            let complete = alternatives
+                .iter()
+                .filter(|alternative| {
+                    required(alternative)
+                        .iter()
+                        .all(|name| fields.contains_key(*name))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if complete.len() != 1 {
+                return Some((path.to_owned(), self.takes(&alternatives)));
+            }
+            alternatives = complete;
+        }
+        let shape = alternatives.first()?;
+        if let Some(missing) = required(shape)
+            .into_iter()
+            .find(|name| !fields.contains_key(*name))
+        {
+            let path = format!("{path}.{missing}");
+            return self
+                .find(&shape["properties"][missing], &json!({}), &path)
+                .filter(|(inner, _)| *inner != path)
+                .or_else(|| Some((path, format!("required; {}", self.takes(&alternatives)))));
+        }
+        for (name, value) in fields {
+            let Some(property) = shape["properties"].get(name) else {
+                let named = name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+                return Some((
+                    if named {
+                        format!("{path}.{name}")
+                    } else {
+                        path.to_owned()
+                    },
+                    format!("unknown field; {}", self.takes(&alternatives)),
+                ));
+            };
+            if let Some(found) = self.find(property, value, &format!("{path}.{name}")) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The schema behind a `$ref`, kept with the keywords written beside the reference.
+    fn resolve(&self, schema: &Value) -> Value {
+        let mut schema = schema.clone();
+        while let Some(name) = schema["$ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .map(str::to_owned)
+        {
+            schema = self.definitions[name.as_str()].clone();
+        }
+        schema
+    }
+
+    /// The object shapes a schema allows, each with the fields its parent shares between them.
+    fn alternatives(&self, schema: &Value) -> Vec<Value> {
+        let Some(branches) = schema["oneOf"].as_array().or(schema["anyOf"].as_array()) else {
+            return vec![schema.clone()];
+        };
+        branches
+            .iter()
+            .flat_map(|branch| {
+                let mut branch = self.resolve(branch);
+                if let (Some(shared), Some(own)) = (
+                    schema["properties"].as_object(),
+                    branch.get_mut("properties").and_then(Value::as_object_mut),
+                ) {
+                    for (name, property) in shared {
+                        own.entry(name.clone()).or_insert_with(|| property.clone());
+                    }
+                }
+                if let (Some(shared), Some(branch)) =
+                    (schema["required"].as_array(), branch.as_object_mut())
+                {
+                    let names = branch
+                        .entry("required")
+                        .or_insert_with(|| Value::Array(Vec::new()));
+                    if let Some(names) = names.as_array_mut() {
+                        names.extend(shared.iter().cloned());
+                    }
+                }
+                self.alternatives(&branch)
+            })
+            .collect()
+    }
+
+    fn scalar_reason(&self, schema: &Value, value: &Value) -> Option<String> {
+        let names = tag_values(schema);
+        if !names.is_empty() {
+            return (!value.as_str().is_some_and(|value| names.contains(&value)))
+                .then(|| format!("expected one of: {}", names.join(", ")));
+        }
+        // Every `pattern` the contract publishes is the UUIDv4 one.
+        if schema["pattern"].is_string() {
+            let parsed = value.as_str().map(str::to_owned).map(RequestId::parse);
+            return (!matches!(parsed, Some(Ok(_)))).then(|| "expected a UUIDv4".to_owned());
+        }
+        let fits = match schema["type"].as_str()? {
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "array" => value.is_array(),
+            _ => return None,
+        };
+        let number = value.as_f64();
+        let below = number
+            .zip(schema["minimum"].as_f64())
+            .is_some_and(|(number, minimum)| number < minimum);
+        let above = number
+            .zip(schema["maximum"].as_f64())
+            .is_some_and(|(number, maximum)| number > maximum);
+        (!fits || below || above).then(|| format!("expected {}", self.kind(schema)))
+    }
+
+    fn kind(&self, schema: &Value) -> String {
+        let schema = self.resolve(schema);
+        let names = tag_values(&schema);
+        if !names.is_empty() {
+            return names.join("|");
+        }
+        match (
+            schema["type"].as_str(),
+            schema["minimum"].as_f64(),
+            schema["maximum"].as_f64(),
+        ) {
+            (Some("integer"), Some(minimum), Some(maximum)) => {
+                format!("integer {minimum}..{maximum}")
+            }
+            (Some("integer"), Some(minimum), None) => format!("integer {minimum}.."),
+            (Some("integer"), None, Some(maximum)) => format!("integer up to {maximum}"),
+            (Some(kind), _, _) => kind.to_owned(),
+            (None, _, _) => "object".to_owned(),
+        }
+    }
+
+    /// The fields each shape takes, such as `takes operation=read, or operation=write, text (string)`.
+    fn takes(&self, alternatives: &[Value]) -> String {
+        let shapes = alternatives
+            .iter()
+            .map(|shape| {
+                let needed = required(shape);
+                let describe = |name: &str, property: &Value| match tag_values(property).as_slice()
+                {
+                    [only] => format!("{name}={only}"),
+                    _ => format!("{name} ({})", self.kind(property)),
+                };
+                let mut parts = Vec::new();
+                for wanted in [true, false] {
+                    for (name, property) in shape["properties"].as_object().into_iter().flatten() {
+                        if needed.contains(&name.as_str()) == wanted {
+                            let described = describe(name, property);
+                            parts.push(if wanted {
+                                described
+                            } else {
+                                format!("optional {described}")
+                            });
+                        }
+                    }
+                }
+                if parts.is_empty() {
+                    "no fields".to_owned()
+                } else {
+                    parts.join(", ")
+                }
+            })
+            .collect::<Vec<_>>();
+        format!("takes {}", shapes.join("; or "))
+    }
+}
+
+fn required(schema: &Value) -> Vec<&str> {
+    schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// The fixed strings a schema allows, empty when it allows any value.
+fn tag_values(schema: &Value) -> Vec<&str> {
+    match (schema["const"].as_str(), schema["enum"].as_array()) {
+        (Some(only), _) => vec![only],
+        (None, Some(names)) => names.iter().filter_map(Value::as_str).collect(),
+        (None, None) => Vec::new(),
+    }
+}
+
+/// A required field whose fixed values tell the remaining shapes apart.
+fn shared_tag(alternatives: &[Value], settled: &[String]) -> Option<String> {
+    required(alternatives.first()?)
+        .into_iter()
+        .find(|name| {
+            !settled.iter().any(|done| done == name)
+                && alternatives.iter().all(|alternative| {
+                    required(alternative).contains(name)
+                        && !tag_values(&alternative["properties"][*name]).is_empty()
+                })
+        })
+        .map(str::to_owned)
 }
 
 /// Names the field a rejected request got wrong, so a caller can repair the call from the response

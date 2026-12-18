@@ -22,6 +22,9 @@ const REFRESH_TOKEN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const AUTHORIZATION_MS: u64 = 10 * 60 * 1000;
 const PAIRING_TTL_MS: u64 = 10 * 60 * 1000;
 const CODE_MS: u64 = 60 * 1000;
+/// How long a repeated refresh gets the answer it already got: an agent may refresh from several
+/// workers at once.
+const REFRESH_REPLAY_MS: u64 = 60 * 1000;
 const PIN_ATTEMPTS: u32 = 5;
 pub const PIN_MIN_CHARS: usize = 6;
 pub const PIN_MAX_CHARS: usize = 64;
@@ -81,10 +84,14 @@ pub struct OAuthGrant {
     pub access_expires_ms: u64,
     pub refresh_hash: String,
     pub refresh_expires_ms: u64,
-    /// The refresh token this one replaced. Presenting it again means it was copied, so the grant
-    /// is revoked (OAuth 2.1 §4.3.1).
+    /// The refresh token this one replaced. Presenting it once the replacement is in use means it
+    /// was copied, so the grant is revoked (OAuth 2.1 §4.3.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_refresh_hash: Option<String>,
+    /// The replacement has not been used, so its reply may never have reached the agent over the
+    /// tunnel; until then the replaced token still refreshes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replacement_unused: bool,
 }
 
 /// One approved client as the owner sees it.
@@ -157,6 +164,15 @@ struct Inner {
     codes: HashMap<String, IssuedCode>,
     pairing: Option<ActivePairing>,
     last_used: HashMap<String, u64>,
+    /// The last refresh of each grant, by grant id. Memory only: it holds the tokens themselves.
+    refreshed: HashMap<String, Refreshed>,
+}
+
+struct Refreshed {
+    presented_hash: String,
+    access: String,
+    refresh: String,
+    until_ms: u64,
 }
 
 struct PendingAuthorization {
@@ -200,6 +216,7 @@ impl OAuthServer {
                 codes: HashMap::new(),
                 pairing: None,
                 last_used: HashMap::new(),
+                refreshed: HashMap::new(),
             }),
         })
     }
@@ -352,15 +369,17 @@ impl OAuthServer {
         };
         let hash = token_hash(token);
         let mut inner = self.lock();
-        let Some(grant_id) = inner
-            .records
-            .grants
-            .iter()
-            .find(|grant| constant_eq(&grant.access_hash, &hash) && grant.access_expires_ms > now)
-            .map(|grant| grant.grant_id.clone())
-        else {
+        let Some(index) = inner.records.grants.iter().position(|grant| {
+            constant_eq(&grant.access_hash, &hash) && grant.access_expires_ms > now
+        }) else {
             return challenge(Some("invalid_token"));
         };
+        if inner.records.grants[index].replacement_unused {
+            inner.records.grants[index].replacement_unused = false;
+            // Not saved, the replaced token only stays usable until the next refresh is.
+            let _ = self.persistence.commit(&inner.records);
+        }
+        let grant_id = inner.records.grants[index].grant_id.clone();
         inner.last_used.insert(grant_id, now);
         RemoteOutcome::ServeMcp
     }
@@ -428,11 +447,7 @@ impl OAuthServer {
             redirect_uris,
             registered_ms: now,
         };
-        let mut inner = self.lock();
-        if inner.pending_clients.len() >= MAX_PENDING_CLIENTS {
-            inner.pending_clients.pop_front();
-        }
-        inner.pending_clients.push_back(client.clone());
+        Self::remember_pending(&mut self.lock(), client.clone());
         // Every client is public: PKCE binds the code to the client that asked for it.
         let mut body = json!({
             "client_id": client.client_id,
@@ -446,6 +461,29 @@ impl OAuthServer {
             body["client_name"] = Value::from(name.clone());
         }
         json_reply(201, &body)
+    }
+
+    fn remember_pending(inner: &mut Inner, client: OAuthClient) {
+        if inner.pending_clients.len() >= MAX_PENDING_CLIENTS {
+            inner.pending_clients.pop_front();
+        }
+        inner.pending_clients.push_back(client);
+    }
+
+    /// Takes back a client whose registration is gone: a restart, an eviction or a revocation
+    /// forgets it, while Gemini keeps one `client_id` per address and never registers again.
+    /// Anyone may register any acceptable redirect URI, so this grants nothing a new registration
+    /// would not; the pairing code still decides.
+    fn readopt(client_id: &str, redirect_uri: &str, now: u64) -> Option<OAuthClient> {
+        let issued_here = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(client_id)
+            .is_ok_and(|bytes| bytes.len() == 32);
+        (issued_here && redirect_uri_is_acceptable(redirect_uri)).then(|| OAuthClient {
+            client_id: client_id.to_owned(),
+            client_name: None,
+            redirect_uris: vec![redirect_uri.to_owned()],
+            registered_ms: now,
+        })
     }
 
     fn client(inner: &Inner, client_id: &str) -> Option<OAuthClient> {
@@ -467,14 +505,25 @@ impl OAuthServer {
         };
         let param = |name: &str| params.get(name).map(String::as_str);
         let mut inner = self.lock();
-        let Some(client) = param("client_id").and_then(|id| Self::client(&inner, id)) else {
-            return page(
-                400,
-                &self.notice(
-                    "未知的客户端 / Unknown client",
-                    "这个客户端没有注册，或注册已过期。请在智能体里重新添加连接。",
-                ),
-            );
+        let known = param("client_id").and_then(|id| Self::client(&inner, id));
+        let client = match known {
+            Some(client) => client,
+            None => {
+                let Some(client) = param("client_id")
+                    .zip(param("redirect_uri"))
+                    .and_then(|(id, uri)| Self::readopt(id, uri, now))
+                else {
+                    return page(
+                        400,
+                        &self.notice(
+                            "未知的客户端 / Unknown client",
+                            "这个客户端没有在这台手机上注册。请在智能体里重新添加连接。 / This client is not registered on this phone. Add the connection again in your agent.",
+                        ),
+                    );
+                };
+                Self::remember_pending(&mut inner, client.clone());
+                client
+            }
         };
         let redirect_uri = match param("redirect_uri") {
             Some(uri) if client.redirect_uris.iter().any(|known| known == uri) => uri.to_owned(),
@@ -700,13 +749,26 @@ impl OAuthServer {
                     return oauth_error(400, "invalid_request", "refresh_token is required");
                 };
                 let hash = token_hash(refresh);
+                inner.refreshed.retain(|_, last| last.until_ms > now);
                 let mut records = inner.records.clone();
-                if let Some(index) = records.grants.iter().position(|grant| {
+                let replaced = records.grants.iter().position(|grant| {
                     grant
                         .previous_refresh_hash
                         .as_deref()
                         .is_some_and(|previous| constant_eq(previous, &hash))
-                }) {
+                });
+                if let Some(index) = replaced {
+                    let grant = &records.grants[index];
+                    if let Some(last) = inner.refreshed.get(&grant.grant_id)
+                        && grant.client_id == client_id
+                        && constant_eq(&last.presented_hash, &hash)
+                    {
+                        return token_reply(&last.access, &last.refresh);
+                    }
+                }
+                if let Some(index) =
+                    replaced.filter(|index| !records.grants[*index].replacement_unused)
+                {
                     records.grants.remove(index);
                     retain_granted_clients(&mut records);
                     if self.persistence.commit(&records).is_ok() {
@@ -714,9 +776,15 @@ impl OAuthServer {
                     }
                     return oauth_error(400, "invalid_grant", "the refresh token was already used");
                 }
-                let Some(index) = records.grants.iter().position(|grant| {
-                    constant_eq(&grant.refresh_hash, &hash) && grant.refresh_expires_ms > now
-                }) else {
+                let Some(index) = replaced
+                    .or_else(|| {
+                        records
+                            .grants
+                            .iter()
+                            .position(|grant| constant_eq(&grant.refresh_hash, &hash))
+                    })
+                    .filter(|index| records.grants[*index].refresh_expires_ms > now)
+                else {
                     return oauth_error(
                         400,
                         "invalid_grant",
@@ -733,10 +801,10 @@ impl OAuthServer {
                 let access = random_token();
                 let next_refresh = random_token();
                 let grant = &mut records.grants[index];
-                grant.previous_refresh_hash = Some(std::mem::replace(
-                    &mut grant.refresh_hash,
-                    token_hash(&next_refresh),
-                ));
+                grant.previous_refresh_hash = Some(hash.clone());
+                grant.refresh_hash = token_hash(&next_refresh);
+                grant.replacement_unused = true;
+                let grant_id = grant.grant_id.clone();
                 grant.access_hash = token_hash(&access);
                 grant.access_expires_ms = now + ACCESS_TOKEN_MS;
                 grant.refresh_expires_ms = now + REFRESH_TOKEN_MS;
@@ -744,7 +812,17 @@ impl OAuthServer {
                     return oauth_error(500, "server_error", "the grant could not be saved");
                 }
                 inner.records = records;
-                token_reply(&access, &next_refresh)
+                let reply = token_reply(&access, &next_refresh);
+                inner.refreshed.insert(
+                    grant_id,
+                    Refreshed {
+                        presented_hash: hash,
+                        access,
+                        refresh: next_refresh,
+                        until_ms: now + REFRESH_REPLAY_MS,
+                    },
+                );
+                reply
             }
             _ => oauth_error(
                 400,
@@ -836,8 +914,8 @@ impl OAuthServer {
              <p><b>{}</b> 请求控制这台手机上的卓爱桥（DroidBridge）。<br>\
              <b>{}</b> is asking to control DroidBridge on this phone.</p>\
              <p>授权后会返回到 / Returns to: <code>{}</code></p>\
-             <p>请在手机「卓爱桥 → 智能体连接 → 远程访问」点击<b>配对新智能体</b>获取 6 位配对码。<br>\
-             Tap <b>Pair new agent</b> in DroidBridge → Agent connection → Remote access on your phone for a 6-digit code.</p>",
+             <p>请在手机「卓爱桥 → 智能体连接 → 远程连接」的第 2 步点击<b>获取配对码</b>。<br>\
+             Tap <b>Get pairing code</b> under Step 2 in DroidBridge → Agent connection → Remote connection on your phone.</p>",
             escape_html(name),
             escape_html(name),
             escape_html(&destination),
@@ -846,12 +924,12 @@ impl OAuthServer {
             PairingNotice::None => {}
             PairingNotice::NotActive => {
                 html.push_str(
-                    "<p class=e>当前未开启配对或配对码已过期。请在手机点击「配对新智能体」获取新配对码后再点授权。<br>Pairing is not active or has expired. Tap 'Pair new agent' on your phone, then try again.</p>",
+                    "<p class=e>当前未开启配对或配对码已过期。请在手机点击「获取配对码」，输入新配对码后再点授权。<br>Pairing is not active or has expired. Tap 'Get pairing code' on your phone, then try again.</p>",
                 );
             }
             PairingNotice::Locked => {
                 html.push_str(
-                    "<p class=e>配对码错误次数过多，已自动作废。请在手机重新点击「配对新智能体」生成新配对码。<br>Too many wrong codes; this code has been invalidated. Tap 'Pair new agent' on your phone for a new code.</p>",
+                    "<p class=e>配对码错误次数过多，已自动作废。请在手机重新获取配对码。<br>Too many wrong codes; this code has been invalidated. Get a new pairing code on your phone.</p>",
                 );
             }
             PairingNotice::Wrong(remaining) => {
@@ -999,6 +1077,7 @@ fn new_grant(client_id: &str, now: u64) -> (OAuthGrant, String, String) {
             refresh_hash: token_hash(&refresh),
             refresh_expires_ms: now + REFRESH_TOKEN_MS,
             previous_refresh_hash: None,
+            replacement_unused: false,
         },
         access,
         refresh,
@@ -1447,7 +1526,7 @@ mod tests {
 
         let client_id = register(&server);
         assert!(memory.committed.lock().unwrap().is_empty());
-        // Opening /oauth/authorize BEFORE tapping "Pair new agent" works seamlessly.
+        // Opening /oauth/authorize BEFORE tapping "Get pairing code" works seamlessly.
         let request = begin(&server, &client_id);
         assert_eq!(approve(&server, &request, "000000").status, 401);
         let pairing = server.start_pairing();
@@ -1498,13 +1577,11 @@ mod tests {
         assert_eq!(reply(bearer(&server, access)).status, 401);
         assert_eq!(bearer(&server, next_access), RemoteOutcome::ServeMcp);
 
-        let reused = reply(call(
-            &server,
-            "POST",
-            "/oauth/token",
-            &[],
-            &format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}"),
-        ));
+        let reused = server.token(
+            format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}")
+                .as_bytes(),
+            now_ms() + 2 * REFRESH_REPLAY_MS,
+        );
         assert_eq!(json_body(&reused)["error"], "invalid_grant");
         assert_eq!(reply(bearer(&server, next_access)).status, 401);
         assert!(server.clients().is_empty());
@@ -1537,6 +1614,85 @@ mod tests {
             &format!("request={request}&decision=deny"),
         ));
         assert!(header_value(&denied, "Location").contains("error=access_denied"));
+    }
+
+    #[test]
+    fn a_client_whose_registration_was_lost_pairs_again_with_its_old_id() {
+        let (before, _) = server();
+        let client_id = register(&before);
+        // The server starts over without the registration, as after a restart.
+        let (server, memory) = server();
+        let query = authorization_query(&client_id);
+        let opened = reply(call(&server, "GET", &query, &[], ""));
+        assert_eq!(opened.status, 200);
+        let html = String::from_utf8(opened.body).unwrap();
+        assert!(html.contains("client.example.com"));
+        let start = html.find("name=request value=\"").unwrap() + "name=request value=\"".len();
+        let request = html[start..start + html[start..].find('"').unwrap()].to_owned();
+        assert_eq!(approve(&server, &request, "123456").status, 401);
+        assert!(memory.committed.lock().unwrap().is_empty());
+        let pairing = server.start_pairing();
+        let code = code_from(&approve(&server, &request, &pairing.code));
+        let issued = exchange(&server, &client_id, &code, VERIFIER);
+        assert_eq!(issued.status, 200);
+
+        // A revoked client is back to needing a pairing code, under the same id.
+        assert!(server.revoke_client(&client_id).unwrap());
+        let access = json_body(&issued)["access_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(reply(bearer(&server, &access)).status, 401);
+        assert_eq!(reply(call(&server, "GET", &query, &[], "")).status, 200);
+        assert!(server.clients().is_empty());
+
+        for refused in [
+            query.replace(&client_id, "not-an-id-from-here"),
+            query
+                .replace(&client_id, &random_token())
+                .replace("https%3A%2F%2Fclient", "http%3A%2F%2Fclient"),
+        ] {
+            let refused = reply(call(&server, "GET", &refused, &[], ""));
+            assert_eq!(refused.status, 400);
+            assert!(refused.headers.iter().all(|(name, _)| *name != "Location"));
+        }
+    }
+
+    #[test]
+    fn a_refresh_whose_reply_was_lost_keeps_the_approval_and_a_copied_one_ends_it() {
+        let (server, _) = server();
+        let client_id = register(&server);
+        let request = begin(&server, &client_id);
+        let pairing = server.start_pairing();
+        let code = code_from(&approve(&server, &request, &pairing.code));
+        let first = json_body(&exchange(&server, &client_id, &code, VERIFIER));
+        let refresh = |token: &Value, now: u64| {
+            let token = token["refresh_token"].as_str().unwrap();
+            server.token(
+                format!("grant_type=refresh_token&refresh_token={token}&client_id={client_id}")
+                    .as_bytes(),
+                now,
+            )
+        };
+        let now = now_ms();
+
+        // Two workers refreshing at once get the same tokens.
+        let second = json_body(&refresh(&first, now));
+        assert_eq!(json_body(&refresh(&first, now + 1_000)), second);
+
+        // The reply never arrived and the agent comes back much later with what it has.
+        let later = now + 3 * REFRESH_REPLAY_MS;
+        let third = json_body(&refresh(&first, later));
+        assert_ne!(third["access_token"], second["access_token"]);
+        assert_eq!(refresh(&second, later).status, 400);
+        let access = third["access_token"].as_str().unwrap();
+        assert_eq!(bearer(&server, access), RemoteOutcome::ServeMcp);
+
+        // Once the replacement is in use, the replaced token is a copy and ends the approval.
+        let after = later + 2 * REFRESH_REPLAY_MS;
+        assert_eq!(json_body(&refresh(&first, after))["error"], "invalid_grant");
+        assert!(server.clients().is_empty());
+        assert_eq!(refresh(&third, after).status, 400);
     }
 
     #[test]

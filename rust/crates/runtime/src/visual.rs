@@ -1042,6 +1042,7 @@ where
                                     .foreground
                                     .as_ref()
                                     .and_then(|foreground| foreground.package.clone());
+                                result.foreground = hierarchy.foreground;
                                 if input.include_nodes {
                                     record.node_refs = hierarchy
                                         .nodes
@@ -1050,13 +1051,9 @@ where
                                         .collect();
                                     record.observed = Some(ObservedNodes {
                                         max_nodes: input.max_nodes,
-                                        package: hierarchy
-                                            .foreground
-                                            .as_ref()
-                                            .and_then(|foreground| foreground.package.clone()),
+                                        package: record.foreground_package.clone(),
                                         nodes: hierarchy.nodes.clone(),
                                     });
-                                    result.foreground = hierarchy.foreground;
                                     result.nodes = Some(hierarchy.nodes);
                                     result.nodes_truncated = Some(hierarchy.truncated);
                                 }

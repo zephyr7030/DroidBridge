@@ -355,10 +355,10 @@ class DroidBridgeService : Service() {
     override fun onUnbind(intent: Intent?): Boolean = true
 
     /**
-     * Only the default-process client bind restarts an enabled listener from a bind (S-MCP-004);
-     * broadcast keeper starts and NotificationListener binds never do. The Shizuku keep-alive wake
-     * is the only other caller, and it wakes only a Runtime that died while a connection was enabled,
-     * so boot alone still never starts MCP.
+     * Only the default-process client bind restarts an enabled local MCP from a bind (S-MCP-004);
+     * NotificationListener binds never do. The Shizuku keep-alive wake is the only other caller, and
+     * it wakes only a Runtime that died while a connection was enabled, so boot alone still never
+     * starts local MCP. Remote access also returns from [automationWake].
      */
     private fun restoreMcpForUi(intent: Intent?) {
         if (intent?.action != ACTION_UI_BIND) return
@@ -396,7 +396,7 @@ class DroidBridgeService : Service() {
         }
         tunnelSettings.restore(::setTunnelForeground)
         // The wake follows a Runtime the system ended, so restoring returns a listener it ran;
-        // a boot still never opens one.
+        // a boot still never starts local MCP.
         mcpSettings.restore(::setMcpForeground)
         remoteSettings.restore(::setRemoteForeground)
         foregroundReasons.set(ForegroundReason.SpecialUse, false, KEEPALIVE_WAKE_OWNER)
@@ -477,6 +477,9 @@ class DroidBridgeService : Service() {
         }
         scope.launch {
             try {
+                // Remote access is for a phone nobody is holding, so an enabled one returns after a
+                // boot or an update without the App being opened.
+                remoteSettings.restore(::setRemoteForeground)
                 if (!hostController.wakeAutomation()) {
                     NativeRuntime.nativeRecordHostFault("RUNTIME_UNAVAILABLE", phase)
                 }
@@ -500,6 +503,8 @@ class DroidBridgeService : Service() {
         startRuntime()
         when (intent?.action) {
             ACTION_KEEPALIVE_WAKE -> keepAliveWake()
+            // A sticky restart carries no Intent: the system ended a Runtime that held a connection.
+            null -> if (intent == null) keepAliveWake()
             ACTION_AUTOMATION_WAKE -> automationWake(
                 intent.getStringExtra(EXTRA_AUTOMATION_PHASE) ?: "automation_wake",
             )

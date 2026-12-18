@@ -19,6 +19,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 const REMOTE_FILE: &str = "remote.json";
@@ -244,6 +245,8 @@ pub struct RemoteAccessManager {
     tsnet_binary: Option<PathBuf>,
     tsnet_dns: Vec<String>,
     tsnet: Option<TsnetHandle>,
+    /// Helpers in a row that ended before they reached the tailnet.
+    tsnet_failures: u32,
     tsnet_start_error: Option<String>,
 }
 
@@ -256,6 +259,7 @@ impl RemoteAccessManager {
             tsnet_binary: None,
             tsnet_dns: Vec::new(),
             tsnet: None,
+            tsnet_failures: 0,
             tsnet_start_error: None,
         }
     }
@@ -314,7 +318,9 @@ impl RemoteAccessManager {
     }
 
     /// Starts, keeps, or stops the embedded `tsnet` helper to match the committed `remote.json`.
-    pub fn reconcile_tsnet(&mut self, port: u16, on_origin_committed: Arc<dyn Fn() + Send + Sync>) {
+    /// `on_change` runs when the helper's origin was committed or a helper that ended by itself is due
+    /// again; the caller reconciles everything it serves.
+    pub fn reconcile_tsnet(&mut self, port: u16, on_change: Arc<dyn Fn() + Send + Sync>) {
         let desired = self
             .store
             .read()
@@ -336,18 +342,39 @@ impl RemoteAccessManager {
             self.tsnet_start_error = None;
             return;
         }
-        self.tsnet = None;
+        self.tsnet_failures = match self.tsnet.take() {
+            Some(handle) if handle.is_failed() && handle.status().origin.is_none() => {
+                self.tsnet_failures.saturating_add(1)
+            }
+            _ => 0,
+        };
         let Some(binary) = self.tsnet_binary.clone() else {
             self.tsnet_start_error = Some("embedded Tailscale helper is not installed".to_owned());
             return;
         };
         let state_dir = tsnet_state_dir(self.store.base());
         let store = self.store.clone();
-        let on_origin = Arc::new(move |origin: String| {
-            let _ = store.commit_tsnet_origin(&origin);
-            on_origin_committed();
+        let on_origin = {
+            let on_change = Arc::clone(&on_change);
+            Arc::new(move |origin: String| {
+                let _ = store.commit_tsnet_origin(&origin);
+                on_change();
+            })
+        };
+        let retry = tsnet_retry_delay(self.tsnet_failures);
+        let on_exit = Box::new(move || {
+            std::thread::sleep(retry);
+            on_change();
         });
-        match TsnetHandle::start(&binary, &state_dir, &target, mode, &self.tsnet_dns, on_origin) {
+        match TsnetHandle::start(
+            &binary,
+            &state_dir,
+            &target,
+            mode,
+            &self.tsnet_dns,
+            on_origin,
+            on_exit,
+        ) {
             Ok(handle) => {
                 self.tsnet = Some(handle);
                 self.tsnet_start_error = None;
@@ -602,6 +629,12 @@ impl RemoteAccessManager {
         reply["pairing_expires_ms"] = Value::from(session.expires_ms);
         reply
     }
+}
+
+/// The pause before a helper that ended by itself is started again: 5 s, doubling to 5 min while it
+/// keeps ending before it reached the tailnet.
+fn tsnet_retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((5 << failures.min(6)).min(300))
 }
 
 fn read_bounded<T: for<'de> Deserialize<'de>>(

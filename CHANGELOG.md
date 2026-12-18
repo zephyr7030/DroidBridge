@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.6.7
+
+### English
+- Fix Gemini refusing to connect as an "unknown client" after its agent was removed or the App restarted.
+- Remote access comes back by itself after a reboot, an update, a killed background process or a stopped tunnel, and a network drop no longer makes an agent pair again.
+- An expired Tailscale login now asks you to log in again instead of still showing as connected.
+- A call with wrong arguments now says which one and what it takes; observing without nodes also reports the app in front.
+
+### 中文
+- 修复移除智能体或 App 重启后，Gemini 提示「未知的客户端」连不上。
+- 重启手机、更新、后台被杀或隧道中断后，远程连接会自动恢复；网络抖动不再导致智能体需要重新配对。
+- Tailscale 登录过期时会提示重新登录，不再一直显示已连接。
+- 参数写错时会指明是哪个参数、应该怎么填；不取控件树的屏幕观察也会返回当前前台应用。
+
 ## 0.6.6
 
 ### English

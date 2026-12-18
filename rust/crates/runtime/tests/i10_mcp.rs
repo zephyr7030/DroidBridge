@@ -750,14 +750,90 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
 
     // Arguments outside the tool's generated union are -32602, and the rejection names the field
     // that has to change.
-    for arguments in [
-        json!({"action": "run"}),
-        json!({"action": "status", "input": {}}),
-        json!({"action": "run", "input": {"command": "id", "run_as": "app"}, "extra": true}),
+    for (tool, arguments, field, reason) in [
+        (
+            "command",
+            json!({"action": "run"}),
+            "params.arguments.input.command",
+            concat!(
+                "required; takes command (string), run_as (app|shell|root), ",
+                "optional as_task (boolean), optional cwd (string), ",
+                "optional max_output_bytes (integer 1024..1048576), optional stdin (string), ",
+                "optional timeout_ms (integer 1000..3600000)"
+            ),
+        ),
+        (
+            "command",
+            json!({"action": "run", "input": {"command": "id", "run_as": "app"}, "extra": true}),
+            "params.arguments",
+            "expected an object with only action and input",
+        ),
+        (
+            "android",
+            json!({"action": "start", "input": {}}),
+            "params.arguments.action",
+            "required, one of: package, launch, intent, clipboard, notification",
+        ),
+        (
+            "android",
+            json!({"action": "launch", "input": {"package_name": "a.b"}}),
+            "params.arguments.input.operation",
+            concat!(
+                "required, one of: package, component; takes operation=package, ",
+                "package_name (string); or class_name (string), operation=component, ",
+                "package_name (string)"
+            ),
+        ),
+        (
+            "android",
+            json!({"action": "launch", "input": {"operation": "package", "package": "a.b"}}),
+            "params.arguments.input.package_name",
+            "required; takes operation=package, package_name (string)",
+        ),
+        (
+            "android",
+            json!({"action": "clipboard", "input": {"operation": "read", "text": "x"}}),
+            "params.arguments.input.text",
+            "unknown field; takes operation=read",
+        ),
+        (
+            "visual",
+            json!({"action": "interact", "input": {"operation": "tap", "x": 1, "y": 2}}),
+            "params.arguments.input.target",
+            concat!(
+                "required, one of: node, coordinate; takes node_ref (string), ",
+                "operation (tap|long_press), target=node, optional lease_id (string); or ",
+                "observation_id (string), operation (tap|long_press), target=coordinate, ",
+                "x (integer 0..), y (integer 0..), optional lease_id (string)"
+            ),
+        ),
+        (
+            "visual",
+            json!({"action": "observe", "input": {"max_nodes": "secret-value"}}),
+            "params.arguments.input.max_nodes",
+            "expected integer 1..5000",
+        ),
+        (
+            "task_control",
+            json!({"action": "get", "input": {"task_id": "not-a-task"}}),
+            "params.arguments.input.task_id",
+            "expected a UUIDv4",
+        ),
+        (
+            "filesystem",
+            json!({"action": "read", "input": {"target": {"type": "path"}}}),
+            "params.arguments.input.target.value",
+            "required; takes type (path|content_uri), value (string)",
+        ),
     ] {
-        let response = json_body(&facade.handle(tool_call("command", arguments), TOKEN).await);
+        let response = json_body(&facade.handle(tool_call(tool, arguments), TOKEN).await);
         assert_eq!(response["error"]["code"], -32602);
-        assert_eq!(response["error"]["data"]["field"], "params.arguments");
+        assert_eq!(response["error"]["data"]["field"], field, "{response}");
+        assert_eq!(response["error"]["data"]["reason"], reason);
+        assert_eq!(
+            response["error"]["message"],
+            format!("Invalid params: {field}: {reason}")
+        );
     }
     // Focused text and keys must name the observation they are meant for; Wake Up has no screen
     // to observe and is the one key that need not.

@@ -179,4 +179,22 @@ class RemoteAccessControllerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun aWakeRestoresOnlyARemoteThatIsTurnedOn() {
+        val dir = Files.createTempDirectory("droidbridge-remote-wake").toFile()
+        try {
+            val port = FakeRemotePort()
+            val controller = RemoteAccessController(dir, 8765, "0.6.0", null, port)
+
+            controller.restore { active -> port.events += "fg:$active" }
+            assertTrue(port.events.isEmpty())
+
+            port.enabled = true
+            controller.restore { active -> port.events += "fg:$active" }
+            assertEquals(listOf("fg:true", "restore"), port.events)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

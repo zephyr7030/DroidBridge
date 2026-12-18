@@ -111,6 +111,7 @@ impl TsnetHandle {
         mode: TsnetMode,
         dns_servers: &[String],
         on_origin: Arc<dyn Fn(String) + Send + Sync>,
+        on_exit: Box<dyn FnOnce() + Send>,
     ) -> Result<Self, String> {
         if !binary.is_file() {
             return Err("tsnet helper binary is unavailable".to_owned());
@@ -148,7 +149,14 @@ impl TsnetHandle {
         let reader = thread::Builder::new()
             .name("droidbridge-tsnet-reader".to_owned())
             .spawn(move || {
-                read_events(stdout, status_for_reader, stopping_for_reader, on_origin);
+                let exited =
+                    read_events(stdout, status_for_reader, stopping_for_reader, on_origin);
+                if exited {
+                    // Off the reader thread, which a replacement of this handle joins.
+                    let _ = thread::Builder::new()
+                        .name("droidbridge-tsnet-exit".to_owned())
+                        .spawn(on_exit);
+                }
             })
             .map_err(|error| format!("cannot watch tsnet helper: {error}"))?;
 
@@ -230,12 +238,13 @@ impl Drop for TsnetHandle {
     }
 }
 
+/// Follows the helper until its output ends; whether it ended without being asked to is returned.
 fn read_events(
     stdout: impl std::io::Read,
     status: Arc<Mutex<TsnetStatus>>,
     stopping: Arc<AtomicBool>,
     on_origin: Arc<dyn Fn(String) + Send + Sync>,
-) {
+) -> bool {
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
         let Ok(line) = line else {
@@ -290,7 +299,8 @@ fn read_events(
                 .spawn(move || callback(origin));
         }
     }
-    if !stopping.load(Ordering::SeqCst) {
+    let unasked = !stopping.load(Ordering::SeqCst);
+    if unasked {
         let mut current = status.lock().unwrap_or_else(PoisonError::into_inner);
         if !matches!(current.phase, TsnetPhase::Stopped | TsnetPhase::Failed) {
             current.phase = TsnetPhase::Failed;
@@ -299,6 +309,7 @@ fn read_events(
             }
         }
     }
+    unasked
 }
 
 /// Removes the private `tsnet` state directory, ignoring `NotFound`.
@@ -361,12 +372,19 @@ mod tests {
         let input = "{\"event\":\"starting\",\"mode\":\"funnel\"}\n";
         let status = Arc::new(Mutex::new(TsnetStatus::default()));
         let stopping = Arc::new(AtomicBool::new(false));
-        read_events(
+        assert!(read_events(
             input.as_bytes(),
             Arc::clone(&status),
             stopping,
             Arc::new(|_| {}),
-        );
+        ));
+        let asked = Arc::new(AtomicBool::new(true));
+        assert!(!read_events(
+            input.as_bytes(),
+            Arc::default(),
+            asked,
+            Arc::new(|_| {})
+        ));
         let final_status = status.lock().unwrap().clone();
         assert_eq!(final_status.phase, TsnetPhase::Failed);
         assert!(final_status.detail.is_some());

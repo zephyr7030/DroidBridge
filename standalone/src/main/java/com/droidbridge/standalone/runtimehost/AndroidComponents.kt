@@ -176,6 +176,7 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
  * Boot, package-replacement, time, timezone and exact-alarm grant broadcasts only reload the
  * owner/store and reconcile the APK-hosted alarm from canonical due truth (S-LIFE-004); no tool
  * side effect runs. A grant needs it because revoking the permission cancelled the armed alarm.
+ * The same wake brings back an enabled remote connection.
  */
 class RuntimeReconcileReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

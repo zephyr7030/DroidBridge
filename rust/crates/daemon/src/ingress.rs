@@ -32,7 +32,7 @@ pub(crate) struct DaemonIngress<H> {
     tunnel_failed: bool,
     tunnel_diagnostics: TunnelDiagnostics,
     remote: RemoteAccessManager,
-    remote_origin_dirty: Arc<AtomicBool>,
+    remote_dirty: Arc<AtomicBool>,
 }
 
 impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
@@ -49,7 +49,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
             tunnel_failed: false,
             tunnel_diagnostics: TunnelDiagnostics::new(),
             remote,
-            remote_origin_dirty: Arc::new(AtomicBool::new(false)),
+            remote_dirty: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -77,9 +77,10 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     }
 
     pub(crate) fn poll_remote(&mut self) {
-        if self.remote_origin_dirty.swap(false, Ordering::AcqRel) {
+        if self.remote_dirty.swap(false, Ordering::AcqRel) {
             self.remote.reconcile();
             self.reconcile_listener();
+            self.reconcile_tsnet();
         }
     }
 
@@ -340,7 +341,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         if self.host.is_none() {
             return;
         }
-        let dirty = Arc::clone(&self.remote_origin_dirty);
+        let dirty = Arc::clone(&self.remote_dirty);
         self.remote.reconcile_tsnet(
             self.port,
             Arc::new(move || {

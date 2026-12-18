@@ -23,7 +23,9 @@ import (
 	"syscall"
 	"time"
 
+	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
 
@@ -236,9 +238,11 @@ func newProxy(target *url.URL, canonicalHost string) *httputil.ReverseProxy {
 			Timeout:   5 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
-		ResponseHeaderTimeout: 120 * time.Second,
+		MaxIdleConns: 16,
+		// Shorter than the 10 s after which the listener closes an idle connection, so a call is
+		// never written to one it is closing. There is no response timeout: a command may run longer
+		// than any fixed one, and the caller leaving ends the request.
+		IdleConnTimeout: 5 * time.Second,
 	}
 	return &httputil.ReverseProxy{
 		Transport:     transport,
@@ -368,7 +372,10 @@ func extractAuthURL(msg string) string {
 	return strings.TrimRight(fields[0], ".,;)")
 }
 
-var errNodeOSChanged = errors.New("tailscale node OS changed since last connection")
+var (
+	errNodeOSChanged = errors.New("tailscale node OS changed since last connection")
+	errLoginExpired  = errors.New("tailscale login expired")
+)
 
 func hasNodeOSChangedHealth(health []string) bool {
 	for _, entry := range health {
@@ -380,17 +387,57 @@ func hasNodeOSChangedHealth(health []string) bool {
 }
 
 func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
-	for attempt := range 2 {
+	stateReset := false
+	for {
 		err := runTsnetOnce(ctx, cfg, emit)
-		if errors.Is(err, errNodeOSChanged) && attempt == 0 {
+		switch {
+		case errors.Is(err, errNodeOSChanged) && !stateReset:
 			// Migrating from 0.6.0 (GOOS=android) to GOOS=linux changes Hostinfo.OS; Tailscale
 			// control rejects the persisted node state, so reset the state dir once and re-login.
 			_ = os.RemoveAll(cfg.stateDir)
-			continue
+			stateReset = true
+		case errors.Is(err, errLoginExpired):
+			// Start over, so the owner is asked to log in again instead of being shown a
+			// connection nobody can reach.
+		default:
+			return err
 		}
-		return err
 	}
-	return nil
+}
+
+// watchLogin closes expired once a running node needs its owner to log in again.
+func watchLogin(ctx context.Context, lc *local.Client, expired chan<- struct{}) {
+	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+	if err != nil {
+		return
+	}
+	defer watcher.Close()
+	for {
+		n, err := watcher.Next()
+		if err != nil {
+			return
+		}
+		if n.State != nil && *n.State == ipn.NeedsLogin {
+			close(expired)
+			return
+		}
+	}
+}
+
+const interfaceRetry = 3 * time.Second
+
+// waitForInterfaces returns once the interfaces can be listed, or false when ctx ends first. An App
+// UID may not list them itself and falls back to the routed source address, which does not exist
+// before the phone has a network; tsnet asks once while starting and gives up, as after a boot.
+func waitForInterfaces(ctx context.Context, list func() error, retry time.Duration) bool {
+	for list() != nil {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(retry):
+		}
+	}
+	return true
 }
 
 func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
@@ -398,6 +445,13 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	emit.send(eventPayload{Event: "starting", Mode: cfg.mode})
+	listInterfaces := func() error {
+		_, err := netmon.GetInterfaceList()
+		return err
+	}
+	if !waitForInterfaces(ctx, listInterfaces, interfaceRetry) {
+		return nil
+	}
 
 	var lastAuthMu sync.Mutex
 	lastAuthURL := ""
@@ -594,6 +648,11 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 
 	emit.send(eventPayload{Event: "running", Mode: cfg.mode, Origin: origin})
 
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	expired := make(chan struct{})
+	go watchLogin(watchCtx, lc, expired)
+
 	// Proactively warm up and cache the Let's Encrypt certificate in the background so the
 	// first external MCP/OAuth client connection does not time out waiting on DNS-01 issuance.
 	go func() {
@@ -608,6 +667,9 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		_ = httpServer.Shutdown(shutdownCtx)
 		cancelShutdown()
 		return nil
+	case <-expired:
+		_ = httpServer.Close()
+		return errLoginExpired
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
 			return fmt.Errorf("proxy serve: %w", err)

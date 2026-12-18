@@ -147,6 +147,7 @@ impl IngressState {
                             manager.reconcile();
                         }
                         let _ = state.reconcile_listener();
+                        state.reconcile_tsnet();
                     }
                 }),
             );
