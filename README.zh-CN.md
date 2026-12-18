@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>运行在手机上的 Android MCP 服务器。</b><br>
-  通过 OpenAI 官方安全隧道连接 ChatGPT，让 AI 智能体操作你的手机，<br>
+  在任何地方连接 Claude、Gemini、ChatGPT 等智能体，让它们操作你的手机，<br>
   并在手机本机运行定时自动化——不需要电脑，不需要 ADB。
 </p>
 
@@ -31,8 +31,9 @@
 
 ## 为什么选卓爱桥
 
-- **ChatGPT 官方隧道。** 手机通过 HTTPS 主动向 OpenAI 的 Secure MCP Tunnel 取任务：不开放端口，
-  不需要公网地址，中间没有我们自己的中转。
+- **任何智能体，在哪都能连。** Claude、Gemini、Antigravity 等智能体通过内置 Tailscale（无需自有域名）
+  或你自己的 HTTPS 隧道连接，每个都在手机上用一次性配对码授权。ChatGPT 走 OpenAI 官方安全隧道，
+  不开放端口，中间没有我们自己的中转。
 - **运行在手机上。** MCP 服务器和它驱动的一切都在设备里。只有想用电脑上的智能体时才需要电脑和 ADB。
 - **比对话更持久的自动化。** 说一次，手机就按计划或事件一直做下去；Root 版由开机自启、不依赖任何 App 的后端执行。
 - **权限恰好等于你授予的。** 没有额外的远程权限层，没有统计数据，开源（Apache-2.0）。
@@ -43,14 +44,15 @@
 
 | 连接方式 | 适用于 | 如何到达手机 |
 |---|---|---|
-| **ChatGPT** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
+| **ChatGPT 官方隧道** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
 | **本地 MCP** | 同一台手机上的智能体，或通过 `adb forward` 连接的电脑 | `127.0.0.1:8765/mcp`（Root 版为 8766 端口）上的 Streamable HTTP，使用 Bearer 令牌。 |
-| **远程连接** | Gemini 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用 PIN 授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
+| **远程连接** | Claude、Gemini、Antigravity、Claude Code、Codex 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用一次性配对码授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
+
 ## 智能体能做什么
 
 | 工具 | 覆盖范围 |
 |---|---|
-| `context` | 卓爱桥状态、能力和工具目录 |
+| `context` | 卓爱桥状态和能力、工具目录、最新正式版本，以及用于反馈问题的 App 故障记录（`diagnostics`） |
 | `visual` | 观察屏幕（截图和界面层级）、点击、长按、滑动、输入文字、按键和组合键；输入可绑定到所观察的应用，并可用租约独占屏幕输入 |
 | `android` | 查看应用、启动应用和 Intent、剪贴板、通知 |
 | `filesystem` | 查看、读取、写入、编辑、移动、删除、ZIP 打包解包、下载文件 |
@@ -123,6 +125,7 @@
 
 - Android 13 到 17，**arm64-v8a** 设备（模拟器与 ChromeOS 可使用独立的 **x86_64** APK）；Root 版仅支持 arm64-v8a。
 - 连接 ChatGPT：需要支持网页开发者模式的套餐（Plus 及以上），以及在 OpenAI 平台创建的安全隧道和 Runtime API Key。
+- 连接 Claude、Gemini 等远程智能体：需要一个免费的 Tailscale 账号，或你自己的 HTTPS 隧道。
 - 可选：[Shizuku](https://shizuku.rikka.app/)，以及 [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU) 或 [APatch](https://github.com/bmax121/APatch)，用于 Root 版。
 
 ## 安装
@@ -132,7 +135,7 @@
 1. 在[最新版本](https://github.com/zephyr7030/DroidBridge/releases/latest)（标签 `apk-v<版本>`）按设备架构下载并安装：ARM64 手机下载 `droidbridge-<版本>-arm64-v8a.apk`，x86_64 设备或模拟器下载 `droidbridge-<版本>-x86_64.apk`。
 2. 打开卓爱桥，首次启动引导会让你选择智能体类型，并逐项完成权限设置。
 
-版本附带 `SHA256SUMS.txt` 和签名的 `release.json`，App 的 **更新** 页会用签名校验自身更新。
+版本附带 `SHA256SUMS.txt` 和按架构区分的签名更新清单（arm64-v8a 用 `release.json`，x86_64 用 `release-x86_64.json`），App 的 **更新** 页会用签名校验自身更新，并下载与当前安装架构一致的安装包。
 
 **Root 版**
 
@@ -150,15 +153,16 @@
    再在 [ChatGPT 插件页](https://chatgpt.com/plugins) 点 **添加 → 创建 MCP 应用**，用你的隧道连接，认证选 **无**。App 页面上有这两个页面的链接。
 4. 让 ChatGPT 使用卓爱桥，第一次调用会显示在 App 里。
 
-## 连接 Gemini 等远程智能体
+## 连接 Claude、Gemini 等远程智能体
 
 **卓爱桥**与 **Root 版**均支持远程访问，且无需开启**本地 MCP**。
 
 **方式一：内置 Tailscale（推荐，无需自有域名或安装 Tailscale App）：**
 
-1. 打开 **智能体连接 → 远程连接**，云端智能体（如 Gemini、Antigravity）选择 **Tailscale Funnel（公网 HTTPS）**，仅限同一 Tailnet 内的智能体选择 **仅 Tailnet**。内置节点在用户空间运行，不占用 Android 的 VPN 槽位。
-2. 保存并登录 Tailscale 账号，如提示未启用 Funnel 按引导一键启用即可。
-3. 在智能体里填入页面显示的**连接器地址**（`https://<设备>.<tailnet>.ts.net/mcp`），在手机点 **配对新智能体** 获取一次性 6 位配对码（10 分钟内有效），输入授权页即可。
+1. 打开 **智能体连接 → 远程连接**，云端智能体（如 Claude、Gemini、Antigravity）选择 **内置 Tailscale · 公网 Funnel**，仅限同一 Tailnet 内的智能体选择 **仅 Tailnet 内网**。内置节点在用户空间运行，不占用 Android 的 VPN 槽位。
+2. 点 **保存并启动 Tailscale**，登录 Tailscale 账号；如提示未启用 Funnel，按引导一键启用即可。
+3. **第 1 步 · 添加到智能体**：在页面上选你的智能体（Claude、Gemini、Antigravity、Claude Code、Codex 或其他），页面会告诉你在该智能体里从哪里添加，并给出要复制的内容：连接器地址（`https://<设备>.<tailnet>.ts.net/mcp`），Claude Code 和 Codex 则是终端命令。
+4. **第 2 步 · 在授权页输入配对码**：智能体打开授权页时，在手机点 **获取配对码**，输入一次性 6 位配对码（10 分钟内有效）。
 
 Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如果手机到这些服务器很慢（例如在中国大陆，我们实测经东京中继每次 TLS 握手需要 3 到 19 秒），智能体可能一直显示"正在连接"甚至超时。遇到这种情况请改用方式二，选一条在你的网络下速度快的隧道。
 
@@ -166,7 +170,7 @@ Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如�
 
 1. 用你自己的 HTTPS 地址接到手机（例如在自有域名上配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)），服务地址填 `http://127.0.0.1:8765`（Root 版为 `8766`），不要改写 `Host` 头。
 2. 打开 **智能体连接 → 远程连接**，选择 **自定义外部隧道**，填入公网 HTTPS 地址（例如 `https://phone.example.com`）并保存。
-3. 在智能体里添加页面显示的**连接器地址**（`https://phone.example.com/mcp`），在手机点 **配对新智能体** 获取一次性 6 位配对码并输入授权页即可。
+3. 在智能体里添加连接器地址（`https://phone.example.com/mcp`），再按上面第 3、4 步用 **获取配对码** 完成配对。
 
 已授权的智能体会列在这个页面上，显示最近一次调用，每个都可以单独吊销。配对码为单次有效（10 分钟过期），连续输错 5 次自动作废。
 
@@ -221,6 +225,7 @@ Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如�
 ```
 
 具体版本、libpcap 步骤和工具链检查见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 交流
 
 提问、反馈设备情况、获取版本更新：欢迎加入 [Telegram 群组](https://t.me/anDroidBridge)。

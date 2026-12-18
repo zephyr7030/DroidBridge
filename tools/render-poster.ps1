@@ -31,9 +31,13 @@ foreach ($target in $targets) {
     # asked for, so the capture is cropped to the design afterwards instead of trusting it.
     $raw = Join-Path ([IO.Path]::GetTempPath()) "droidbridge-poster-$($target.Out)"
     if (Test-Path -LiteralPath $raw) { Remove-Item -LiteralPath $raw }
-    & $exe --headless=new --disable-gpu --hide-scrollbars "--user-data-dir=$profile" `
-        "--force-device-scale-factor=$($target.Scale)" --window-size=1280,800 `
-        --virtual-time-budget=4000 "--screenshot=$raw" $url 2>&1 | Out-Null
+    # Waits for the browser process itself: with Edge already open, calling the executable can
+    # return before the screenshot is written.
+    Start-Process -FilePath $exe -Wait -NoNewWindow -ArgumentList @(
+        '--headless=new', '--disable-gpu', '--hide-scrollbars', "--user-data-dir=$profile",
+        "--force-device-scale-factor=$($target.Scale)", '--window-size=1280,800',
+        '--virtual-time-budget=4000', "--screenshot=$raw", $url
+    )
     if (-not (Test-Path -LiteralPath $raw)) { throw "$($target.Out) was not rendered" }
     $source = [System.Drawing.Bitmap]::new($raw)
     try {

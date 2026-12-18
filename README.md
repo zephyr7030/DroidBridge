@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>An on-device MCP server for Android.</b><br>
-  Connect ChatGPT through OpenAI's official secure tunnel, let AI agents operate your phone,<br>
+  Connect Claude, Gemini, ChatGPT and other agents from anywhere, let them operate your phone,<br>
   and run scheduled automations on the phone itself — no PC, no ADB.
 </p>
 
@@ -31,8 +31,10 @@
 
 ## Why DroidBridge
 
-- **Official ChatGPT tunnel.** The phone polls OpenAI's Secure MCP Tunnel over HTTPS: no open port,
-  no public address and no relay of ours in between.
+- **Any agent, from anywhere.** Claude, Gemini, Antigravity and other agents connect over built-in
+  Tailscale (no domain of your own needed) or your own HTTPS tunnel, each approved on the phone with
+  a one-time pairing code. ChatGPT connects through OpenAI's official Secure MCP Tunnel, with no open
+  port and no relay of ours in between.
 - **Runs on the phone.** The MCP server and everything it drives live on the device. A computer and
   ADB are only needed if you want an agent on a computer.
 - **Automation that outlives the conversation.** Ask once; the phone keeps doing it on a schedule or
@@ -46,14 +48,15 @@ Three ways to connect, side by side:
 
 | Connection | For | How it reaches the phone |
 |---|---|---|
-| **ChatGPT** | ChatGPT on the web (developer mode) | OpenAI's Secure MCP Tunnel. The phone polls OpenAI over HTTPS; no port is opened and no public address is needed. |
+| **ChatGPT official tunnel** | ChatGPT on the web (developer mode) | OpenAI's Secure MCP Tunnel. The phone polls OpenAI over HTTPS; no port is opened and no public address is needed. |
 | **Local MCP** | Agents on the same device, or on a computer over `adb forward` | Streamable HTTP on `127.0.0.1:8765/mcp` (root edition: port 8766) with a bearer token. |
-| **Remote connection** | Gemini and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**), or your own HTTPS tunnel (such as Cloudflare Tunnel). Each agent is approved once with a PIN (OAuth 2.1) and gets its own revocable token. |
+| **Remote connection** | Claude, Gemini, Antigravity, Claude Code, Codex and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**), or your own HTTPS tunnel (such as Cloudflare Tunnel). Each agent is approved once with a one-time pairing code (OAuth 2.1) and gets its own revocable token. |
+
 ## What an agent can do
 
 | Tool | What it covers |
 |---|---|
-| `context` | DroidBridge status, capabilities and the tool catalog |
+| `context` | DroidBridge status and capabilities, the tool catalog, the newest signed release, and the App's fault records (`diagnostics`) for reporting a problem |
 | `visual` | Observe the screen (image and UI hierarchy), tap, long-press, swipe, type text, press keys and key combinations; hold typed input to the app that was observed, and take exclusive use of screen input with a lease |
 | `android` | Inspect packages, launch apps and intents, clipboard, notifications |
 | `filesystem` | Inspect, read, write, edit, move, delete, archive (ZIP) and download files |
@@ -132,6 +135,7 @@ opens the right system page, and tells you when something is already covered by 
   emulators and ChromeOS. The root edition is arm64-v8a only.
 - For ChatGPT: a plan with web developer mode (Plus or higher), a Secure MCP Tunnel and a Runtime
   API key from the OpenAI platform.
+- For Claude, Gemini and other remote agents: a free Tailscale account, or your own HTTPS tunnel.
 - Optional: [Shizuku](https://shizuku.rikka.app/), [Magisk](https://github.com/topjohnwu/Magisk),
   [KernelSU](https://github.com/tiann/KernelSU) or [APatch](https://github.com/bmax121/APatch) for
   the root edition.
@@ -145,8 +149,9 @@ opens the right system page, and tells you when something is already covered by 
    `droidbridge-<version>-x86_64.apk` for x86_64 devices and emulators, and install it.
 2. Open DroidBridge. The first-run guide asks which agent you use and walks through permissions.
 
-The release ships a `SHA256SUMS.txt` and a signed `release.json`; the app's **Updates** page uses
-the signature to verify its own updates.
+The release ships a `SHA256SUMS.txt` and a signed update manifest for each ABI (`release.json` for
+arm64-v8a, `release-x86_64.json` for x86_64); the app's **Updates** page uses the signature to
+verify its own updates and downloads the APK for the ABI it was installed with.
 
 **Root edition**
 
@@ -170,20 +175,24 @@ Module updates are offered by your root manager.
    The app page has links to both.
 4. Ask ChatGPT to use DroidBridge. The first call shows up in the app.
 
-## Connect Gemini or another remote agent
+## Connect Claude, Gemini or another remote agent
 
 Remote access works in both **DroidBridge** and the **root edition**, and does not require turning
 on **Local MCP**.
 
 **Option A — Built-in Tailscale (recommended, no custom domain or Tailscale app needed):**
 
-1. Open **Agent connection → Remote connection** and choose **Tailscale Funnel (public HTTPS)** for
-   cloud agents such as Gemini or Antigravity, or **Tailnet only** for agents on your own Tailscale
-   network. It runs in userspace and does not occupy Android's VPN slot.
-2. Save and sign in with your Tailscale account (and enable Funnel once if prompted).
-3. Copy the **connector address** (`https://<device>.<tailnet>.ts.net/mcp`) into your agent, then
-   tap **Pair new agent** on the phone to get a one-time 6-digit pairing code (valid for 10
-   minutes) and enter it on the authorization page.
+1. Open **Agent connection → Remote connection** and choose **Built-in Tailscale · Public Funnel**
+   for cloud agents such as Claude, Gemini or Antigravity, or **Tailnet only** for agents on your
+   own Tailscale network. It runs in userspace and does not occupy Android's VPN slot.
+2. Tap **Save and start Tailscale** and sign in with your Tailscale account (and enable Funnel once
+   if prompted).
+3. **Step 1 · Add it to your agent**: pick your agent on the page (Claude, Gemini, Antigravity,
+   Claude Code, Codex or Other). It shows where to add the connector in that agent and the values
+   to copy: the connector address (`https://<device>.<tailnet>.ts.net/mcp`), or the terminal command
+   for Claude Code and Codex.
+4. **Step 2 · Enter the pairing code on its sign-in page**: tap **Get pairing code** and enter the
+   one-time 6-digit code (valid for 10 minutes) when the agent opens the authorization page.
 
 Funnel traffic reaches the phone through Tailscale's relay servers. Where the phone cannot reach
 them quickly, for example from mainland China, where we measured 3 to 19 seconds per TLS handshake
@@ -196,8 +205,8 @@ Option B with a tunnel that is fast from your network.
    `http://127.0.0.1:8765` (root edition: `8766`) and leave the `Host` header unchanged.
 2. Open **Agent connection → Remote connection**, choose **Custom external tunnel**, enter your public
    HTTPS address (such as `https://phone.example.com`), and save.
-3. Add the **connector address** (`https://phone.example.com/mcp`) in your agent, tap **Pair new
-   agent** on the phone, and enter the one-time 6-digit pairing code on the authorization page.
+3. Add the connector address (`https://phone.example.com/mcp`) to your agent and pair it with
+   **Get pairing code**, as in steps 3 and 4 above.
 
 Approved agents are listed on the page with their last call, and each can be revoked there. Each
 pairing code is single-use, expires after 10 minutes, and is invalidated after five wrong attempts.
@@ -266,6 +275,7 @@ currently scripted for Windows with PowerShell 7:
 ```
 
 The exact versions, the libpcap step and the toolchain check are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Community
 
 Questions, device reports and release news: join the [Telegram group](https://t.me/anDroidBridge).
