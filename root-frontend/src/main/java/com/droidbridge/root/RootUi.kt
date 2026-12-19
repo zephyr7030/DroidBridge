@@ -1,5 +1,7 @@
 package com.droidbridge.root
 
+import android.content.Intent
+import android.provider.Settings as SystemSettings
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -34,11 +36,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -58,8 +63,6 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.droidbridge.ui.R
-import com.droidbridge.ui.mcp.RemoteAccessRoute
-import com.droidbridge.ui.mcp.RemoteAccessViewModel
 import com.droidbridge.ui.automation.AutomationDetailRoute
 import com.droidbridge.ui.automation.AutomationDetailViewModel
 import com.droidbridge.ui.automation.AutomationEditorRoute
@@ -71,6 +74,7 @@ import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
+import com.droidbridge.ui.client.checkingCapabilityStates
 import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.diagnostics.DiagnosticsRoute
@@ -84,9 +88,12 @@ import com.droidbridge.ui.maintenance.MaintenanceViewModel
 import com.droidbridge.ui.mcp.AgentConnectionRoute
 import com.droidbridge.ui.mcp.McpRoute
 import com.droidbridge.ui.mcp.McpViewModel
+import com.droidbridge.ui.mcp.RemoteAccessRoute
+import com.droidbridge.ui.mcp.RemoteAccessViewModel
 import com.droidbridge.ui.mcp.TunnelRoute
 import com.droidbridge.ui.mcp.TunnelViewModel
 import com.droidbridge.ui.product.about.ProductInfo
+import com.droidbridge.ui.product.automation.PlanRunAs
 import com.droidbridge.ui.product.settings.ThemePreference
 import com.droidbridge.ui.settings.AboutRoute
 import com.droidbridge.ui.settings.DataRoute
@@ -124,6 +131,9 @@ private data class PrimaryDestination(
     @DrawableRes val icon: Int,
     val tag: String,
 )
+
+/** The daemon runs commands only as root. */
+private val ROOT_RUN_AS = listOf(PlanRunAs.Root)
 
 /**
  * The swipeable tabs in their spatial order, Home in the middle one swipe from each; the order also
@@ -173,9 +183,6 @@ private val PopTransition = ContentTransform(
     targetContentZIndex = -1f,
 )
 
-/** A row in one of these states is still being determined; it asks for nothing yet and is not done. */
-private val checkingCapabilityStates = setOf(CapabilityRowState.Starting, CapabilityRowState.Connecting)
-
 @Composable
 fun RootUi(viewModel: RootViewModel, graph: AppGraph) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -214,10 +221,18 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
             }
         }
     }
-    val rows = RootCapabilities.project(state.clientState, state.daemon, BuildConfig.VERSION_CODE.toLong())
+    val context = LocalContext.current
+    var overlayGranted by remember { mutableStateOf(SystemSettings.canDrawOverlays(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { overlayGranted = SystemSettings.canDrawOverlays(context) }
+    val rows = RootCapabilities.project(
+        state.clientState, state.daemon, BuildConfig.VERSION_CODE.toLong(), overlayGranted,
+    )
     val capabilityAction: (CapabilityAction) -> Unit = { action ->
         when (action) {
             CapabilityAction.Diagnostics -> navigate(Diagnostics)
+            CapabilityAction.OpenSettings -> runCatching {
+                context.startActivity(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            }
             else -> viewModel.recheck()
         }
     }
@@ -316,11 +331,12 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                     viewModel = viewModel { AutomationDetailViewModel(graph.automations, key.automationId) },
                     edit = { backStack.add(AutomationEditor(key.automationId)) },
                     openTask = { taskId -> backStack.add(TaskDetail(taskId)) },
+                    runAs = ROOT_RUN_AS,
                 ) { backStack.removeLastOrNull() }
             }
             entry<AutomationEditor> { key ->
                 AutomationEditorRoute(
-                    viewModel = viewModel { AutomationEditorViewModel(graph.automations, key.automationId) },
+                    viewModel = viewModel { AutomationEditorViewModel(graph.automations, key.automationId, ROOT_RUN_AS) },
                 ) { backStack.removeLastOrNull() }
             }
             entry<AgentConnections> {

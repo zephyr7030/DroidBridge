@@ -5,7 +5,7 @@ use contract::{
     AutomationFilesystemCall, AutomationId, AutomationNetworkCall, AutomationTrigger,
     AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation, ExecutionId,
     FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, PointTarget,
-    RunAs, ScalarValue, TaskId, VisualInteractInput,
+    RunAs, ScalarValue, TaskId, VisualInteractInput, VisualScreen,
 };
 use std::collections::BTreeMap;
 
@@ -167,6 +167,11 @@ fn validate_point(target: &PointTarget) -> Result<(), DomainError> {
 }
 
 fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
+    if input.observe() {
+        return Err(DomainError::invalid(
+            "an automation's interaction returns no screen; leave observe out",
+        ));
+    }
     match input {
         VisualInteractInput::Tap { target, .. } | VisualInteractInput::LongPress { target, .. } => {
             validate_point(target)
@@ -220,7 +225,13 @@ fn validate_element(input: &AutomationElementInput) -> Result<(), DomainError> {
 
 fn validate_launch(input: &AndroidLaunchInput) -> Result<(), DomainError> {
     match input {
-        AndroidLaunchInput::Package { package_name } => package(package_name),
+        AndroidLaunchInput::Package {
+            screen: Some(VisualScreen::Second),
+            ..
+        } => Err(DomainError::invalid(
+            "an automation opens apps on the main screen",
+        )),
+        AndroidLaunchInput::Package { package_name, .. } => package(package_name),
         AndroidLaunchInput::Component {
             package_name,
             class_name,

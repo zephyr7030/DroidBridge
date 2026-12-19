@@ -90,7 +90,7 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
         16
     );
     assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 32);
+    assert_eq!(metadata["actions"].as_array().unwrap().len(), 34);
     assert_eq!(
         metadata["result_schema_bindings"]
             .as_object()
@@ -397,4 +397,23 @@ fn i1_g05_settlement_bounds_cover_escaped_terminal_shapes() {
         },
     );
     assert!((serde_json::to_vec(&error).unwrap().len() as u64) < MAX_FRAME_BYTES);
+}
+
+#[test]
+fn a_tap_on_a_node_may_repeat_its_observation_and_a_stray_field_is_named() {
+    let observation = "11111111-1111-4111-8111-111111111111";
+    let tap = |observation_id: &str| {
+        serde_json::from_value::<contract::VisualInteractInput>(serde_json::json!({
+            "operation": "tap",
+            "target": "node",
+            "node_ref": format!("dbnode2:{observation}:24"),
+            "observation_id": observation_id,
+        }))
+    };
+    tap(observation).unwrap();
+    let error = tap("22222222-2222-4222-8222-222222222222").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observation_id does not belong here; this tap takes operation, target, node_ref, lease_id, observe"
+    );
 }

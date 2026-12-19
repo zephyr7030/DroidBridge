@@ -1,5 +1,6 @@
 use crate::DomainError;
 use contract::{ErrorCode, RequestId};
+use std::collections::HashSet;
 
 pub const MAX_RETAINED_REQUESTS: usize = 4096;
 pub const REQUEST_RETENTION_MS: u64 = 86_400_000;
@@ -24,6 +25,24 @@ pub struct DedupIndex {
 }
 
 impl DedupIndex {
+    /// The index a store kept, checked as a whole.
+    pub fn restore(entries: Vec<RetainedRequest>) -> Result<Self, DomainError> {
+        let mut identities = HashSet::with_capacity(entries.len());
+        for entry in &entries {
+            require_digest(&entry.payload_sha256)?;
+            if !identities.insert(entry.request_id.as_str()) {
+                return Err(DomainError::invalid("request_id is retained twice"));
+            }
+        }
+        if entries.len() > MAX_RETAINED_REQUESTS {
+            return Err(DomainError::new(
+                ErrorCode::ResourceLimit,
+                "retained request capacity is full",
+            ));
+        }
+        Ok(Self { entries })
+    }
+
     pub fn entries(&self) -> &[RetainedRequest] {
         &self.entries
     }
@@ -38,15 +57,7 @@ impl DedupIndex {
         if task_cancel {
             return Ok(DedupDecision::BypassForTaskCancel);
         }
-        if payload_sha256.len() != 64
-            || !payload_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(DomainError::invalid(
-                "payload_sha256 must be lowercase hexadecimal SHA-256",
-            ));
-        }
+        require_digest(&payload_sha256)?;
         self.entries
             .retain(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms));
         if let Some(existing) = self
@@ -96,5 +107,19 @@ impl DedupIndex {
             })?;
         entry.expires_at_ms = Some(expiry);
         Ok(expiry)
+    }
+}
+
+fn require_digest(payload_sha256: &str) -> Result<(), DomainError> {
+    if payload_sha256.len() == 64
+        && payload_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(DomainError::invalid(
+            "payload_sha256 must be lowercase hexadecimal SHA-256",
+        ))
     }
 }

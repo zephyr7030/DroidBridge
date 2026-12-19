@@ -1,5 +1,21 @@
 # Changelog / 更新日志
 
+## 0.7.0
+
+### English
+- Second screen (App edition with Shizuku, and root edition): agents work on their own screen while you keep using the phone. A small window shows what they do; stop them, take the app over, or finish a step for them and press Done.
+- Agents can send up to 30 steps in one call and name buttons by their text. Calls are faster: a screenshot takes about half the time.
+- Pages show connections and Tasks as they are now; "Run now" says whether the run really started.
+- Automation details show who runs a command and how long a step waits. Clearing data also clears remote access.
+- Downloads end only when data stops arriving. Gemini is connected from its website in a desktop browser.
+
+### 中文
+- 第二屏幕（App 版 + Shizuku，以及 Root 版）：智能体在自己的屏幕上操作，你照常用手机。小窗显示它在做什么，可以终止、接手，或替它做完一步后点「操作完成」。
+- 智能体一次可发最多 30 步，并能按文字点按钮；调用更快，截图约快一倍。
+- 各页面显示连接和任务的当前状态；「立即运行」会告诉你是否真的开始了。
+- 自动化详情会显示命令以什么身份运行、每步最多等多久；清除数据会一并清除远程连接。
+- 下载只在长时间收不到数据时才中断；Gemini 的连接说明注明要用电脑浏览器标识的网页版。
+
 ## 0.6.7
 
 ### English

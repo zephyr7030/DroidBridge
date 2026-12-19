@@ -48,8 +48,8 @@ fn d64k() -> u64 {
 fn d64m() -> u64 {
     67_108_864
 }
-fn d120s() -> u64 {
-    120_000
+fn d30min() -> u64 {
+    1_800_000
 }
 fn d65535() -> u16 {
     65_535
@@ -175,6 +175,7 @@ pub struct ContextStatusInput {
 #[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextCatalogInput {
+    /// A tool name, such as `visual`: lists its actions with the fields each takes. Empty lists the tools.
     #[serde(default)]
     pub namespace: String,
     #[serde(default)]
@@ -339,6 +340,8 @@ pub struct Compatibility {
 pub struct CatalogAction {
     pub name: String,
     pub automation_compatible: bool,
+    /// The fields the action's `input` takes, one entry per shape.
+    pub input: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_requirement: Option<String>,
 }
@@ -580,7 +583,8 @@ pub struct FilesystemDownloadInput {
     pub destination: FileTarget,
     #[serde(default)]
     pub overwrite: bool,
-    #[serde(default = "d120s")]
+    /// How long the whole download may take, 30 minutes unless set. It also ends when no data arrives for 30 seconds. A download that ends early keeps nothing; the error tells how much had arrived.
+    #[serde(default = "d30min")]
     #[schemars(range(min = 1000, max = 3600000))]
     pub timeout_ms: u64,
 }
@@ -1130,13 +1134,82 @@ pub enum VisualCall {
     View(VisualViewInput),
     #[serde(rename = "interact")]
     Interact(VisualInteractInput),
+    #[serde(rename = "sequence")]
+    Sequence(VisualSequenceInput),
     #[serde(rename = "lease")]
     Lease(VisualLeaseInput),
+    #[serde(rename = "second_screen")]
+    SecondScreen(VisualSecondScreenInput),
+}
+string_enum!(VisualScreen{Main=>"main",Second=>"second"});
+string_enum!(HandOverThen{Resume=>"resume",Close=>"close",Keep=>"keep"});
+string_enum!(HandOverState{WithUser=>"with_user",Returned=>"returned",Closed=>"closed",Kept=>"kept"});
+string_enum!(HandOverLease{Paused=>"paused",Resumed=>"resumed",Ended=>"ended",NotHeld=>"not_held"});
+/// The second screen runs an app where the user does not see it on the phone's own screen, so you can work while they keep using the phone. They watch it in a small floating window and can stop it at any time.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "operation")]
+pub enum VisualSecondScreenInput {
+    /// Open an app on the second screen, creating the screen when needed. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.
+    #[serde(rename = "open")]
+    Open {
+        /// The exact name from `android.package` list; names differ between phones, so do not guess.
+        package_name: String,
+        /// Set true for an app that is already open in the background on the main screen: you continue from the user's own page, and it goes back when you close. An app you handed over comes back by itself when the user presses Done; set this to take it back if they only tell you they are done.
+        #[serde(default)]
+        borrow: bool,
+    },
+    #[serde(rename = "status")]
+    Status {},
+    /// Move the app to the main screen, in front of the user, with its page unchanged. `handoff` in the result says how far it got.
+    #[serde(rename = "hand_over")]
+    HandOver {
+        /// What becomes of the app. `resume`: the user does something midway and you go on afterwards; a small window shows your message with a Done button, the call waits up to 45 seconds, and Done brings the app back here. `close`: the user does the last step and Done closes the app; the call does not wait. `keep`: you are finished and the app stays open for the user, with no window and no Done.
+        then: HandOverThen,
+        /// For `resume` and `close`: what the user must do, as one short request in their language, such as "Please enter your password" or "请输入密码". Do not mention a button: the window adds "then tap Done" itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 120))]
+        message: Option<String>,
+    },
+    /// Go on waiting, up to 45 seconds, for the user to press Done after a `hand_over`; returns as soon as they do. Waiting ends after about three minutes in all; then end your turn.
+    #[serde(rename = "wait")]
+    Wait {},
+    /// End the second screen. Apps opened there are closed with it and borrowed ones go back to the main screen. Use it as soon as the task is done and nobody needs the app.
+    #[serde(rename = "close")]
+    Close {},
+}
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualSecondScreenResult {
+    pub open: bool,
+    /// The app in front on the second screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borrowed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplayGeometry>,
+    /// Where a `hand_over` stands. `with_user`: the user has the app and has not pressed Done. `returned`: they pressed Done and the app is back here. `closed`: they pressed Done and the app was closed. `kept`: the app is theirs for good.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandOverState>,
+    /// Whether the user has seen the small window with your message. False while the app in front hides floating windows, and for `keep`, which shows none; absent when the phone cannot tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_shown: Option<bool>,
+    /// What became of a lease on screen input. `paused`: nothing to release, it does not hold back the user. `resumed`: the same lease_id is valid again. `ended`: go on without lease_id. `not_held`: there was none, and you need none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_lease: Option<HandOverLease>,
+    /// The app the user has in front of them after `hand_over`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_screen_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_by_user: Option<True>,
+    /// What to do next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum VisualLeaseInput {
-    /// Take exclusive use of screen input. While the lease is held, every interaction must carry its `lease_id`; observing is never restricted.
+    /// Take exclusive use of screen input, for when several agents share the phone; one agent alone needs no lease. While the lease is held, every interaction must carry its `lease_id`; observing is never restricted.
     #[serde(rename = "acquire")]
     Acquire {
         /// How long the lease survives without an interaction that uses it; each such interaction renews it.
@@ -1167,6 +1240,12 @@ pub struct VisualObserveInput {
     #[serde(default = "d500")]
     #[schemars(range(min = 1, max = 5000))]
     pub max_nodes: u32,
+    /// Also return layout containers that show nothing and take no input. They are left out by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_layout: bool,
+    /// Leave it out to work on the second screen, or on the main screen of a phone without one. `main` is the phone's own screen, where the user is: set it only when the task is about what they are looking at. Interactions go to the screen their observation came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<VisualScreen>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
@@ -1244,6 +1323,9 @@ pub enum VisualInteractInput {
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
     },
     #[serde(rename = "long_press")]
     LongPress {
@@ -1252,6 +1334,9 @@ pub enum VisualInteractInput {
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
     },
     #[serde(rename = "swipe")]
     Swipe {
@@ -1271,10 +1356,13 @@ pub enum VisualInteractInput {
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
     },
     #[serde(rename = "text")]
     Text {
-        /// Text to enter.
+        /// Text to enter. On the second screen it replaces what the editor holds.
         text: String,
         /// Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1285,6 +1373,9 @@ pub enum VisualInteractInput {
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
     },
     #[serde(rename = "key")]
     Key {
@@ -1298,6 +1389,9 @@ pub enum VisualInteractInput {
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
     },
 }
 
@@ -1509,6 +1603,17 @@ impl VisualInteractInput {
             | Self::Key { lease_id, .. } => lease_id.as_ref(),
         }
     }
+
+    /// Whether the caller wants the screen back with the result.
+    pub fn observe(&self) -> bool {
+        match self {
+            Self::Tap { observe, .. }
+            | Self::LongPress { observe, .. }
+            | Self::Swipe { observe, .. }
+            | Self::Text { observe, .. }
+            | Self::Key { observe, .. } => *observe,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1519,12 +1624,16 @@ enum VisualInteractWire {
         #[serde(flatten)]
         target: PointTarget,
         lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
     },
     #[serde(rename = "long_press")]
     LongPress {
         #[serde(flatten)]
         target: PointTarget,
         lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
     },
     #[serde(rename = "swipe")]
     Swipe {
@@ -1536,6 +1645,8 @@ enum VisualInteractWire {
         #[serde(default = "d300")]
         duration_ms: u64,
         lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
     },
     #[serde(rename = "text")]
     Text {
@@ -1543,6 +1654,8 @@ enum VisualInteractWire {
         node_ref: Option<String>,
         observation_id: Option<UuidV4>,
         lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
     },
     #[serde(rename = "key")]
     Key {
@@ -1551,16 +1664,32 @@ enum VisualInteractWire {
         meta_state: i32,
         observation_id: Option<UuidV4>,
         lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
     },
 }
 
 impl From<VisualInteractWire> for VisualInteractInput {
     fn from(value: VisualInteractWire) -> Self {
         match value {
-            VisualInteractWire::Tap { target, lease_id } => Self::Tap { target, lease_id },
-            VisualInteractWire::LongPress { target, lease_id } => {
-                Self::LongPress { target, lease_id }
-            }
+            VisualInteractWire::Tap {
+                target,
+                lease_id,
+                observe,
+            } => Self::Tap {
+                target,
+                lease_id,
+                observe,
+            },
+            VisualInteractWire::LongPress {
+                target,
+                lease_id,
+                observe,
+            } => Self::LongPress {
+                target,
+                lease_id,
+                observe,
+            },
             VisualInteractWire::Swipe {
                 observation_id,
                 from_x,
@@ -1569,6 +1698,7 @@ impl From<VisualInteractWire> for VisualInteractInput {
                 to_y,
                 duration_ms,
                 lease_id,
+                observe,
             } => Self::Swipe {
                 observation_id,
                 from_x,
@@ -1577,28 +1707,33 @@ impl From<VisualInteractWire> for VisualInteractInput {
                 to_y,
                 duration_ms,
                 lease_id,
+                observe,
             },
             VisualInteractWire::Text {
                 text,
                 node_ref,
                 observation_id,
                 lease_id,
+                observe,
             } => Self::Text {
                 text,
                 node_ref,
                 observation_id,
                 lease_id,
+                observe,
             },
             VisualInteractWire::Key {
                 key_code,
                 meta_state,
                 observation_id,
                 lease_id,
+                observe,
             } => Self::Key {
                 key_code,
                 meta_state,
                 observation_id,
                 lease_id,
+                observe,
             },
         }
     }
@@ -1606,7 +1741,20 @@ impl From<VisualInteractWire> for VisualInteractInput {
 
 impl<'de> Deserialize<'de> for VisualInteractInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        // A node reference carries its observation, so naming that one again says nothing else.
+        if value.get("target").and_then(serde_json::Value::as_str) == Some("node")
+            && let (Some(node), Some(observation)) = (
+                value.get("node_ref").and_then(serde_json::Value::as_str),
+                value
+                    .get("observation_id")
+                    .and_then(serde_json::Value::as_str),
+            )
+            && node.split(':').nth(1) == Some(observation)
+            && let Some(object) = value.as_object_mut()
+        {
+            object.remove("observation_id");
+        }
         let object = value
             .as_object()
             .ok_or_else(|| de::Error::custom("visual interaction input must be an object"))?;
@@ -1617,7 +1765,7 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
         let allowed: &[&str] = match operation {
             "tap" | "long_press" => {
                 match object.get("target").and_then(serde_json::Value::as_str) {
-                    Some("node") => &["operation", "target", "node_ref", "lease_id"],
+                    Some("node") => &["operation", "target", "node_ref", "lease_id", "observe"],
                     Some("coordinate") => &[
                         "operation",
                         "target",
@@ -1625,6 +1773,7 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                         "x",
                         "y",
                         "lease_id",
+                        "observe",
                     ],
                     _ => return Err(de::Error::custom("unknown visual interaction target")),
                 }
@@ -1638,6 +1787,7 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                 "to_y",
                 "duration_ms",
                 "lease_id",
+                "observe",
             ],
             "text" => &[
                 "operation",
@@ -1645,6 +1795,7 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                 "node_ref",
                 "observation_id",
                 "lease_id",
+                "observe",
             ],
             "key" => &[
                 "operation",
@@ -1652,11 +1803,15 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                 "meta_state",
                 "observation_id",
                 "lease_id",
+                "observe",
             ],
             _ => return Err(de::Error::custom("unknown visual interaction operation")),
         };
-        if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-            return Err(de::Error::custom("unknown visual interaction field"));
+        if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+            return Err(de::Error::custom(format!(
+                "{key} does not belong here; this {operation} takes {}",
+                allowed.join(", ")
+            )));
         }
         serde_json::from_value::<VisualInteractWire>(value)
             .map(Into::into)
@@ -1679,6 +1834,161 @@ pub struct VisualInteractResult {
     pub target: InteractionTarget,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_class: Option<ExecutionClass>,
+    /// Second screen only: whether its picture moved after the input. False often means the input missed; observe before repeating it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_changed: Option<bool>,
+    /// With `observe`: the screen after this input, with fresh references.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<VisualObserveResult>,
+    /// Why `observation` is missing. The input itself was delivered; do not repeat it, observe instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_unavailable_reason: Option<String>,
+}
+
+pub const VISUAL_SEQUENCE_STEPS: usize = 30;
+string_enum!(VisualStepOperation{Tap=>"tap",LongPress=>"long_press",Swipe=>"swipe",Text=>"text",Key=>"key"});
+/// One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; swipe needs `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields, rename = "VisualSequenceStep")]
+#[allow(dead_code)]
+struct VisualSequenceStepSchema {
+    operation: VisualStepOperation,
+    /// The whole text or description of the control, as the screen shows it. It is looked for when the step runs, for up to 5 seconds, so it may be on a page that an earlier step opens.
+    #[schemars(default, length(min = 1, max = 1024))]
+    label: Option<String>,
+    /// A control from an observation.
+    #[schemars(default)]
+    node_ref: Option<String>,
+    /// The observation that the coordinates, or the app to type into, were chosen from. With `label`, the step is sent only while that app is in front; required on the main screen.
+    #[schemars(default)]
+    observation_id: Option<UuidV4>,
+    #[schemars(default)]
+    x: Option<u32>,
+    #[schemars(default)]
+    y: Option<u32>,
+    #[schemars(default)]
+    from_x: Option<u32>,
+    #[schemars(default)]
+    from_y: Option<u32>,
+    #[schemars(default)]
+    to_x: Option<u32>,
+    #[schemars(default)]
+    to_y: Option<u32>,
+    /// Swipe only; 300 when left out.
+    #[schemars(default, range(min = 1, max = 10000))]
+    duration_ms: Option<u64>,
+    /// Text to enter. On the second screen it replaces what the editor holds.
+    #[schemars(default)]
+    text: Option<String>,
+    /// Android key code; 4 is Back.
+    #[schemars(default)]
+    key_code: Option<i32>,
+    #[schemars(default)]
+    meta_state: Option<i32>,
+}
+
+/// Several inputs in one call, for when you know the next ones: pressing a row of keys, filling in a form, opening a menu and choosing from it, or using controls that soon hide again. Each step is checked like a single interact and waits for its control to appear; the sequence stops at the first one that cannot be delivered, for example because the page changed or the user took over.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualSequenceInput {
+    /// The inputs in order, at most 30, for example [{"operation":"tap","node_ref":"..."},{"operation":"tap","label":"Full screen"}]. All of them act on one screen; references may come from different observations of it.
+    #[serde(deserialize_with = "sequence_steps")]
+    #[schemars(with = "Vec<VisualSequenceStepSchema>", length(min = 1, max = 30))]
+    pub steps: Vec<VisualSequenceStep>,
+    /// Lease taken with `visual.lease`; required while a lease is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<UuidV4>,
+    /// Return the screen's controls as they are after the last step, in `observation`. It brings no screenshot.
+    #[serde(default = "yes")]
+    pub observe: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum VisualSequenceStep {
+    Label(VisualLabelStep),
+    Interact(VisualInteractInput),
+}
+string_enum!(VisualLabelOperation{Tap=>"tap",LongPress=>"long_press"});
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualLabelStep {
+    pub operation: VisualLabelOperation,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<UuidV4>,
+}
+
+fn sequence_steps<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<VisualSequenceStep>, D::Error> {
+    use serde_json::{Map, Value};
+
+    let steps = Vec::<Map<String, Value>>::deserialize(deserializer)?;
+    if !(1..=VISUAL_SEQUENCE_STEPS).contains(&steps.len()) {
+        return Err(de::Error::custom("a sequence has 1 to 30 steps"));
+    }
+    let decode = |mut step: Map<String, Value>| {
+        if step.contains_key("lease_id") || step.contains_key("observe") {
+            return Err("lease_id and observe belong to the sequence".to_owned());
+        }
+        if step.contains_key("label") {
+            let step: VisualLabelStep =
+                serde_json::from_value(Value::Object(step)).map_err(|error| error.to_string())?;
+            if step.label.trim().is_empty() || step.label.len() > 1024 {
+                return Err("a label has 1 to 1024 bytes".to_owned());
+            }
+            return Ok(VisualSequenceStep::Label(step));
+        }
+        let points = matches!(
+            step.get("operation").and_then(Value::as_str),
+            Some("tap" | "long_press")
+        );
+        if points && !step.contains_key("target") {
+            let target = if step.contains_key("node_ref") {
+                "node"
+            } else {
+                "coordinate"
+            };
+            step.insert("target".to_owned(), target.into());
+        }
+        serde_json::from_value(Value::Object(step))
+            .map(VisualSequenceStep::Interact)
+            .map_err(|error| error.to_string())
+    };
+    (1..)
+        .zip(steps)
+        .map(|(number, step)| {
+            decode(step).map_err(|reason| de::Error::custom(format!("step {number}: {reason}")))
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualSequenceResult {
+    /// How many steps were delivered, counted from the first. Do not repeat them.
+    pub delivered: u32,
+    /// Present when the sequence ended before its last step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<VisualSequenceStop>,
+    /// Second screen only: the delivered steps, counted from 1, after which its picture did not move. Such a step often missed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged_steps: Vec<u32>,
+    /// With `observe`: the screen after the last delivered step, with fresh references.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<VisualObserveResult>,
+    /// Why `observation` is missing. The delivered steps stay delivered; observe instead of repeating them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_unavailable_reason: Option<String>,
+}
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualSequenceStop {
+    /// The first step that was not delivered, counted from 1.
+    pub step: u32,
+    pub code: ErrorCode,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
@@ -1716,8 +2026,15 @@ pub enum AndroidPackageInput {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum AndroidLaunchInput {
+    /// Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.
     #[serde(rename = "package")]
-    Package { package_name: String },
+    Package {
+        package_name: String,
+        /// Set `main` when the user wants the app in front of them. In an automation, apps always open on the main screen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<VisualScreen>,
+    },
+    /// Open one activity in front of the user on the main screen.
     #[serde(rename = "component")]
     Component {
         package_name: String,
@@ -1847,7 +2164,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 32] = [
+pub const ACTION_SPECS: [ActionSpec; 34] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -1952,7 +2269,19 @@ pub const ACTION_SPECS: [ActionSpec; 32] = [
     },
     ActionSpec {
         tool: "visual",
+        action: "sequence",
+        automation_compatible: false,
+        capability_requirement: "dynamic",
+    },
+    ActionSpec {
+        tool: "visual",
         action: "lease",
+        automation_compatible: false,
+        capability_requirement: "dynamic",
+    },
+    ActionSpec {
+        tool: "visual",
+        action: "second_screen",
         automation_compatible: false,
         capability_requirement: "dynamic",
     },

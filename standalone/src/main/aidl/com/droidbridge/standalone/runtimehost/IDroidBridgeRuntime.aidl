@@ -34,5 +34,6 @@ interface IDroidBridgeRuntime {
     int getStrandedExecutions();
     String clearStrandedExecutions();
     boolean getKeepAliveEnabled();
+    boolean getKeepAliveInEffect();
     boolean setKeepAliveEnabled(boolean enabled);
 }

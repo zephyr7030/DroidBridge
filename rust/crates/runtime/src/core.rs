@@ -82,6 +82,8 @@ pub struct RuntimeCore<P, A, E, C, H> {
     canonical_changes: Arc<Notify>,
     /// The last canonical write failed and none has succeeded since.
     store_failed: Arc<AtomicBool>,
+    /// Changed and read under the mutation lock, so nothing is admitted once it is closed.
+    admission_open: Arc<AtomicBool>,
 }
 
 impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
@@ -100,6 +102,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             automation_cancellations: Arc::clone(&self.automation_cancellations),
             canonical_changes: Arc::clone(&self.canonical_changes),
             store_failed: Arc::clone(&self.store_failed),
+            admission_open: Arc::clone(&self.admission_open),
         }
     }
 }
@@ -133,6 +136,40 @@ where
             automation_cancellations: Arc::new(StdMutex::new(BTreeMap::new())),
             canonical_changes: Arc::new(Notify::new()),
             store_failed: Arc::new(AtomicBool::new(false)),
+            admission_open: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn admission_open(&self) -> bool {
+        self.admission_open.load(Ordering::SeqCst)
+    }
+
+    /// Closes admission for maintenance, to requests and Automations alike, once [idle] has shown
+    /// that no work is left; nothing is admitted in between. A refusal leaves it open.
+    pub async fn close_admission<T>(
+        &self,
+        idle: impl FnOnce() -> Result<T, DomainError>,
+    ) -> Result<T, DomainError> {
+        let _guard = self.mutation.lock().await;
+        let proof = idle()?;
+        self.admission_open.store(false, Ordering::SeqCst);
+        Ok(proof)
+    }
+
+    pub fn reopen_admission(&self) {
+        self.admission_open.store(true, Ordering::SeqCst);
+        // The scheduler waits for this before it admits what came due meanwhile.
+        self.canonical_changes.notify_one();
+    }
+
+    pub(crate) fn require_admission_open(&self) -> Result<(), DomainError> {
+        if self.admission_open() {
+            Ok(())
+        } else {
+            Err(DomainError::new(
+                ErrorCode::HostTransitionPending,
+                "Runtime maintenance is in progress",
+            ))
         }
     }
 
@@ -157,9 +194,7 @@ where
         let mut delay = STORE_RETRY_INITIAL;
         loop {
             match attempt().await {
-                Err(error)
-                    if error.code == ErrorCode::IoError && error.reason == STORE_WRITE_FAILED =>
-                {
+                Err(error) if store_write_failed(&error) => {
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(STORE_RETRY_LIMIT);
                 }
@@ -332,6 +367,8 @@ where
                         wait_for_terminal = receiver;
                     }
                     DedupDecision::Admit => {
+                        self.require_admission_open()
+                            .map_err(|error| domain_error(&error, &admission.operation))?;
                         let permit = self.leaf_permits.try_acquire().map_err(|_| {
                             public_error(ErrorCode::ResourceLimit, &admission.operation, false)
                         })?;
@@ -386,7 +423,7 @@ where
                                 ended_at: None,
                                 executor: execution.executor.clone(),
                                 route: admission.route,
-                                payload: admission.payload.clone(),
+                                payload: Arc::new(admission.payload.clone()),
                                 result: None,
                                 error: None,
                                 reserved_bytes: reservation,
@@ -534,7 +571,7 @@ where
                     })?;
                 return Ok(TaskAdmissionResult::Replay(existing.snapshot()));
             }
-            DedupDecision::Admit => {}
+            DedupDecision::Admit => self.require_admission_open()?,
             DedupDecision::BypassForTaskCancel => {
                 return Err(DomainError::new(
                     ErrorCode::InternalError,
@@ -1257,6 +1294,8 @@ where
         Ok(snapshot)
     }
 
+    /// Settles a finished synchronous execution. While the store refuses the write, its caller is
+    /// told so and the settlement goes on by itself; a repeated request waits for it.
     async fn settle_synchronous(
         &self,
         request_id: &RequestId,
@@ -1265,11 +1304,73 @@ where
         ended_at: String,
         terminal_at_ms: u64,
     ) -> Result<serde_json::Value, PublicError> {
+        let settled = self
+            .settle_synchronous_once(
+                request_id,
+                outcome.clone(),
+                cleanup_verified,
+                ended_at.clone(),
+                terminal_at_ms,
+            )
+            .await;
+        match settled {
+            Err(SettlementFailure::Store(error)) if store_write_failed(&error) => {
+                let core = self.clone();
+                let request_id = request_id.clone();
+                tokio::spawn(async move {
+                    let _ = core
+                        .until_stored(|| async {
+                            match core
+                                .settle_synchronous_once(
+                                    &request_id,
+                                    outcome.clone(),
+                                    cleanup_verified,
+                                    ended_at.clone(),
+                                    terminal_at_ms,
+                                )
+                                .await
+                            {
+                                Err(SettlementFailure::Store(error)) => Err(error),
+                                _ => Ok(()),
+                            }
+                        })
+                        .await;
+                    core.release_synchronous_waiters(&request_id);
+                });
+                Err(domain_error(&error, "runtime.execution"))
+            }
+            settled => {
+                self.release_synchronous_waiters(request_id);
+                settled.map_err(|failure| match failure {
+                    SettlementFailure::Store(error) => domain_error(&error, "runtime.execution"),
+                    SettlementFailure::Answer(error) => error,
+                })
+            }
+        }
+    }
+
+    /// Lets repeated requests read the record again; without a sender left, none waits for nobody.
+    fn release_synchronous_waiters(&self, request_id: &RequestId) {
+        if let Some(sender) = self
+            .synchronous_waiters
+            .lock()
+            .expect("synchronous waiter lock")
+            .remove(request_id.as_str())
+        {
+            let _ = sender.send(());
+        }
+    }
+
+    async fn settle_synchronous_once(
+        &self,
+        request_id: &RequestId,
+        outcome: ExecutionOutcome,
+        cleanup_verified: bool,
+        ended_at: String,
+        terminal_at_ms: u64,
+    ) -> Result<serde_json::Value, SettlementFailure> {
         let _guard = self.mutation.lock().await;
-        let mut state = self
-            .persistence
-            .load()
-            .map_err(|error| domain_error(&error, "runtime.execution"))?;
+        let mut state = self.persistence.load().map_err(SettlementFailure::Store)?;
         let record_index = state
             .synchronous_executions
             .iter()
@@ -1279,7 +1380,9 @@ where
             .state
             .is_terminal()
         {
-            return synchronous_result(&state.synchronous_executions[record_index]);
+            return Ok(synchronous_result(
+                &state.synchronous_executions[record_index],
+            )?);
         }
         if !cleanup_verified {
             let record = &state.synchronous_executions[record_index];
@@ -1362,7 +1465,7 @@ where
             let record = &mut state.synchronous_executions[record_index];
             record.state = record_state;
             record.ended_at = Some(ended_at);
-            record.result = result;
+            record.result = result.map(Arc::new);
             record.error = error;
             record.terminal_bytes = retained_bytes;
         }
@@ -1378,17 +1481,8 @@ where
             .dedup
             .settle(request_id, terminal_at_ms)
             .map_err(|error| domain_error(&error, &operation))?;
-        self.commit(state)
-            .map_err(|error| domain_error(&error, &operation))?;
-        if let Some(sender) = self
-            .synchronous_waiters
-            .lock()
-            .expect("synchronous waiter lock")
-            .remove(request_id.as_str())
-        {
-            let _ = sender.send(());
-        }
-        answer
+        self.commit(state).map_err(SettlementFailure::Store)?;
+        Ok(answer?)
     }
 
     /// Applies one Core-owned state transition under the mutation lock. The transition reports
@@ -1417,7 +1511,7 @@ where
         read: impl FnOnce(&RuntimeState) -> Result<T, DomainError>,
     ) -> Result<T, DomainError> {
         let _guard = self.mutation.lock().await;
-        let state = self.persistence.load()?;
+        let state = self.persistence.read()?;
         read(&state)
     }
 
@@ -1519,6 +1613,22 @@ where
             .task_activity_changed(active_tasks, canonical_revision);
         self.canonical_changes.notify_one();
         Ok(())
+    }
+}
+
+fn store_write_failed(error: &DomainError) -> bool {
+    error.code == ErrorCode::IoError && error.reason == STORE_WRITE_FAILED
+}
+
+/// Why a settlement ended without its result: the store did not take it, or this is its answer.
+enum SettlementFailure {
+    Store(DomainError),
+    Answer(PublicError),
+}
+
+impl From<PublicError> for SettlementFailure {
+    fn from(error: PublicError) -> Self {
+        Self::Answer(error)
     }
 }
 
@@ -1713,7 +1823,8 @@ fn synchronous_result(
         // must not run the operation a second time under the same request.
         SynchronousExecutionState::Completed => record
             .result
-            .clone()
+            .as_deref()
+            .cloned()
             .ok_or_else(|| unretained_replay_error(&record.operation)),
         SynchronousExecutionState::Failed | SynchronousExecutionState::Interrupted => Err(record
             .error
@@ -1793,6 +1904,15 @@ pub(crate) fn failure_details(error: &DomainError) -> BTreeMap<String, ErrorDeta
             "peer_reason".to_owned(),
             ErrorDetailValue::String(peer_reason.clone()),
         );
+    }
+    if let Some(transfer) = error.transfer {
+        details.insert(
+            "received_bytes".to_owned(),
+            ErrorDetailValue::Unsigned(transfer.received),
+        );
+        if let Some(total) = transfer.total {
+            details.insert("total_bytes".to_owned(), ErrorDetailValue::Unsigned(total));
+        }
     }
     if let Some(errno) = error.os_error {
         details.insert(

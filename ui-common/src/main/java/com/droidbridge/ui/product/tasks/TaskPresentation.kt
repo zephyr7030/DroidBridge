@@ -51,6 +51,8 @@ object TaskPresentation {
     fun cancellable(snapshot: TaskSnapshot): Boolean =
         snapshot.state in activeStates && !snapshot.cancelRequested
 
+    fun ended(snapshot: TaskSnapshot): Boolean = snapshot.state in TaskFilter.Completed.states
+
     /** S-UI-017 output-link rows: top-level ref strings of the Task result in fixed field order. */
     fun outputRefs(result: JsonElement?): List<String> {
         val fields = result as? JsonObject ?: return emptyList()

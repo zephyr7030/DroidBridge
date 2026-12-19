@@ -66,69 +66,59 @@ import com.droidbridge.ui.product.mcp.TunnelSettingsView
 import com.droidbridge.ui.product.mcp.isTunnelConfigurationInputValid
 import com.droidbridge.ui.product.mcp.isTunnelPluginCreationReady
 import com.droidbridge.ui.product.mcp.isTunnelStepActionEnabled
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.answer
+import com.droidbridge.ui.common.readIfFree
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class TunnelUiState(
     val settings: TunnelSettingsView? = null,
-    val loading: Boolean = true,
+    /** The last read got no answer, so [settings] only says what was true before. */
+    val unread: Boolean = false,
+    /** Something the user asked for is under way. */
+    val loading: Boolean = false,
+    /** What the user last asked for did not happen. */
     val failed: Boolean = false,
     val error: TunnelSettingsError? = null,
 )
 
 class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(TunnelUiState())
     val state: StateFlow<TunnelUiState> = mutableState.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            client.state.collect { connection ->
-                if (connection is ClientState.Available && mutableState.value.settings == null) refresh()
-            }
-        }
-    }
-
-    fun refresh(background: Boolean = false) {
-        if (!background) mutableState.update { it.copy(loading = true, failed = false, error = null) }
-        viewModelScope.launch {
-            val reply = runCatching { client.tunnelSettings() }.getOrNull()
-            val settings = reply?.let(TunnelSettingsReplies::settings)
-            mutableState.update { current ->
-                current.copy(
-                    settings = settings ?: current.settings,
-                    loading = if (background) current.loading else false,
-                    failed = if (background) current.failed else settings == null,
-                    error = if (settings == null) reply?.let(TunnelSettingsReplies::error) else null,
-                )
-            }
-        }
-    }
-
-    fun configureAndEnable(tunnelId: String, apiKey: String, complete: (Boolean) -> Unit) {
+    fun refresh() {
         mutableState.update { it.copy(loading = true, failed = false, error = null) }
         viewModelScope.launch {
-            val reply = runCatching { client.configureTunnel(tunnelId, apiKey) }.getOrNull()
-            val configured = reply?.let(TunnelSettingsReplies::settings)
-            val connected = when {
-                configured == null -> null
-                configured.enabled -> configured
-                else -> runCatching { client.setTunnelEnabled(true) }
-                    .getOrNull()?.let(TunnelSettingsReplies::settings)
-            }
-            mutableState.update { current ->
-                TunnelUiState(
-                    settings = connected ?: configured ?: current.settings,
-                    loading = false,
-                    failed = connected == null,
-                    error = if (configured == null) reply?.let(TunnelSettingsReplies::error) else null,
-                )
-            }
-            complete(configured != null)
+            requests.withLock { read() }
+            mutableState.update { it.copy(loading = false) }
         }
+    }
+
+    suspend fun poll() = requests.readIfFree { read() }
+
+    private suspend fun read() {
+        val settings = answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings)
+        mutableState.update { it.copy(settings = settings ?: it.settings, unread = settings == null) }
+    }
+
+    /** [complete] says whether the credentials were saved, which a tunnel that then fails to start keeps. */
+    fun configureAndEnable(tunnelId: String, apiKey: String, complete: (Boolean) -> Unit) = change {
+        val reply = answer { client.configureTunnel(tunnelId, apiKey) }
+        val configured = reply?.let(TunnelSettingsReplies::settings)
+        val connected = if (configured == null || configured.enabled) {
+            configured
+        } else {
+            answer { client.setTunnelEnabled(true) }?.let(TunnelSettingsReplies::settings)
+        }
+        settle(reply, connected ?: configured, done = connected != null)
+        complete(configured != null)
     }
 
     fun setEnabled(enabled: Boolean) = mutate { client.setTunnelEnabled(enabled) }
@@ -136,27 +126,28 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
     /** A notification decision changes a grant the Runtime reports, so it is read again. */
     fun notificationsDecided() = client.recheck()
 
-    fun clear(complete: (Boolean) -> Unit = {}) = mutate(complete = complete) { client.clearTunnel() }
+    fun clear(complete: (Boolean) -> Unit = {}) = mutate(complete) { client.clearTunnel() }
 
-    private fun mutate(
-        background: Boolean = false,
-        complete: (Boolean) -> Unit = {},
-        call: suspend () -> String,
-    ) {
-        if (!background) mutableState.update { it.copy(loading = true, failed = false, error = null) }
-        viewModelScope.launch {
-            val reply = runCatching { call() }.getOrNull()
-            val settings = reply?.let(TunnelSettingsReplies::settings)
-            mutableState.update { current ->
-                TunnelUiState(
-                    settings = settings ?: current.settings,
-                    loading = if (background) current.loading else false,
-                    failed = settings == null,
-                    error = if (settings == null) reply?.let(TunnelSettingsReplies::error) else null,
-                )
-            }
-            complete(settings != null)
-        }
+    private fun mutate(complete: (Boolean) -> Unit = {}, call: suspend () -> String) = change {
+        val reply = answer(call)
+        val settings = reply?.let(TunnelSettingsReplies::settings)
+        settle(reply, settings, done = settings != null)
+        complete(settings != null)
+    }
+
+    private fun change(request: suspend () -> Unit) {
+        mutableState.update { it.copy(loading = true, failed = false, error = null) }
+        viewModelScope.launch { requests.withLock { request() } }
+    }
+
+    private fun settle(reply: String?, settings: TunnelSettingsView?, done: Boolean) = mutableState.update { current ->
+        TunnelUiState(
+            settings = settings ?: current.settings,
+            unread = reply == null,
+            loading = false,
+            failed = !done,
+            error = if (settings == null) reply?.let(TunnelSettingsReplies::error) else null,
+        )
     }
 }
 
@@ -202,10 +193,10 @@ fun TunnelRoute(
         pendingConnect = null
     }
     val settings = state.settings
-    val showForm = settings?.configured != true || editing
+    val showForm = settings != null && (!settings.configured || editing)
     val inputValid = isTunnelConfigurationInputValid(tunnelId, apiKey)
     val creationReady = settings?.let {
-        isTunnelPluginCreationReady(runtimeReady, it.state)
+        isTunnelPluginCreationReady(runtimeReady && !state.unread, it.state)
     } == true
     val orderedSetup = enforceFirstSetupOrder != false
     val developerSettingsEnabled = isTunnelStepActionEnabled(orderedSetup, creationReady)
@@ -264,16 +255,17 @@ fun TunnelRoute(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (orderedSetup) item { StepTitle(R.string.tunnel_step_connect, "tunnel:step:connect") }
-            if (state.failed || settings == null) {
+            val failed = state.failed || state.unread
+            if (failed || settings == null) {
                 item {
                     ListItem(
                         headlineContent = {
-                            Text(stringResource(if (state.failed) R.string.state_error else R.string.state_loading))
+                            Text(stringResource(if (failed) R.string.state_error else R.string.state_loading))
                         },
                         supportingContent = state.error?.let { error ->
                             ({ Text(stringResource(tunnelSettingsError(error))) })
                         },
-                        trailingContent = if (state.failed) ({
+                        trailingContent = if (failed) ({
                             Button(onClick = { viewModel.refresh() }, modifier = Modifier.testTag("tunnel:retry")) {
                                 Text(stringResource(R.string.action_retry))
                             }
@@ -380,9 +372,9 @@ fun TunnelRoute(
                         leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
                         supportingContent = {
                             Column {
-                                Text(stringResource(tunnelStateLabel(settings)))
-                                tunnelReason(settings.reason)?.let { Text(stringResource(it)) }
-                                settings.lastError?.let {
+                                Text(stringResource(if (state.unread) R.string.state_error else tunnelStateLabel(settings)))
+                                tunnelReason(settings.reason).takeUnless { state.unread }?.let { Text(stringResource(it)) }
+                                settings.lastError.takeUnless { state.unread }?.let {
                                     Text(
                                         stringResource(R.string.tunnel_last_error, it),
                                         modifier = Modifier.testTag("tunnel:last_error"),
@@ -608,7 +600,7 @@ fun TunnelRoute(
         )
     }
 
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
     LaunchedEffect(creationReady) { if (creationReady) connectedOnce = true }
     LaunchedEffect(settings) {
         if (settings != null) {
@@ -619,12 +611,6 @@ fun TunnelRoute(
                 introInitialized = true
                 if (!settings.configured) showIntro = true
             }
-        }
-    }
-    LaunchedEffect(settings?.enabled) {
-        while (settings?.enabled == true) {
-            delay(2_000)
-            viewModel.refresh(background = true)
         }
     }
 }

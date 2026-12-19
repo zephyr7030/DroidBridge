@@ -4,7 +4,7 @@ use contract::{
 };
 use domain::{
     AndroidRoute, DedupIndex, ExecutorRequest, FilesystemRoute, NetworkRoute, PackageInspectFact,
-    Preflight, TaskEvent, TaskLifecycle, VisualRoute,
+    Preflight, RetainedRequest, TaskEvent, TaskLifecycle, VisualRoute,
 };
 use runtime::{
     AutomationExecutionRecord, AutomationRecord, ExecutionPayload, ExecutorRecord,
@@ -12,6 +12,7 @@ use runtime::{
     TaskOrigin, TaskRecord,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub const STORE_SCHEMA_VERSION: u32 = 1;
 
@@ -147,6 +148,7 @@ pub enum StoredVisualRoute {
     KeyInput,
     FocusedText,
     AccessibilityNode,
+    SecondScreen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +166,7 @@ pub enum StoredAndroidRoute {
     PackageList,
     PackageForceStop,
     LaunchOrIntent,
+    ClipboardRead,
     Clipboard,
     Notification,
 }
@@ -230,9 +233,14 @@ pub struct StoredSynchronousExecution {
     pub ended_at: Option<String>,
     pub executor: ExecutorRecord,
     pub route: StoredRoute,
-    pub payload: ExecutionPayload,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<serde_json::Value>,
+    #[serde(with = "shared")]
+    pub payload: Arc<ExecutionPayload>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "shared_option"
+    )]
+    pub result: Option<Arc<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<PublicError>,
     pub reserved_bytes: u64,
@@ -555,6 +563,43 @@ impl StoredTask {
     }
 }
 
+/// A shared value is stored as the value itself.
+mod shared {
+    use super::{Arc, Deserialize, Serialize};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Arc<T>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        T::serialize(value, serializer)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<T>, D::Error> {
+        T::deserialize(deserializer).map(Arc::new)
+    }
+}
+
+mod shared_option {
+    use super::{Arc, Deserialize, Serialize};
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Option<Arc<T>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_deref().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Arc<T>>, D::Error> {
+        Option::deserialize(deserializer).map(|value| value.map(Arc::new))
+    }
+}
+
 impl StoredSynchronousExecution {
     fn into_runtime(
         self,
@@ -562,7 +607,7 @@ impl StoredSynchronousExecution {
     ) -> Result<SynchronousExecutionRecord, domain::DomainError> {
         let measured_terminal_bytes = self
             .result
-            .as_ref()
+            .as_deref()
             .map(serde_json::to_vec)
             .or_else(|| self.error.as_ref().map(serde_json::to_vec))
             .transpose()
@@ -622,7 +667,7 @@ impl TryFrom<CanonicalState> for RuntimeState {
             .into_iter()
             .map(StoredTask::into_runtime)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut dedup = DedupIndex::default();
+        let mut retained = Vec::with_capacity(value.request_records.len());
         let mut synchronous_executions = Vec::new();
         let mut retained_mutations = Vec::new();
         for record in value.request_records {
@@ -671,10 +716,11 @@ impl TryFrom<CanonicalState> for RuntimeState {
                     "synchronous request retention does not match terminal state",
                 ));
             }
-            dedup.decide_and_reserve(record.request_id.clone(), record.payload_sha256, 0, false)?;
-            if let Some(expiry) = record.expires_at_ms {
-                dedup.settle(&record.request_id, expiry.saturating_sub(86_400_000))?;
-            }
+            retained.push(RetainedRequest {
+                request_id: record.request_id.clone(),
+                payload_sha256: record.payload_sha256,
+                expires_at_ms: record.expires_at_ms,
+            });
             if let Some(result) = record.mutation_result {
                 retained_mutations.push(RetainedMutationRecord {
                     request_id: record.request_id.clone(),
@@ -685,6 +731,7 @@ impl TryFrom<CanonicalState> for RuntimeState {
                 synchronous_executions.push(execution.into_runtime(record.request_id)?);
             }
         }
+        let dedup = DedupIndex::restore(retained)?;
         let (automations, automation_executions) =
             automation_records(value.automations, value.automation_executions)?;
         let mut execution_ids = std::collections::HashSet::new();
@@ -928,7 +975,7 @@ macro_rules! mirror {
 mirror!(FilesystemRoute, StoredFilesystemRoute, { InspectOrRead, Mutation });
 mirror!(Preflight, StoredPreflight, { Positive, Negative, Unknown });
 mirror!(NetworkRoute, StoredNetworkRoute, { InspectOrDiagnose, ReadOnlyRouteSupplement, Capture, Inject });
-mirror!(VisualRoute, StoredVisualRoute, { Display, Transform, Hierarchy, Image, CoordinateInput, KeyInput, FocusedText, AccessibilityNode });
+mirror!(VisualRoute, StoredVisualRoute, { Display, Transform, Hierarchy, Image, CoordinateInput, KeyInput, FocusedText, AccessibilityNode, SecondScreen });
 mirror!(PackageInspectFact, StoredPackageInspectFact, { ExactSuccess, VisibilityOrAbsent, Unknown });
 
 impl From<AndroidRoute> for StoredAndroidRoute {
@@ -938,6 +985,7 @@ impl From<AndroidRoute> for StoredAndroidRoute {
             AndroidRoute::PackageList => Self::PackageList,
             AndroidRoute::PackageForceStop => Self::PackageForceStop,
             AndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
+            AndroidRoute::ClipboardRead => Self::ClipboardRead,
             AndroidRoute::Clipboard => Self::Clipboard,
             AndroidRoute::Notification => Self::Notification,
         }
@@ -951,6 +999,7 @@ impl From<StoredAndroidRoute> for AndroidRoute {
             StoredAndroidRoute::PackageList => Self::PackageList,
             StoredAndroidRoute::PackageForceStop => Self::PackageForceStop,
             StoredAndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
+            StoredAndroidRoute::ClipboardRead => Self::ClipboardRead,
             StoredAndroidRoute::Clipboard => Self::Clipboard,
             StoredAndroidRoute::Notification => Self::Notification,
         }

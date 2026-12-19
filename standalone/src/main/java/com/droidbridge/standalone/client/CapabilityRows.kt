@@ -22,8 +22,8 @@ data class SetupSteps(val access: List<CapabilityRow>, val background: List<Capa
 object CapabilityRows {
     /**
      * [notificationListenerGranted]: the system setting, which the Runtime only learns from a connected listener.
-     * [overlayGranted]: "display over other apps", which lets Android start the apps DroidBridge
-     * launches while it is in the background; only launches without Shizuku need it.
+     * [overlayGranted]: "display over other apps". With Shizuku it shows the second screen's
+     * window; without, it lets Android start the apps DroidBridge launches from the background.
      */
     fun project(
         reported: RuntimeSnapshot,
@@ -59,7 +59,7 @@ object CapabilityRows {
             add(accessRow(CapabilityRowKey.Accessibility, visualProviders, CapabilityAction.OpenSettings))
         }
 
-        if (shizuku.state == AvailabilityState.Unavailable && !overlayGranted) {
+        if (shizuku.state != AvailabilityState.Unknown && !overlayGranted) {
             add(CapabilityRow(CapabilityRowKey.AppLaunch, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings))
         }
 

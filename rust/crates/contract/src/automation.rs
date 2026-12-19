@@ -27,7 +27,12 @@ pub enum AutomationTrigger {
         every_ms: u64,
     },
     #[serde(rename = "rrule")]
-    Rrule { rrule: String, timezone: String },
+    Rrule {
+        /// Two lines: the first run as local time without a zone, then the rule. Every day at 04:30: "DTSTART:20261221T043000\nRRULE:FREQ=DAILY".
+        rrule: String,
+        /// IANA time zone, such as "Asia/Shanghai".
+        timezone: String,
+    },
     #[serde(rename = "event")]
     Event {
         name: String,

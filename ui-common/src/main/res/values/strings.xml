@@ -5,6 +5,8 @@
     <string name="about_licenses">Licenses</string>
     <string name="about_mcp_protocol_version">MCP protocol version</string>
     <string name="about_repository">Repository</string>
+    <string name="automation_run_pending">Waiting to start…</string>
+    <string name="run_as_not_here">This edition cannot run as %1$s, so the step fails</string>
     <string name="settings_support">Support DroidBridge</string>
     <string name="settings_support_summary">Buy the developer a coffee on Ko-fi</string>
     <string name="about_third_party_notices">Third-party notices</string>
@@ -80,7 +82,8 @@
     <string name="cap_exact_schedules_title">Exact schedules</string>
     <string name="cap_local_network_title">Local network</string>
     <string name="cap_notification_access_title">Notification access</string>
-    <string name="cap_app_launch_title">Open apps from the background (display over other apps)</string>
+    <string name="cap_second_screen_title">Second screen (display over other apps)</string>
+    <string name="cap_app_launch_title">Second screen and opening apps in the background (display over other apps)</string>
     <string name="cap_recents_lock_title">Lock in recent apps</string>
     <string name="cap_root_backend_title">Root backend</string>
     <string name="cap_runtime_title">DroidBridge Runtime</string>
@@ -121,7 +124,7 @@
     <string name="dialog_reset_host_title">Reset Runtime host to APK?</string>
     <string name="dialog_reset_mcp_body">The current Local MCP token will stop working immediately. Runtime data is not changed.</string>
     <string name="dialog_reset_mcp_title">Reset Local MCP credentials?</string>
-    <string name="dialog_reset_runtime_body">Tasks, automations, artifacts and Runtime state will be deleted. Local MCP credentials and installed module data are not changed.</string>
+    <string name="dialog_reset_runtime_body">Tasks, automations, artifacts and Runtime state will be deleted. Remote access settings and authorizations are cleared too, so connected agents must be authorized again. Local MCP credentials and installed module data are not changed.</string>
     <string name="dialog_reset_runtime_title">Reset Runtime data?</string>
     <string name="dialog_rotate_token_body">The current token will stop working immediately.</string>
     <string name="dialog_rotate_token_title">Regenerate access token?</string>
@@ -234,6 +237,7 @@
     <string name="shizuku_state_not_installed">Not installed</string>
     <string name="shizuku_state_not_running">Not running</string>
     <string name="snackbar_bulk_delete_result">Deleted %1$d, %2$d failed</string>
+    <string name="snackbar_run_not_started">The run did not start within 30 seconds. Try again later.</string>
     <string name="snackbar_run_started">Run started</string>
     <string name="snackbar_setup_prompt_copied">Setup prompt copied</string>
     <string name="snackbar_token_copied">Access token copied</string>
@@ -243,6 +247,7 @@
     <string name="state_confirmed">Confirmed</string>
     <string name="state_conflict">Conflict</string>
     <string name="state_error">Error</string>
+    <string name="state_keep_alive_waiting">On, but not in effect yet (at least one agent connection must be on)</string>
     <string name="state_kept_by_module">Kept alive by the root module</string>
     <string name="state_keep_alive_off">Off: Shizuku no longer wakes DroidBridge after it is stopped</string>
     <string name="state_kept_by_shizuku">Shizuku wakes DroidBridge after it is stopped, even by you (reactivate Shizuku after reboot)</string>
@@ -262,6 +267,7 @@
     <string name="step_command">Run: %1$s</string>
     <string name="step_continue">Continues on failure</string>
     <string name="step_copy">Copy “%1$s”</string>
+    <string name="step_find">Finds by “%1$s”, waits up to %2$d s</string>
     <string name="step_if">If %1$s</string>
     <string name="step_key_back">Press Back</string>
     <string name="step_key_enter">Press Enter</string>
@@ -277,11 +283,14 @@
     <string name="step_long_press">Long-press “%1$s”</string>
     <string name="step_open_app">Open %1$s</string>
     <string name="step_otherwise">Otherwise</string>
+    <string name="step_repeat_delay">%1$d ms between runs</string>
+    <string name="step_run_as">Runs as %1$s</string>
     <string name="step_set_state">Set %1$s = %2$s</string>
     <string name="step_tap">Tap “%1$s”</string>
     <string name="step_type_focused">Type “%1$s”</string>
     <string name="step_type_into">Type “%2$s” into “%1$s”</string>
     <string name="step_wait">Wait %1$d s</string>
+    <string name="step_wait_millis">Wait %1$d ms</string>
     <string name="stranded_action">Clear and recover</string>
     <string name="stranded_body">A request was interrupted while running. Clear it to start.</string>
     <string name="stranded_confirm_body">Results of interrupted requests are lost; nothing else is affected.</string>
@@ -342,6 +351,7 @@
     <string name="trigger_network_wifi">When Wi-Fi connects</string>
     <string name="trigger_once">Once at %1$s</string>
     <string name="trigger_started">When DroidBridge starts</string>
+    <string name="trigger_starts">Starts %1$s</string>
     <string name="trigger_weekly">Every %1$s at %2$s</string>
     <string name="tunnel_api_key">Runtime API Key</string>
     <string name="tunnel_api_key_storage">Stored encrypted on this device and never shown again. OpenAI also shows a key only once: if you lose it, create a new one on the API keys page and tap Replace credentials.</string>
@@ -448,7 +458,7 @@
     <string name="remote_tailscale_funnel_body">Your Tailscale node is signed in, but HTTPS certificates or Funnel are not enabled yet. Open the DNS page, scroll down to the bottom to click "Enable HTTPS", then enable Funnel in Access Controls. DroidBridge will connect automatically once enabled.</string>
     <string name="remote_tailscale_funnel_direct_body">Your Tailscale node is signed in, but Funnel is not enabled on this tailnet yet. Tap below to open Tailscale\'s one-click enable page and tap "Enable Funnel" (if HTTPS is off, enable HTTPS first). Return here once done—DroidBridge will connect automatically.</string>
     <string name="remote_tailscale_funnel_title">Enable Funnel in Tailscale</string>
-    <string name="remote_tailscale_login_body">Open the Tailscale login page in your browser to authorize this device. Return here once signed in.</string>
+    <string name="remote_tailscale_login_body">Open the Tailscale login page in your browser to authorize this device. Return here once signed in. This only concerns agents that connect through Tailscale; the ChatGPT tunnel is a separate connection and keeps working.</string>
     <string name="remote_tailscale_login_button">Sign in to Tailscale</string>
     <string name="remote_tailscale_login_title">Sign in to Tailscale</string>
     <string name="remote_tailscale_open_admin">Open Tailscale DNS settings</string>
@@ -471,7 +481,7 @@
     <string name="remote_step_add">Step 1 · Add it to your agent</string>
     <string name="remote_step_pair">Step 2 · Enter the pairing code on its sign-in page</string>
     <string name="remote_agent_path_claude">Customize → Connectors → Add custom connector</string>
-    <string name="remote_agent_path_gemini">More → Customize → Connected apps → + Custom, paste the address, then Next</string>
+    <string name="remote_agent_path_gemini">On the Gemini website in a computer browser, or in a phone browser set to a desktop user agent: More → Customize → Connected apps → + Custom, paste the address, then Next</string>
     <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path; add this under mcpServers, then tap Authenticate</string>
     <string name="remote_agent_path_claude_code">Run in a terminal, then sign in with /mcp in a session</string>
     <string name="remote_agent_path_codex">Run in a terminal; the second command opens sign-in</string>
@@ -480,4 +490,17 @@
     <string name="remote_agent_value_command">Terminal command</string>
     <string name="remote_agent_value_config">Configuration</string>
     <string name="remote_external_target">Point the tunnel to %1$s and keep the Host header.</string>
+    <string name="second_screen_title">Second screen</string>
+    <string name="second_screen_picture">Live picture of the second screen</string>
+    <string name="second_screen_take">To main screen</string>
+    <string name="second_screen_stop">End</string>
+    <string name="second_screen_done">Done</string>
+    <string name="second_screen_turn">%1$s, then tap Done</string>
+    <string name="second_screen_last_turn">%1$s, then tap Done to close the app</string>
+    <string name="second_screen_last_turn_told">%1$s. Done closes the app</string>
+    <string name="second_screen_turn_default">Use the app on your screen</string>
+    <string name="second_screen_returned">Given back to the agent. If it does not go on, tell it to in your chat</string>
+    <string name="second_screen_empty">Waiting for the agent to open an app</string>
+    <string name="second_screen_hide">Hide at the side</string>
+    <string name="second_screen_show">Show the second screen window</string>
 </resources>

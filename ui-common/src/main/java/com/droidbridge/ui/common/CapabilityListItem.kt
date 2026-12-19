@@ -79,6 +79,7 @@ fun CapabilityListItem(
     CapabilityRowKey.ExactAlarm -> R.string.cap_exact_schedules_title
     CapabilityRowKey.Accessibility -> R.string.cap_accessibility_title
     CapabilityRowKey.AppLaunch -> R.string.cap_app_launch_title
+    CapabilityRowKey.SecondScreenWindow -> R.string.cap_second_screen_title
     CapabilityRowKey.ScreenCapture -> R.string.cap_screen_capture_title
     CapabilityRowKey.BackgroundKeeper -> R.string.cap_background_keeper_title
     CapabilityRowKey.BatteryOptimization -> R.string.cap_battery_optimization_title
@@ -111,6 +112,7 @@ fun CapabilityListItem(
     CapabilityRowState.Unknown -> R.string.state_unknown
     CapabilityRowState.KeptByModule -> R.string.state_kept_by_module
     CapabilityRowState.KeptByShizuku -> R.string.state_kept_by_shizuku
+    CapabilityRowState.KeepAliveWaiting -> R.string.state_keep_alive_waiting
     CapabilityRowState.KeepAliveOff -> R.string.state_keep_alive_off
     CapabilityRowState.NotConfirmed -> R.string.state_not_confirmed
     CapabilityRowState.Confirmed -> R.string.state_confirmed
@@ -143,7 +145,7 @@ fun CapabilityListItem(
 @DrawableRes private fun statusIcon(state: CapabilityRowState): Int = when (state) {
     CapabilityRowState.Ready, CapabilityRowState.Connected, CapabilityRowState.Active,
     CapabilityRowState.KeptByModule, CapabilityRowState.KeptByShizuku, CapabilityRowState.Confirmed -> R.drawable.ic_status_success
-    CapabilityRowState.NotConfirmed, CapabilityRowState.KeepAliveOff -> R.drawable.ic_status_unknown
+    CapabilityRowState.NotConfirmed, CapabilityRowState.KeepAliveWaiting, CapabilityRowState.KeepAliveOff -> R.drawable.ic_status_unknown
     CapabilityRowState.Starting, CapabilityRowState.Connecting -> R.drawable.ic_status_schedule
     CapabilityRowState.Unknown -> R.drawable.ic_status_unknown
     else -> R.drawable.ic_status_error
@@ -158,6 +160,7 @@ private fun rowTag(key: CapabilityRowKey): String = when (key) {
     CapabilityRowKey.ExactAlarm -> "exact_alarm"
     CapabilityRowKey.Accessibility -> "accessibility"
     CapabilityRowKey.AppLaunch -> "app_launch"
+    CapabilityRowKey.SecondScreenWindow -> "second_screen_window"
     CapabilityRowKey.ScreenCapture -> "screen_capture"
     CapabilityRowKey.BackgroundKeeper -> "background_keeper"
     CapabilityRowKey.BatteryOptimization -> "battery_optimization"

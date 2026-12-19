@@ -12,7 +12,7 @@ use domain::{
 use runtime::{
     CapabilityPort, CapabilitySnapshot, ExecutionPayload, PersistencePort, RecoveryProof,
     RuntimeCore, RuntimeState, SynchronousAdmission,
-    fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl},
+    fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
 };
 
 fn uuid(value: u64) -> UuidV4 {
@@ -141,5 +141,98 @@ async fn i3_an_unwritable_store_withdraws_readiness_and_reports_the_fault() {
     assert_eq!(
         capabilities.current().unwrap().context.readiness,
         RuntimeReadiness::Unavailable
+    );
+}
+
+fn command(request: u64, execution: u64) -> SynchronousAdmission {
+    SynchronousAdmission {
+        request_id: uuid(request),
+        payload_sha256: "10".repeat(32),
+        execution_id: uuid(execution),
+        operation: "command.run".to_owned(),
+        route: ExecutorRequest::Command(RunAs::App),
+        payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+        settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
+        now_ms: 1_788_825_600_000,
+    }
+}
+
+/// The admission is stored and the outcome is not: the request must not stay running for good, and
+/// repeating it must end instead of waiting for an execution that is already over.
+#[tokio::test]
+async fn i3_a_finished_request_is_settled_once_the_store_takes_writes_again() {
+    let store = FakePersistence::default();
+    store.unwritable_after(1);
+    let capabilities = FakeCapabilities::new(ready());
+    let core = RuntimeCore::new(
+        store.clone(),
+        FakeArtifacts::default(),
+        FakeExecutions::default(),
+        capabilities.clone(),
+        FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
+    );
+    let at = || "2026-09-08T00:00:01.000Z".to_owned();
+    let failed = core
+        .run_synchronous(command(20, 21), at(), 1_788_825_601_000)
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, ErrorCode::IoError);
+    assert!(store.snapshot().reserved_bytes > 0);
+
+    let repeated = {
+        let core = core.clone();
+        tokio::spawn(async move {
+            core.run_synchronous(command(20, 22), at(), 1_788_825_602_000)
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!repeated.is_finished());
+    store.set_unwritable(false);
+    let _answer = tokio::time::timeout(std::time::Duration::from_secs(10), repeated)
+        .await
+        .expect("the repeated request ends")
+        .unwrap();
+    let state = store.snapshot();
+    assert_eq!(state.reserved_bytes, 0);
+    assert_eq!(state.synchronous_executions.len(), 1);
+    assert_ne!(
+        state.synchronous_executions[0].state,
+        runtime::SynchronousExecutionState::Running
+    );
+}
+
+#[tokio::test]
+async fn i3_maintenance_admits_nothing_and_is_refused_while_work_is_left() {
+    let core = RuntimeCore::new(
+        FakePersistence::default(),
+        FakeArtifacts::default(),
+        FakeExecutions::default(),
+        FakeCapabilities::new(ready()),
+        FakeHostControl::new(RecoveryProof::Clean),
+    );
+    let busy = core
+        .close_admission(|| {
+            Err::<(), _>(DomainError::new(ErrorCode::HostTransitionPending, "busy"))
+        })
+        .await;
+    assert!(busy.is_err());
+    assert!(core.admission_open());
+
+    core.close_admission(|| Ok(())).await.unwrap();
+    let at = || "2026-09-08T00:00:01.000Z".to_owned();
+    let refused = core
+        .run_synchronous(command(30, 31), at(), 1_788_825_601_000)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::HostTransitionPending);
+    core.reopen_admission();
+    // The refused request left no record behind, so it may be sent again.
+    let answered = core
+        .run_synchronous(command(30, 31), at(), 1_788_825_601_000)
+        .await;
+    assert!(
+        !matches!(&answered, Err(error) if error.code == ErrorCode::HostTransitionPending),
+        "{answered:?}"
     );
 }

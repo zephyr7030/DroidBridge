@@ -20,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.droidbridge.standalone.client.KeepAlive
 
 class I15_SetupGuideTest {
     private val openFacts = BackgroundFacts(
@@ -57,6 +58,19 @@ class I15_SetupGuideTest {
         assertEquals(CapabilityAction.TurnOnKeepAlive, keeper.action)
         assertTrue(keeper.state in settledCapabilityStates)
         assertTrue(BackgroundRows.attention(openFacts, BackgroundKeeper.ShizukuOff, connectionEnabled = true).none { it.key == CapabilityRowKey.BackgroundKeeper })
+    }
+
+    @Test
+    fun keep_alive_counts_as_kept_only_while_shizuku_would_wake_the_runtime() {
+        val connected = snapshot(mapOf("shizuku.shell" to AvailabilityFact(AvailabilityState.Available)))
+        assertEquals(BackgroundKeeper.Shizuku, BackgroundRows.keeper(connected, KeepAlive(enabled = true, inEffect = true)))
+        assertEquals(BackgroundKeeper.ShizukuWaiting, BackgroundRows.keeper(connected, KeepAlive(enabled = true, inEffect = false)))
+        assertEquals(BackgroundKeeper.ShizukuOff, BackgroundRows.keeper(connected, KeepAlive(enabled = false, inEffect = false)))
+        assertEquals(BackgroundKeeper.None, BackgroundRows.keeper(connected, null))
+        assertEquals(BackgroundKeeper.None, BackgroundRows.keeper(snapshot(), KeepAlive(enabled = true, inEffect = true)))
+        val waiting = BackgroundRows.project(openFacts, BackgroundKeeper.ShizukuWaiting).first()
+        assertEquals(CapabilityRowState.KeepAliveWaiting, waiting.state)
+        assertEquals(CapabilityAction.TurnOffKeepAlive, waiting.action)
     }
 
     @Test

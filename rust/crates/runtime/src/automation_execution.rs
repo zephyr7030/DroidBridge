@@ -76,6 +76,7 @@ where
     ) -> Result<AutomationAdmission, DomainError> {
         let wall_now = timestamp_instant(&timestamp)?;
         self.state_transition(|state, capability| {
+            self.require_admission_open()?;
             admit_due(state, capability, automation_id, &timestamp, wall_now)
         })
         .await
@@ -102,6 +103,7 @@ where
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
         self.state_transition(|state, capability| {
+            self.require_admission_open()?;
             admit_requested(state, capability, automation_id, &timestamp)
         })
         .await
@@ -224,6 +226,7 @@ where
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
         self.state_transition(|state, capability| {
+            self.require_admission_open()?;
             admit_event(state, capability, automation_id, event, facts, &timestamp)
         })
         .await

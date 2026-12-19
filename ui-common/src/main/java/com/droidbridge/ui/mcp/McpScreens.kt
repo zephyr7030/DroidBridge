@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,7 +43,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
 import com.droidbridge.ui.common.RowIcon
-import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.mcp.McpListenerState
@@ -56,63 +54,67 @@ import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.answer
+import com.droidbridge.ui.common.readIfFree
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class McpUiState(
     val settings: McpSettingsView? = null,
+    /** The last read got no answer, so [settings] only says what was true before. */
+    val unread: Boolean = false,
     val tunnelSettings: TunnelSettingsView? = null,
     /** A tunnel read that failed is not the same fact as a tunnel that is not configured. */
     val tunnelFailed: Boolean = false,
     val remoteSettings: RemoteSettings? = null,
     val remoteFailed: Boolean = false,
-    val loading: Boolean = true,
+    /** Something the user asked for is under way. */
+    val loading: Boolean = false,
+    /** What the user last asked for did not happen. */
     val failed: Boolean = false,
     /** Present only after an explicit Reveal; dropped with this route's ViewModel. */
     val revealedToken: String? = null,
 )
 
 class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(McpUiState())
     val state: StateFlow<McpUiState> = mutableState.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            client.state.collect { connection ->
-                if (connection is ClientState.Available && mutableState.value.settings == null) refresh()
-            }
-        }
-    }
-
     fun refresh() {
-        mutableState.update { it.copy(loading = true) }
+        mutableState.update { it.copy(loading = true, failed = false) }
         viewModelScope.launch {
-            val settings = runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings)
-            val tunnelSettings = runCatching { client.tunnelSettings() }.getOrNull()?.let(TunnelSettingsReplies::settings)
-            val remoteSettings = runCatching { client.remoteSettings() }.getOrNull()?.let(RemoteReplies::parse)?.first
-            mutableState.update { current ->
-                current.copy(
-                    settings = settings ?: current.settings,
-                    tunnelSettings = tunnelSettings ?: current.tunnelSettings,
-                    tunnelFailed = tunnelSettings == null,
-                    remoteSettings = remoteSettings ?: current.remoteSettings,
-                    remoteFailed = remoteSettings == null,
-                    loading = false,
-                    failed = settings == null,
-                )
-            }
+            requests.withLock { read() }
+            mutableState.update { it.copy(loading = false) }
         }
     }
 
-    /** Rereads the settings without the loading state, while the page waits for an agent's call. */
-    fun refreshQuiet() {
-        viewModelScope.launch {
-            val settings = runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings)
-            if (settings != null) mutableState.update { it.copy(settings = settings) }
+    suspend fun poll() = requests.readIfFree { read() }
+
+    private suspend fun read() = coroutineScope {
+        val mcp = async { answer { client.mcpSettings() }?.let(McpSettingsReplies::settings) }
+        val tunnel = async { answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings) }
+        val remote = async { answer { client.remoteSettings() }?.let(RemoteReplies::parse)?.first }
+        val settings = mcp.await()
+        val tunnelSettings = tunnel.await()
+        val remoteSettings = remote.await()
+        mutableState.update { current ->
+            current.copy(
+                settings = settings ?: current.settings,
+                unread = settings == null,
+                tunnelSettings = tunnelSettings ?: current.tunnelSettings,
+                tunnelFailed = tunnelSettings == null,
+                remoteSettings = remoteSettings ?: current.remoteSettings,
+                remoteFailed = remoteSettings == null,
+            )
         }
     }
 
@@ -125,32 +127,31 @@ class McpViewModel(private val client: RuntimeConnection) : ViewModel() {
 
     fun reveal() {
         viewModelScope.launch {
-            val token = runCatching { client.revealMcpToken() }.getOrNull()?.let(McpSettingsReplies::token)
+            val token = tokenForCopy()
             mutableState.update { if (token == null) it.copy(failed = true) else it.copy(revealedToken = token) }
         }
     }
 
     /** Reads the token for one Copy action without revealing it on screen. */
     suspend fun tokenForCopy(): String? =
-        runCatching { client.revealMcpToken() }.getOrNull()?.let(McpSettingsReplies::token)
+        requests.withLock { answer { client.revealMcpToken() } }?.let(McpSettingsReplies::token)
 
     fun copyFailed() = mutableState.update { it.copy(failed = true) }
 
     private fun mutate(remask: Boolean = false, call: suspend () -> String) {
-        mutableState.update { it.copy(loading = true) }
+        mutableState.update { it.copy(loading = true, failed = false) }
         viewModelScope.launch {
-            val settings = runCatching { call() }.getOrNull()?.let(McpSettingsReplies::settings)
-            mutableState.update { current ->
-                McpUiState(
-                    settings = settings ?: current.settings,
-                    tunnelSettings = current.tunnelSettings,
-                    tunnelFailed = current.tunnelFailed,
-                    remoteSettings = current.remoteSettings,
-                    remoteFailed = current.remoteFailed,
-                    loading = false,
-                    failed = settings == null,
-                    revealedToken = if (remask || settings == null) null else current.revealedToken,
-                )
+            requests.withLock {
+                val settings = answer(call)?.let(McpSettingsReplies::settings)
+                mutableState.update { current ->
+                    current.copy(
+                        settings = settings ?: current.settings,
+                        unread = settings == null,
+                        loading = false,
+                        failed = settings == null,
+                        revealedToken = if (remask || settings == null) null else current.revealedToken,
+                    )
+                }
             }
         }
     }
@@ -199,11 +200,12 @@ fun McpRoute(
     ) { padding ->
         val settings = state.settings
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (state.failed || settings == null) {
+            val failed = state.failed || state.unread
+            if (failed || settings == null) {
                 item {
                     ListItem(
-                        headlineContent = { Text(stringResource(if (state.failed) R.string.state_error else R.string.state_loading)) },
-                        trailingContent = if (state.failed) ({
+                        headlineContent = { Text(stringResource(if (failed) R.string.state_error else R.string.state_loading)) },
+                        trailingContent = if (failed) ({
                             Button(onClick = viewModel::refresh, modifier = Modifier.testTag("mcp:retry")) {
                                 Text(stringResource(R.string.action_retry))
                             }
@@ -256,8 +258,8 @@ fun McpRoute(
                         headlineContent = { Text(stringResource(R.string.mcp_runtime_state)) },
                         leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
                         supportingContent = {
-                            Text(stringResource(mcpStateLabel(HomeProjection.mcpRow(settings))))
-                            if (settings.enabled && settings.listener != McpListenerState.Running) {
+                            Text(stringResource(if (state.unread) R.string.state_error else mcpStateLabel(HomeProjection.mcpRow(settings))))
+                            if (!state.unread && settings.enabled && settings.listener != McpListenerState.Running) {
                                 Text(stringResource(failedReason ?: R.string.state_error))
                             }
                         },
@@ -356,17 +358,8 @@ fun McpRoute(
             },
         )
     }
-    val waitingForCall = state.settings?.let { it.listener == McpListenerState.Running && it.lastCallEpochMs == null } == true
-    LaunchedEffect(waitingForCall) {
-        while (waitingForCall) {
-            delay(CALL_POLL_MS)
-            viewModel.refreshQuiet()
-        }
-    }
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
 }
-
-internal const val CALL_POLL_MS = 3_000L
 
 private fun listenerReason(settings: McpSettingsView): Int? = when (settings.reason) {
     "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed

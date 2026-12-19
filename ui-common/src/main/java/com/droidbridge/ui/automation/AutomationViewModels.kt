@@ -26,6 +26,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import com.droidbridge.ui.common.readIfFree
+import com.droidbridge.ui.product.automation.PlanRunAs
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Presentation state only; the canonical list is requeried whenever the route is entered. */
 data class AutomationListUiState(
@@ -35,9 +39,13 @@ data class AutomationListUiState(
     val deleteAllDialog: Boolean = false,
     val bulkDeleteActive: Boolean = false,
     val bulkResult: BulkDeleteOutcome? = null,
+    /** The Automations whose switch is being written; each shows its confirmed position meanwhile. */
+    val switching: Set<String> = emptySet(),
+    val switchError: PublicError? = null,
 )
 
 class AutomationListViewModel(private val repository: AutomationRepository) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(AutomationListUiState())
     val state: StateFlow<AutomationListUiState> = mutableState.asStateFlow()
 
@@ -46,7 +54,7 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
             // A Runtime that is still starting answers nothing yet, so the first list is retried
             // for as long as a start takes before the page reports it cannot be read.
             repeat(STARTUP_ATTEMPTS) { attempt ->
-                load()
+                requests.withLock { load() }
                 if (state.value.rows != null) return@launch
                 if (attempt + 1 < STARTUP_ATTEMPTS) delay(STARTUP_RETRY_MILLIS)
             }
@@ -55,11 +63,20 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
 
     /** The switch writes only the canonical enabled flag, then shows the requeried truth. */
     fun setEnabled(row: AutomationRow, enabled: Boolean) {
+        if (row.automationId in state.value.switching) return
+        mutableState.update { it.copy(switching = it.switching + row.automationId, switchError = null) }
         viewModelScope.launch {
-            repository.setEnabled(row.automationId, row.revision, enabled)
-            load()
+            requests.withLock {
+                val written = repository.setEnabled(row.automationId, row.revision, enabled)
+                load()
+                mutableState.update {
+                    it.copy(switching = it.switching - row.automationId, switchError = (written as? PublicResult.Failure)?.error)
+                }
+            }
         }
     }
+
+    fun consumeSwitchError() = mutableState.update { it.copy(switchError = null) }
 
     fun requestDeleteAll() {
         val current = state.value
@@ -72,14 +89,16 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
     fun confirmDeleteAll() {
         mutableState.update { it.copy(deleteAllDialog = false, bulkDeleteActive = true) }
         viewModelScope.launch {
-            val outcome = repository.deleteAll()
-            load()
-            mutableState.update {
-                it.copy(
-                    bulkDeleteActive = false,
-                    bulkResult = (outcome as? PublicResult.Success)?.value,
-                    loadFailed = it.loadFailed || outcome is PublicResult.Failure,
-                )
+            requests.withLock {
+                val outcome = repository.deleteAll()
+                load()
+                mutableState.update {
+                    it.copy(
+                        bulkDeleteActive = false,
+                        bulkResult = (outcome as? PublicResult.Success)?.value,
+                        loadFailed = it.loadFailed || outcome is PublicResult.Failure,
+                    )
+                }
             }
         }
     }
@@ -112,8 +131,13 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
 data class AutomationDetailUiState(
     val detail: AutomationDetail? = null,
     val loadError: PublicError? = null,
+    val switching: Boolean = false,
+    /** A requested run the scheduler has not begun yet. */
+    val runPending: Boolean = false,
     val runStarted: Boolean = false,
-    val runError: PublicError? = null,
+    val runNotStarted: Boolean = false,
+    /** Why the last change or run request was refused. */
+    val error: PublicError? = null,
     val deleteDialog: Boolean = false,
     val deleted: Boolean = false,
 ) {
@@ -125,43 +149,59 @@ class AutomationDetailViewModel(
     private val repository: AutomationRepository,
     private val automationId: String,
 ) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(AutomationDetailUiState())
     val state: StateFlow<AutomationDetailUiState> = mutableState.asStateFlow()
 
     fun refresh() {
-        viewModelScope.launch { load() }
+        viewModelScope.launch { requests.withLock { load() } }
     }
+
+    suspend fun poll() = requests.readIfFree { load() }
 
     fun setEnabled(enabled: Boolean) {
         val detail = state.value.detail ?: return
+        if (state.value.switching) return
+        mutableState.update { it.copy(switching = true, error = null) }
         viewModelScope.launch {
-            repository.setEnabled(detail.automationId, detail.revision, enabled)
-            load()
-        }
-    }
-
-    /** Requests one run, then follows the history while that run is admitted and settles. */
-    fun runNow() {
-        viewModelScope.launch {
-            when (val requested = repository.run(automationId)) {
-                is PublicResult.Failure -> mutableState.update { it.copy(runError = requested.error) }
-                is PublicResult.Success -> {
-                    mutableState.update { it.copy(runStarted = true) }
-                    val previous = state.value.detail?.history?.firstOrNull()?.taskId
-                    repeat(RUN_FOLLOW_POLLS) {
-                        delay(RUN_FOLLOW_INTERVAL_MS)
-                        load()
-                        val newest = state.value.detail?.history?.firstOrNull()
-                        if (newest != null && newest.taskId != previous && newest.state !in ACTIVE_STATES) {
-                            return@launch
-                        }
-                    }
-                }
+            requests.withLock {
+                val written = repository.setEnabled(detail.automationId, detail.revision, enabled)
+                load()
+                mutableState.update { it.copy(switching = false, error = (written as? PublicResult.Failure)?.error) }
             }
         }
     }
 
-    fun consumeRunFeedback() = mutableState.update { it.copy(runStarted = false, runError = null) }
+    /**
+     * Requests one run and waits for the scheduler to begin it: an accepted request is only
+     * stored, and the scheduler may still drop it, which shows as no new entry in the history.
+     */
+    fun runNow() {
+        if (state.value.runPending) return
+        mutableState.update { it.copy(runPending = true, runStarted = false, runNotStarted = false, error = null) }
+        viewModelScope.launch {
+            val (previous, requested) = requests.withLock {
+                load()
+                newestRun() to repository.run(automationId)
+            }
+            if (requested is PublicResult.Failure) {
+                mutableState.update { it.copy(runPending = false, error = requested.error) }
+                return@launch
+            }
+            var started = false
+            var polls = 0
+            while (!started && polls++ < RUN_START_POLLS) {
+                delay(RUN_START_INTERVAL_MS)
+                requests.withLock { load() }
+                started = newestRun() != previous
+            }
+            mutableState.update { it.copy(runPending = false, runStarted = started, runNotStarted = !started) }
+        }
+    }
+
+    private fun newestRun(): String? = state.value.detail?.history?.firstOrNull()?.taskId
+
+    fun consumeRunFeedback() = mutableState.update { it.copy(runStarted = false, runNotStarted = false, error = null) }
 
     fun consumeLeave() = mutableState.update { it.copy(deleted = false, loadError = null) }
 
@@ -173,11 +213,13 @@ class AutomationDetailViewModel(
         val detail = state.value.detail ?: return
         mutableState.update { it.copy(deleteDialog = false) }
         viewModelScope.launch {
-            when (val deleted = repository.delete(detail.automationId, detail.revision)) {
-                is PublicResult.Success -> mutableState.update { it.copy(deleted = true) }
-                is PublicResult.Failure -> {
-                    mutableState.update { it.copy(runError = deleted.error) }
-                    load()
+            requests.withLock {
+                when (val deleted = repository.delete(detail.automationId, detail.revision)) {
+                    is PublicResult.Success -> mutableState.update { it.copy(deleted = true) }
+                    is PublicResult.Failure -> {
+                        mutableState.update { it.copy(error = deleted.error) }
+                        load()
+                    }
                 }
             }
         }
@@ -192,9 +234,8 @@ class AutomationDetailViewModel(
 
     private companion object {
         const val HISTORY_LIMIT = 20
-        const val RUN_FOLLOW_POLLS = 30
-        const val RUN_FOLLOW_INTERVAL_MS = 1_000L
-        val ACTIVE_STATES = setOf("queued", "running")
+        const val RUN_START_POLLS = 60
+        const val RUN_START_INTERVAL_MS = 500L
     }
 }
 
@@ -224,6 +265,8 @@ data class AutomationEditorUiState(
 class AutomationEditorViewModel(
     private val repository: AutomationRepository,
     private val automationId: String?,
+    /** The identities this edition runs commands as; the first is what a new command step uses. */
+    val runAs: List<PlanRunAs> = PlanRunAs.entries,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val now: () -> LocalDateTime = LocalDateTime::now,
 ) : ViewModel() {

@@ -80,5 +80,7 @@
     <string name="shizuku_open_plus">Open Shizuku Plus</string>
     <string name="shizuku_open_legacy">Open Shizuku</string>
     <string name="shizuku_plus_help">Shizuku Plus setup help</string>
+    <string name="updates_downloading">Downloading: %1$d%%</string>
+    <string name="updates_installing">Installing. The App closes when it is replaced. Remote connections that are on come back by themselves, usually within two minutes.</string>
     <string name="updates_awaiting_confirmation">Waiting for system installation confirmation. If no confirmation appears, cancel this update and retry.</string>
 </resources>

@@ -17,6 +17,13 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.droidbridge.secondscreen.CollectedHierarchy
+import com.droidbridge.secondscreen.HierarchyTimeout
+import com.droidbridge.secondscreen.IDENTITY_KEYS
+import com.droidbridge.secondscreen.boundedUtf8
+import com.droidbridge.secondscreen.collectHierarchy
+import com.droidbridge.secondscreen.identity
+import com.droidbridge.secondscreen.nodeFacts
 import com.droidbridge.standalone.DroidBridgeApplication
 import java.security.MessageDigest
 import java.util.ArrayDeque
@@ -231,7 +238,7 @@ private class AccessibilityVisualAdapter(
                 if (admitted != current) throw AndroidExecutionException("STALE_AUTHORITY")
                 val root = activeRoot()
                     ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
-                val hierarchy = collectHierarchy(
+                val hierarchy = readHierarchy(
                     root,
                     SystemClock.elapsedRealtime() + HIERARCHY_TIMEOUT_MS,
                 )
@@ -506,7 +513,7 @@ private class AccessibilityVisualAdapter(
         try {
             if (root.packageName?.toString()?.boundedUtf8() != target.packageName) throw stale(STALE_WINDOW)
             if (operation == "swipe") return
-            val fresh = collectHierarchy(root, deadline)
+            val fresh = readHierarchy(root, deadline)
             try {
                 val under = fresh.nodes.take(target.maxNodes).lastOrNull { node ->
                     val bounds = node.facts.getValue("bounds").jsonObject
@@ -530,7 +537,7 @@ private class AccessibilityVisualAdapter(
             return false
         }
         val root = activeRoot() ?: return false
-        val fresh = collectHierarchy(root, deadline)
+        val fresh = readHierarchy(root, deadline)
         return try {
             fresh.windowId == proof.windowId && fresh.sha256 == proof.hierarchySha256
         } finally {
@@ -562,6 +569,12 @@ private class AccessibilityVisualAdapter(
                 continuation.resumeWithException(AndroidExecutionException("IO_ERROR"))
             }
         }
+    }
+
+    private fun readHierarchy(root: AccessibilityNodeInfo, deadline: Long): CollectedHierarchy = try {
+        collectHierarchy(root, deadline)
+    } catch (_: HierarchyTimeout) {
+        throw AndroidExecutionException("TIMEOUT")
     }
 
     private fun activeRoot(): AccessibilityNodeInfo? {
@@ -634,14 +647,6 @@ private data class GestureTarget(
     val node: JsonObject?,
 )
 
-private val IDENTITY_KEYS = setOf(
-    "text", "content_description", "resource_id", "class_name", "package_name", "bounds",
-    "clickable", "enabled",
-)
-
-/** The node facts that identify what an input reaches; the Runtime names targets by the same keys. */
-private fun JsonObject.identity(): JsonObject = JsonObject(filterKeys { it in IDENTITY_KEYS })
-
 private fun gestureTarget(value: JsonElement): GestureTarget {
     val target = value as? JsonObject ?: throw AndroidExecutionException("INVALID_ARGUMENT")
     if (target.keys != setOf("max_nodes", "package", "node")) throw AndroidExecutionException("INVALID_ARGUMENT")
@@ -664,106 +669,6 @@ private const val STALE_SCENE = "visual scene changed"
 private const val STALE_EXPIRED = "visual reference expired"
 
 private fun stale(reason: String) = AndroidExecutionException("STALE_REFERENCE", reason = reason)
-
-private data class RetainedVisualNode(
-    val handle: AccessibilityNodeInfo,
-    val facts: JsonObject,
-) {
-    fun publicJson(nodeRef: String) = buildJsonObject {
-        put("node_ref", nodeRef)
-        facts.forEach { (key, value) -> put(key, value) }
-    }
-}
-
-private data class CollectedHierarchy(
-    val windowId: Int,
-    val nodes: List<RetainedVisualNode>,
-    val truncated: Boolean,
-    val sha256: String,
-)
-
-private fun collectHierarchy(root: AccessibilityNodeInfo, deadline: Long): CollectedHierarchy {
-    val queue = ArrayDeque<AccessibilityNodeInfo>()
-    val nodes = mutableListOf<RetainedVisualNode>()
-    queue.add(root)
-    var truncated = false
-    var current: AccessibilityNodeInfo? = null
-    try {
-        while (queue.isNotEmpty() && nodes.size < MAX_HIERARCHY_NODES) {
-            if (SystemClock.elapsedRealtime() >= deadline) {
-                throw AndroidExecutionException("TIMEOUT")
-            }
-            val node = queue.removeFirst()
-            current = node
-            val facts = nodeFacts(node)
-            nodes += RetainedVisualNode(node, facts)
-            current = null
-            for (index in 0 until node.childCount) {
-                if (SystemClock.elapsedRealtime() >= deadline) {
-                    throw AndroidExecutionException("TIMEOUT")
-                }
-                if (nodes.size + queue.size >= MAX_HIERARCHY_NODES) {
-                    truncated = true
-                    break
-                }
-                // Only what is on screen is observed, as the Root edition does; a node off screen
-                // cannot be acted on either.
-                node.getChild(index)?.let { child ->
-                    if (child.isVisibleToUser) queue.addLast(child) else runCatching { child.recycle() }
-                }
-            }
-        }
-        if (queue.isNotEmpty()) {
-            truncated = true
-            queue.forEach { pending -> runCatching { pending.recycle() } }
-            queue.clear()
-        }
-        val windowId = root.windowId
-        val fingerprint = buildJsonObject {
-            put("window_id", windowId)
-            put("truncated", truncated)
-            put("nodes", JsonArray(nodes.map { it.facts }))
-        }.toString().encodeToByteArray()
-        val sha256 = MessageDigest.getInstance("SHA-256")
-            .digest(fingerprint)
-            .joinToString("") { byte -> "%02x".format(byte) }
-        return CollectedHierarchy(windowId, nodes, truncated, sha256)
-    } catch (error: Throwable) {
-        current?.let { node -> runCatching { node.recycle() } }
-        nodes.forEach { node -> runCatching { node.handle.recycle() } }
-        queue.forEach { node -> runCatching { node.recycle() } }
-        throw error
-    }
-}
-
-private fun nodeFacts(node: AccessibilityNodeInfo): JsonObject {
-    val bounds = Rect()
-    node.getBoundsInScreen(bounds)
-    return buildJsonObject {
-        node.text?.toString()?.boundedUtf8()?.let { put("text", it) }
-        node.contentDescription?.toString()?.boundedUtf8()?.let { put("content_description", it) }
-        node.viewIdResourceName?.boundedUtf8()?.let { put("resource_id", it) }
-        node.className?.toString()?.boundedUtf8()?.let { put("class_name", it) }
-        node.packageName?.toString()?.boundedUtf8()?.let { put("package_name", it) }
-        put("bounds", buildJsonObject {
-            put("left", bounds.left)
-            put("top", bounds.top)
-            put("right", bounds.right)
-            put("bottom", bounds.bottom)
-        })
-        put("checkable", node.isCheckable)
-        put("checked", node.isChecked)
-        put("clickable", node.isClickable)
-        put("enabled", node.isEnabled)
-        put("focusable", node.isFocusable)
-        put("focused", node.isFocused)
-        put("scrollable", node.isScrollable)
-        put("long_clickable", node.isLongClickable)
-        put("password", node.isPassword)
-        put("selected", node.isSelected)
-        put("editable", node.isEditable)
-    }
-}
 
 private fun JsonObject.expectedDisplay(): VisualDisplaySnapshot {
     val geometry = get("display")?.jsonObject ?: throw AndroidExecutionException("INVALID_ARGUMENT")
@@ -824,21 +729,3 @@ private fun JsonObject.requiredInt(key: String): Int =
     get(key)?.jsonPrimitive?.intOrNull ?: throw AndroidExecutionException("INVALID_ARGUMENT")
 
 private fun deliveredResult() = AndroidExecutionResult("{\"delivered\":true}".encodeToByteArray())
-
-private fun String.boundedUtf8(): String {
-    if (encodeToByteArray().size <= MAX_NODE_STRING_BYTES) return this
-    var end = 0
-    var bytes = 0
-    while (end < length) {
-        val codePoint = codePointAt(end)
-        val charCount = Character.charCount(codePoint)
-        val encoded = substring(end, end + charCount).encodeToByteArray().size
-        if (bytes + encoded > MAX_NODE_STRING_BYTES) break
-        bytes += encoded
-        end += charCount
-    }
-    return substring(0, end)
-}
-
-private const val MAX_HIERARCHY_NODES = 5_000
-private const val MAX_NODE_STRING_BYTES = 4_096

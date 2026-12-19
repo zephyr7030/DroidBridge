@@ -443,6 +443,19 @@ class I6_GatesTest {
     }
 
     @Test
+    fun I6_SHIZUKU_clipboardIsReadByAShellProcessFromTheInstalledApk() {
+        val guard = "/data/app/~~a==/example-b==/lib/arm64/libdroidbridge_exec_guard.so"
+        val plan = ShizukuGuardedPlanCodec.decode("clipboard_read", "{}".toByteArray(), guard)
+        assertEquals("/system/bin/app_process", plan.program)
+        assertEquals("-Djava.class.path=/data/app/~~a==/example-b==/base.apk", plan.arguments.first())
+        assertEquals(ShizukuLaunchPolicy.SHELL_UID, plan.targetUid)
+        Class.forName(plan.arguments.last()).getMethod("main", Array<String>::class.java)
+        assertThrows(IllegalArgumentException::class.java) {
+            ShizukuGuardedPlanCodec.decode("clipboard_read", """{"text":"x"}""".toByteArray(), guard)
+        }
+    }
+
+    @Test
     fun I6_SHIZUKU_activityStartKeepsEveryValueOneArgumentAndReadsWhatAndroidDisplayed() {
         val guard = "/data/app/example/lib/arm64/libdroidbridge_exec_guard.so"
         val launch = ShizukuGuardedPlanCodec.decode(

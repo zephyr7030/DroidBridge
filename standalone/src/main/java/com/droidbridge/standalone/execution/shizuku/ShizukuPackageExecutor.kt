@@ -24,6 +24,7 @@ import org.json.JSONObject
 internal class ShizukuPackageExecutor(
     private val packageName: String,
     private val guardExecutor: ShizukuGuardExecutor,
+    private val phoneLocked: () -> Boolean,
 ) {
     suspend fun execute(
         candidate: ShizukuSessionLease,
@@ -40,6 +41,7 @@ internal class ShizukuPackageExecutor(
             "force_stop" -> forceStop(candidate, request, input)
             "launch" -> launch(candidate, request)
             "start_intent" -> startIntent(candidate, request)
+            "clipboard_read" -> clipboardRead(candidate, request, input)
             else -> throw ShizukuExecutionException("INVALID_ARGUMENT")
         }
     }
@@ -114,15 +116,33 @@ internal class ShizukuPackageExecutor(
         )
         val reply = when (outcome) {
             is ActivityStartOutput.Outcome.Refused -> throw ShizukuExecutionException(outcome.code)
-            ActivityStartOutput.Outcome.Unobserved -> JSONObject()
+            ActivityStartOutput.Outcome.Unobserved -> JSONObject().put("phone_locked", phoneLocked())
             is ActivityStartOutput.Outcome.Displayed -> JSONObject().put(
                 "foreground",
                 JSONObject()
                     .put("package_name", outcome.activity.packageName)
                     .put("class_name", outcome.activity.className),
-            )
+            ).put("phone_locked", phoneLocked())
         }
         return AndroidExecutionResult(reply.toString().toByteArray())
+    }
+
+    private suspend fun clipboardRead(
+        candidate: ShizukuSessionLease,
+        request: AndroidExecutionRequest,
+        input: JSONObject,
+    ): AndroidExecutionResult {
+        requireJsonKeys(input, setOf("operation"))
+        val result = guardExecutor.execute(
+            candidate,
+            request,
+            UUID.randomUUID().toString(),
+            "clipboard_read",
+            "{}".toByteArray(),
+        )
+        requireExited(result)
+        if (result.optInt("exit_code", -1) != 0) throw ShizukuExecutionException("EXECUTION_FAILED")
+        return AndroidExecutionResult(output(result, "stdout").toByteArray())
     }
 
     private fun nestedInput(request: AndroidExecutionRequest, key: String): JsonObject {

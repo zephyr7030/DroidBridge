@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
 
 data class UpdatesUiState(
     val maintenance: UpdateMaintenanceView? = null,
@@ -75,6 +76,8 @@ data class UpdatesUiState(
 class UpdatesViewModel(
     private val client: DroidBridgeClient,
     private val updates: UpdateManager,
+    /** Outlives this page: leaving it must not leave a check or download half done. */
+    private val processScope: CoroutineScope,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(UpdatesUiState())
     val state: StateFlow<UpdatesUiState> = mutableState.asStateFlow()
@@ -124,8 +127,8 @@ class UpdatesViewModel(
         }
     }
 
-    fun check() { viewModelScope.launch { updates.check() } }
-    fun download() { viewModelScope.launch { updates.download() } }
+    fun check() { processScope.launch { updates.check() } }
+    fun download() { processScope.launch { updates.download() } }
 
     fun installApk() = mutate("install_request") {
         val record = mutableState.value.maintenance?.record
@@ -215,7 +218,8 @@ fun UpdatesRoute(viewModel: UpdatesViewModel, apkVersion: String, back: () -> Un
             item {
                 Button(
                     onClick = viewModel::check,
-                    enabled = maintenance != null && updates.check != UpdateCheck.Checking && updates.check != UpdateCheck.Unconfigured,
+                    enabled = maintenance != null && !updates.downloading &&
+                        updates.check != UpdateCheck.Checking && updates.check != UpdateCheck.Unconfigured,
                     modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 56.dp).testTag("updates:check"),
                 ) { Text(stringResource(AppR.string.action_check_for_updates)) }
             }
@@ -252,6 +256,9 @@ private fun LazyListScope.checkRegion(
             is ReleaseClassification.ProductUpdate -> {
                 item { Status(AppR.string.updates_available, classification.manifest.version, "available", R.drawable.ic_system_update) }
                 val apk = updates.downloads?.apk
+                updates.downloadPercent?.let { percent ->
+                    item { Progress(stringResource(AppR.string.updates_downloading, percent), "downloading") }
+                }
                 item {
                     if (apk == null) {
                         Action(AppR.string.action_download_update, "download_update", !updates.downloading, download)
@@ -276,9 +283,13 @@ private fun LazyListScope.maintenanceActions(
         item { Action(AppR.string.updates_install_apk, "install_apk", !busy, installApk) }
     } else {
         item { RouteLoading("updates:installing") }
-        if (record.awaitingConfirmation && record.installFailure == null) {
+        if (record.installFailure == null) {
             item {
-                Text(stringResource(AppR.string.updates_awaiting_confirmation), Modifier.padding(16.dp).testTag("updates:awaiting_confirmation"))
+                if (record.awaitingConfirmation) {
+                    Progress(stringResource(AppR.string.updates_awaiting_confirmation), "awaiting_confirmation")
+                } else {
+                    Progress(stringResource(AppR.string.updates_installing), "installing_note")
+                }
             }
         }
     }
@@ -301,6 +312,11 @@ private fun Status(@StringRes text: Int, version: String?, tag: String, @Drawabl
         supportingContent = version?.let { { Text(it) } },
         modifier = Modifier.testTag("updates:$tag"),
     )
+}
+
+@Composable
+private fun Progress(text: String, tag: String) {
+    Text(text, Modifier.padding(16.dp).testTag("updates:$tag"))
 }
 
 @Composable

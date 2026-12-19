@@ -1,0 +1,9 @@
+// Builds the debug App without debuggable, so that ART runs it as users do, under the debug
+// package, signature and data:
+//   gradlew -I tools/perf/profile.init.gradle :standalone:assembleDebug
+// Build again without this script for the ordinary debug APK.
+allprojects {
+    pluginManager.withPlugin("com.android.application") {
+        android.buildTypes.debug { debuggable false }
+    }
+}

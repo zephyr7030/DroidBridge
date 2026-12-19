@@ -12,10 +12,16 @@ import com.droidbridge.ui.client.RuntimeSnapshot
 
 /**
  * The capability facts of the root edition. Root provides every capability, so a row appears
- * only for what is not available yet; the frontend itself grants nothing.
+ * only for what is not available yet; the frontend itself grants nothing. [overlayGranted]:
+ * "display over other apps", for the second screen's window.
  */
 object RootCapabilities {
-    fun project(client: ClientState, daemon: DaemonStatus?, frontendVersionCode: Long): List<CapabilityRow> {
+    fun project(
+        client: ClientState,
+        daemon: DaemonStatus?,
+        frontendVersionCode: Long,
+        overlayGranted: Boolean,
+    ): List<CapabilityRow> {
         val snapshot = (client as? ClientState.Available)?.snapshot
         return buildList {
             add(runtime(client, snapshot))
@@ -28,6 +34,13 @@ object RootCapabilities {
             val persistentTime = snapshot.capability("automation.persistent_time")
             if (persistentTime.state != AvailabilityState.Available) {
                 add(pending(CapabilityRowKey.ExactAlarm, persistentTime))
+            }
+            if (!overlayGranted) {
+                add(
+                    CapabilityRow(
+                        CapabilityRowKey.SecondScreenWindow, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings,
+                    ),
+                )
             }
             add(CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeptByModule))
         }

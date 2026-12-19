@@ -78,12 +78,68 @@ class I12_UpdateManagerTest {
         assertTrue(manager.state.value.newerVersionAvailable)
 
         manager.download()
+        assertFalse(manager.state.value.downloading)
         assertTrue(manager.state.value.downloadFailed)
         assertEquals("verify_apk", manager.state.value.downloadFailure?.stage)
         assertEquals("REJECTED", manager.state.value.downloadFailure?.code)
         assertNull(manager.state.value.downloads)
         assertFalse(File(cache, "0.1.0/droidbridge-0.1.0-arm64-v8a.apk").exists())
         assertFalse(File(cache, "0.1.0/.droidbridge-0.1.0-arm64-v8a.apk.part").exists())
+    }
+
+    @Test
+    fun I12_G01_aRunningDownloadTellsHowMuchHasArrived() = runBlocking {
+        val seen = mutableListOf<Int?>()
+        lateinit var manager: UpdateManager
+        val served = FakeTransport(emptyMap(), fixture)
+        val transport = object : ReleaseTransport {
+            override fun <T> get(url: String, maxBytes: Long, read: (InputStream) -> T): T {
+                if (!url.endsWith(".apk")) return served.get(url, maxBytes, read)
+                return read(object : InputStream() {
+                    private var left = maxBytes / 2
+
+                    override fun read() = error("read in blocks")
+
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        seen += manager.state.value.downloadPercent
+                        return minOf(left, length.toLong()).toInt().also { left -= it }.takeIf { it > 0 } ?: -1
+                    }
+                })
+            }
+        }
+        manager = UpdateManager(config, 999, Files.createTempDirectory("updates").toFile(), transport)
+        manager.check()
+        assertNull(manager.state.value.downloadPercent)
+        manager.download()
+        assertEquals(0, seen.first())
+        assertTrue("${seen.last()}", seen.last() in 49..50)
+        assertNull(manager.state.value.downloadPercent)
+    }
+
+    @Test
+    fun I12_G01_nothingReplacesTheReleaseADownloadBelongsTo() = runBlocking {
+        lateinit var manager: UpdateManager
+        val served = FakeTransport(mapOf("droidbridge-0.1.0-arm64-v8a.apk" to ByteArray(32)), fixture)
+        var during: UpdateCheck? = null
+        val transport = object : ReleaseTransport {
+            override fun <T> get(url: String, maxBytes: Long, read: (InputStream) -> T): T {
+                if (url.endsWith(".apk")) {
+                    runBlocking { manager.check() }
+                    during = manager.state.value.check
+                }
+                return served.get(url, maxBytes, read)
+            }
+        }
+        manager = UpdateManager(config, 999, Files.createTempDirectory("updates").toFile(), transport)
+        manager.check()
+        val checked = manager.state.value.check
+        manager.download()
+        assertSame(checked, during)
+        assertSame(checked, manager.state.value.check)
+        assertEquals(1, served.requests.count { it.endsWith("release.json") })
+        // Both are possible again once the download has settled.
+        manager.check()
+        assertEquals(2, served.requests.count { it.endsWith("release.json") })
     }
 
     @Test

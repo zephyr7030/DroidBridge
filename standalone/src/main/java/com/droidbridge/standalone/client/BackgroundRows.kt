@@ -7,8 +7,14 @@ import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.RuntimeSnapshot
 
-/** Who keeps the Runtime process alive when the system ends it; ShizukuOff is the user's choice. */
-enum class BackgroundKeeper { Shizuku, ShizukuOff, None }
+/** Whether the user lets Shizuku wake the Runtime, and whether it would right now. */
+data class KeepAlive(val enabled: Boolean, val inEffect: Boolean)
+
+/**
+ * Who keeps the Runtime process alive when the system ends it. ShizukuOff is the user's choice;
+ * ShizukuWaiting is switched on with nothing kept alive, as while no agent connection is on.
+ */
+enum class BackgroundKeeper { Shizuku, ShizukuWaiting, ShizukuOff, None }
 
 /** The device facts behind the background-running group; the App reads them on every resume. */
 data class BackgroundFacts(
@@ -29,17 +35,20 @@ data class BackgroundFacts(
  */
 object BackgroundRows {
     /** An unanswered keep-alive setting shows no keeper rather than a guess. */
-    fun keeper(snapshot: RuntimeSnapshot?, keepAliveEnabled: Boolean?): BackgroundKeeper = when {
-        snapshot?.grants?.get("shizuku.shell")?.state != AvailabilityState.Available -> BackgroundKeeper.None
-        keepAliveEnabled == true -> BackgroundKeeper.Shizuku
-        keepAliveEnabled == false -> BackgroundKeeper.ShizukuOff
-        else -> BackgroundKeeper.None
+    fun keeper(snapshot: RuntimeSnapshot?, keepAlive: KeepAlive?): BackgroundKeeper = when {
+        snapshot?.grants?.get("shizuku.shell")?.state != AvailabilityState.Available || keepAlive == null -> BackgroundKeeper.None
+        !keepAlive.enabled -> BackgroundKeeper.ShizukuOff
+        keepAlive.inEffect -> BackgroundKeeper.Shizuku
+        else -> BackgroundKeeper.ShizukuWaiting
     }
 
     fun project(facts: BackgroundFacts, keeper: BackgroundKeeper): List<CapabilityRow> = buildList {
         when (keeper) {
             BackgroundKeeper.Shizuku -> add(
                 CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeptByShizuku, CapabilityAction.TurnOffKeepAlive),
+            )
+            BackgroundKeeper.ShizukuWaiting -> add(
+                CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeepAliveWaiting, CapabilityAction.TurnOffKeepAlive),
             )
             BackgroundKeeper.ShizukuOff -> add(
                 CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeepAliveOff, CapabilityAction.TurnOnKeepAlive),

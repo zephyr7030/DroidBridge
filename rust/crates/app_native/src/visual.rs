@@ -11,9 +11,10 @@ use runtime::{
     AdmittedExecution, AndroidFrameworkFilesystemPort, CapabilityPort, CommandProcessCause,
     ExecutionFailure, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
     FilesystemPreflightPort, FilesystemPrimitivePort, LocalExecutionClaim, ProviderToken,
-    VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot, VisualInteractionRequest,
-    VisualPrimitivePort, VisualTransformSource, decode_android_command_settlement,
-    parse_privileged_hierarchy, resolve_filesystem_executor, shizuku_filesystem_preflight,
+    SecondScreenReply, SecondScreenRequest, VisualDisplaySnapshot, VisualEncodedImage,
+    VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource,
+    decode_android_command_settlement, parse_privileged_hierarchy, resolve_filesystem_executor,
+    shizuku_filesystem_preflight,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -256,6 +257,47 @@ where
             (ProviderToken::Shizuku, request) => self.interact_shizuku(execution, request, claim),
             _ => Err(stale("visual interaction provider is invalid")),
         }
+    }
+
+    fn second_screen(
+        &self,
+        execution: &AdmittedExecution,
+        request: &SecondScreenRequest,
+        claim: &LocalExecutionClaim,
+    ) -> Result<SecondScreenReply, ExecutionFailure> {
+        claim.checkpoint().map_err(clean_failure)?;
+        if execution.executor.provider != ProviderToken::Shizuku {
+            return Err(stale("second screen is not bound to Shizuku"));
+        }
+        let payload = serde_json::to_vec(request).map_err(|_| {
+            clean_failure(DomainError::new(
+                ErrorCode::InternalError,
+                "second screen request encoding failed",
+            ))
+        })?;
+        let result = dispatch_android_execution_for(
+            "shizuku.shell",
+            "ShizukuSecondScreen",
+            &payload,
+            execution,
+        )
+        .map_err(clean_failure)?;
+        let image = match <[_; 1]>::try_from(result.descriptors) {
+            Ok([(role, mut file)]) if role == "visual_encoded_image" => {
+                Some(read_bounded(&mut file, 8 * 1_024 * 1_024).map_err(clean_failure)?)
+            }
+            Err(descriptors) if descriptors.is_empty() => None,
+            _ => {
+                return Err(clean_failure(DomainError::new(
+                    ErrorCode::IoError,
+                    "second screen descriptor set is invalid",
+                )));
+            }
+        };
+        Ok(SecondScreenReply {
+            facts: result.payload,
+            image,
+        })
     }
 }
 

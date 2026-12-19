@@ -14,7 +14,7 @@ use contract::{
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
     AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, ForegroundCheck,
     IntentExtraValue, IntentOperation, LaunchResult, NotificationAction, NotificationSummary,
-    PackageFact, RequestId, RuntimeHost, True, UuidV4,
+    PackageFact, RequestId, RuntimeHost, True, UuidV4, VisualCall, VisualSecondScreenInput,
 };
 use domain::{AndroidRoute, DomainError, ExecutorRequest, PackageInspectFact};
 use std::{
@@ -157,6 +157,17 @@ impl fmt::Debug for AndroidNotificationIdentity {
 
 /// The typed Android primitives one host supplies for the shared semantics below. The
 /// admitted executor selects the provider; an adapter never substitutes another one.
+/// What Android reported after starting an activity. Behind the lock screen it still calls an
+/// activity displayed, so the lock is told apart from it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityShown {
+    #[serde(default)]
+    pub foreground: Option<ComponentName>,
+    #[serde(default)]
+    pub phone_locked: bool,
+}
+
 pub trait AndroidPrimitivePort: Send + Sync {
     fn framework_package_inspect(
         &self,
@@ -188,7 +199,7 @@ pub trait AndroidPrimitivePort: Send + Sync {
         execution: &AdmittedExecution,
         input: &AndroidLaunchInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure>;
+    ) -> Result<ActivityShown, ExecutionFailure>;
 
     /// Returns the activity Android reports displayed after the start, or `None` when this
     /// executor cannot observe it.
@@ -197,7 +208,7 @@ pub trait AndroidPrimitivePort: Send + Sync {
         execution: &AdmittedExecution,
         input: &AndroidIntentInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure>;
+    ) -> Result<ActivityShown, ExecutionFailure>;
 
     /// `None` is the collapsed empty/non-text/not-readable observation; a thrown
     /// platform failure is an `Err`.
@@ -286,7 +297,7 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AdmittedExecution,
         _: &AndroidLaunchInput,
         _: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         unavailable_primitive()
     }
 
@@ -295,7 +306,7 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AdmittedExecution,
         _: &AndroidIntentInput,
         _: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         unavailable_primitive()
     }
 
@@ -453,6 +464,33 @@ where
 {
     validate_android_input(&call)?;
     let capability = core.capability_snapshot()?;
+    let call = match call {
+        AndroidCall::Launch(AndroidLaunchInput::Package {
+            package_name,
+            screen,
+        }) => {
+            if crate::visual::works_on_second_screen(core, &capability, screen) {
+                return crate::handle_visual_public(
+                    core,
+                    request_id,
+                    payload_sha256,
+                    VisualCall::SecondScreen(VisualSecondScreenInput::Open {
+                        package_name,
+                        borrow: false,
+                    }),
+                    timestamp,
+                    now_ms,
+                )
+                .await;
+            }
+            // The providers below only know the main screen.
+            AndroidCall::Launch(AndroidLaunchInput::Package {
+                package_name,
+                screen: None,
+            })
+        }
+        call => call,
+    };
     let host = capability.context.host;
     let privileged_inspect = match (&call, host) {
         (AndroidCall::Package(AndroidPackageInput::Inspect { .. }), RuntimeHost::ApkRuntime) => {
@@ -507,7 +545,7 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
                 .as_deref()
                 .map_or(Ok(()), validate_package_name)
         }
-        AndroidCall::Launch(AndroidLaunchInput::Package { package_name }) => {
+        AndroidCall::Launch(AndroidLaunchInput::Package { package_name, .. }) => {
             validate_package_name(package_name)
         }
         AndroidCall::Launch(AndroidLaunchInput::Component {
@@ -687,6 +725,7 @@ fn android_route(call: &AndroidCall, host: RuntimeHost) -> AndroidRoute {
             AndroidRoute::PackageForceStop
         }
         AndroidCall::Launch(_) | AndroidCall::Intent(_) => AndroidRoute::LaunchOrIntent,
+        AndroidCall::Clipboard(AndroidClipboardInput::Read {}) => AndroidRoute::ClipboardRead,
         AndroidCall::Clipboard(_) => AndroidRoute::Clipboard,
         AndroidCall::Notification(_) => AndroidRoute::Notification,
     }
@@ -735,12 +774,12 @@ where
         AndroidCall::Launch(input) => {
             let shown = primitives.launch(execution, input, claim)?;
             encode(match input {
-                AndroidLaunchInput::Package { package_name } => LaunchResult {
+                AndroidLaunchInput::Package { package_name, .. } => LaunchResult {
                     launched: True,
                     package_name: package_name.clone(),
                     component: None,
-                    foreground: foreground_check(Some(package_name), shown.as_ref()),
-                    foreground_component: shown,
+                    foreground: foreground_check(Some(package_name), &shown),
+                    foreground_component: shown.foreground,
                 },
                 AndroidLaunchInput::Component {
                     package_name,
@@ -752,8 +791,8 @@ where
                         package_name: package_name.clone(),
                         class_name: class_name.clone(),
                     }),
-                    foreground: foreground_check(Some(package_name), shown.as_ref()),
-                    foreground_component: shown,
+                    foreground: foreground_check(Some(package_name), &shown),
+                    foreground_component: shown.foreground,
                 },
             })?
         }
@@ -765,8 +804,8 @@ where
                     operation: IntentOperation::View,
                     package_name: package_name.clone(),
                     component: None,
-                    foreground: foreground_check(package_name.as_deref(), shown.as_ref()),
-                    foreground_component: shown,
+                    foreground: foreground_check(package_name.as_deref(), &shown),
+                    foreground_component: shown.foreground,
                 },
                 AndroidIntentInput::ExplicitActivity {
                     package_name,
@@ -780,8 +819,8 @@ where
                         package_name: package_name.clone(),
                         class_name: class_name.clone(),
                     }),
-                    foreground: foreground_check(Some(package_name), shown.as_ref()),
-                    foreground_component: shown,
+                    foreground: foreground_check(Some(package_name), &shown),
+                    foreground_component: shown.foreground,
                 },
             })?
         }
@@ -1473,8 +1512,11 @@ fn route_is_current(
 
 /// Compares the activity Android reports displayed with the app the start named; a view that
 /// names no app is confirmed by any displayed app except the platform's app chooser.
-fn foreground_check(expected: Option<&str>, shown: Option<&ComponentName>) -> ForegroundCheck {
-    match (expected, shown) {
+fn foreground_check(expected: Option<&str>, shown: &ActivityShown) -> ForegroundCheck {
+    if shown.phone_locked {
+        return ForegroundCheck::PhoneLocked;
+    }
+    match (expected, shown.foreground.as_ref()) {
         (_, None) => ForegroundCheck::Unverified,
         (Some(expected), Some(shown)) if shown.package_name != expected => {
             ForegroundCheck::OtherApp
@@ -1707,7 +1749,7 @@ pub fn bridge_shizuku_launch<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,
     execution: &AdmittedExecution,
     input: &AndroidLaunchInput,
-) -> Result<Option<ComponentName>, DomainError> {
+) -> Result<ActivityShown, DomainError> {
     shizuku_activity_start(
         dispatch,
         serde_json::json!({ "operation": "launch", "launch": bridge_value(input)? }),
@@ -1719,7 +1761,7 @@ pub fn bridge_shizuku_start_intent<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,
     execution: &AdmittedExecution,
     input: &AndroidIntentInput,
-) -> Result<Option<ComponentName>, DomainError> {
+) -> Result<ActivityShown, DomainError> {
     shizuku_activity_start(
         dispatch,
         serde_json::json!({ "operation": "start_intent", "intent": bridge_value(input)? }),
@@ -1727,20 +1769,13 @@ pub fn bridge_shizuku_start_intent<D: AndroidExecutionDispatch + ?Sized>(
     )
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActivityStartWire {
-    #[serde(default)]
-    foreground: Option<ComponentName>,
-}
-
 fn shizuku_activity_start<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,
     payload: serde_json::Value,
     execution: &AdmittedExecution,
-) -> Result<Option<ComponentName>, DomainError> {
+) -> Result<ActivityShown, DomainError> {
     let bytes = bridge_call(dispatch, "ShizukuPackagePrimitive", payload, execution)?;
-    Ok(bridge_decode::<ActivityStartWire>(&bytes)?.foreground)
+    bridge_decode(&bytes)
 }
 
 pub fn bridge_clipboard_read<D: AndroidExecutionDispatch + ?Sized>(
@@ -1751,6 +1786,19 @@ pub fn bridge_clipboard_read<D: AndroidExecutionDispatch + ?Sized>(
         dispatch,
         "ClipboardRead",
         serde_json::json!({}),
+        execution,
+    )?)
+}
+
+/// Reads as the Shizuku shell identity, which Android lets read the clipboard from the background.
+pub fn bridge_shizuku_clipboard_read<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+) -> Result<Option<String>, DomainError> {
+    decode_clipboard_read(&bridge_call(
+        dispatch,
+        "ShizukuPackagePrimitive",
+        serde_json::json!({ "operation": "clipboard_read" }),
         execution,
     )?)
 }

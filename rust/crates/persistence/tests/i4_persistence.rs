@@ -152,6 +152,60 @@ fn i4_g01_crash_injection_keeps_atomic_truth_and_one_writer() {
 }
 
 #[test]
+fn i4_g01_a_load_is_what_the_state_file_holds_now() {
+    let (directory, store, lease) = initialized_store("current-file");
+    let path = directory.path().join("runtime-state.json");
+    let first = store.load(&lease).unwrap();
+    assert!(Arc::ptr_eq(&first, &store.load(&lease).unwrap()));
+
+    store
+        .compare_and_commit(&lease, first.store_revision, |state| {
+            state.request_records.push(RequestRecord {
+                request_id: serde_json::from_value(serde_json::json!(id(80))).unwrap(),
+                payload_sha256: "0".repeat(64),
+                task_id: None,
+                synchronous_execution: None,
+                expires_at_ms: Some(1),
+                mutation_result: Some(serde_json::json!({"deleted": true})),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let committed = store.load(&lease).unwrap();
+    assert_eq!(committed.store_revision, first.store_revision + 1);
+    assert_eq!(
+        *committed,
+        decode_canonical_state(&fs::read(&path).unwrap()).unwrap()
+    );
+    assert_eq!(
+        store.load_measured(&lease).unwrap().1,
+        fs::metadata(&path).unwrap().len()
+    );
+
+    // A commit that stops after its file is in place leaves that file as the truth.
+    store
+        .compare_and_commit_with_crash(
+            &lease,
+            committed.store_revision,
+            |state| {
+                state.request_records.clear();
+                Ok(())
+            },
+            |point| point == CrashPoint::AfterRename,
+        )
+        .unwrap_err();
+    assert!(store.load(&lease).unwrap().request_records.is_empty());
+
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(store.load(&lease).unwrap_err().code, ErrorCode::IoError);
+    assert!(
+        store
+            .compare_and_commit(&lease, committed.store_revision + 1, |_| Ok(()))
+            .is_err()
+    );
+}
+
+#[test]
 fn i4_g02_stale_generation_and_same_host_old_instance_cannot_mutate() {
     let (_directory, store, lease) = initialized_store("stale-generation");
     let mut changed_owner = owner();
@@ -319,7 +373,7 @@ async fn i4_g10_synchronous_mutation_round_trips_and_replays_from_the_canonical_
     let execution = request.synchronous_execution.as_ref().unwrap();
     assert_eq!(execution.execution_id, admission.execution_id);
     assert_eq!(execution.state, SynchronousExecutionState::Completed);
-    assert_eq!(execution.result.as_ref(), Some(&expected));
+    assert_eq!(execution.result.as_deref(), Some(&expected));
     assert!(execution.error.is_none());
     assert_eq!(executions.started().len(), 1);
 
@@ -519,7 +573,7 @@ async fn i4_g10_an_expired_large_input_frees_its_measured_size_for_the_next_admi
         record.expires_at_ms = Some(expires_at_ms);
         let execution = record.synchronous_execution.as_mut().unwrap();
         execution.execution_id = id(2_000 + index);
-        execution.payload = ExecutionPayload::OpaqueOperation("p".repeat(input));
+        execution.payload = ExecutionPayload::OpaqueOperation("p".repeat(input)).into();
         record
     };
     let commit = |change: &dyn Fn(&mut CanonicalState)| {
@@ -1319,7 +1373,8 @@ fn i4_g07_full_logical_capacity_preserves_terminal_and_recovery_commits() {
                 route: StoredRoute::Command {
                     run_as: contract::RunAs::App,
                 },
-                payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+                payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned())
+                    .into(),
                 result: None,
                 error: None,
                 reserved_bytes: 0,
@@ -1686,7 +1741,7 @@ fn recovery_synchronous(request_id: u64, execution_id: u64, instance_id: u64) ->
             route: StoredRoute::Command {
                 run_as: contract::RunAs::App,
             },
-            payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+            payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned()).into(),
             result: None,
             error: None,
             reserved_bytes: runtime::RESERVE_FLOOR_BYTES,

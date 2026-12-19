@@ -203,7 +203,8 @@ async fn respond<H: McpHost>(
     last_local_call: LastCall,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     // A poisoned slot serves no remote request rather than a stale configuration.
-    let remote = remote
+    let remotes = remote;
+    let remote = remotes
         .read()
         .ok()
         .and_then(|slot| slot.clone())
@@ -219,12 +220,13 @@ async fn respond<H: McpHost>(
             }
         });
     if let Some(remote) = remote {
-        return Ok(respond_remote(request, &facade, &remote).await);
+        return Ok(respond_remote(request, &facade, &remote, &remotes).await);
     }
     // A poisoned or cleared token slot admits no local request.
-    let Some(accepted) = token.read().ok().and_then(|slot| slot.clone()) else {
+    let accepted = || token.read().ok().and_then(|slot| slot.clone());
+    if accepted().is_none() {
         return Ok(empty(StatusCode::NOT_FOUND));
-    };
+    }
     if request.uri().path() != "/mcp" {
         return Ok(empty(StatusCode::NOT_FOUND));
     }
@@ -248,6 +250,10 @@ async fn respond<H: McpHost>(
         Ok(Ok(body)) => body,
         Ok(Err(_)) => return Ok(empty(StatusCode::BAD_REQUEST)),
         Err(_) => return Ok(empty(StatusCode::REQUEST_TIMEOUT)),
+    };
+    // Read once the body is here: a token replaced while it was sent no longer admits it.
+    let Some(accepted) = accepted() else {
+        return Ok(empty(StatusCode::NOT_FOUND));
     };
     let response = facade
         .handle(
@@ -294,7 +300,8 @@ fn facade_response(response: crate::McpResponse) -> Response<Full<Bytes>> {
 async fn respond_remote<H: McpHost>(
     request: Request<Incoming>,
     facade: &McpFacade<H>,
-    remote: &OAuthServer,
+    remote: &Arc<OAuthServer>,
+    remotes: &RemoteSlot,
 ) -> Response<Full<Bytes>> {
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
@@ -324,6 +331,13 @@ async fn respond_remote<H: McpHost>(
         };
     if path != "/mcp" && body.len() > limit {
         return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    // Remote access turned off or replaced while the body was sent no longer serves it.
+    let serving = remotes
+        .read()
+        .is_ok_and(|slot| slot.as_ref().is_some_and(|now| Arc::ptr_eq(now, remote)));
+    if !serving {
+        return empty(StatusCode::NOT_FOUND);
     }
     let outcome = remote.handle(&RemoteRequest {
         method: &method,
@@ -437,6 +451,52 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    /// Sends everything but the last byte of the body, then what [between] changes, then the rest.
+    fn exchange_around(port: u16, host: &str, token: &str, between: impl FnOnce()) -> String {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let body = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),
+        }}))
+        .unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+             MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n\
+             Mcp-Name: task_control\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let (first, last) = body.split_at(body.len() - 1);
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(first).unwrap();
+        stream.flush().unwrap();
+        // The listener has read the headers by the time the body is all that is missing.
+        std::thread::sleep(Duration::from_millis(200));
+        between();
+        stream.write_all(last).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn a_token_replaced_while_a_request_is_sent_no_longer_admits_it() {
+        let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
+        let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
+        let host = format!("127.0.0.1:{port}");
+        let kept = exchange_around(port, &host, TOKEN, || {});
+        assert!(kept.starts_with("HTTP/1.1 200 OK\r\n"), "{kept}");
+        let rotated = exchange_around(port, &host, TOKEN, || {
+            served.set_token(Some(ROTATED.to_owned())).unwrap();
+        });
+        assert!(
+            rotated.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{rotated}"
+        );
+        served.stop();
     }
 
     fn meta() -> Value {

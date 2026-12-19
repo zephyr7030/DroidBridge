@@ -6,6 +6,7 @@ use domain::{AdmittedExecutor, DedupIndex, ExecutorRequest, Provider, TaskLifecy
 use serde::{Deserialize, Serialize};
 
 use crate::ExecutionPayload;
+use std::sync::Arc;
 
 pub const STORE_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 pub const RESERVE_FLOOR_BYTES: u64 = 16 * 1024;
@@ -188,11 +189,12 @@ pub struct SynchronousExecutionRecord {
     pub ended_at: Option<String>,
     pub executor: ExecutorRecord,
     pub route: ExecutorRequest,
-    pub payload: ExecutionPayload,
+    /// Shared, like the result: every commit copies the state with all it retains.
+    pub payload: Arc<ExecutionPayload>,
     /// The result a replay of this request answers with. A completed execution whose result was
     /// larger than [`RETAINED_RESULT_LIMIT_BYTES`] answered its own call and keeps none, so a
     /// replay reports that it cannot be answered again instead of executing a second time.
-    pub result: Option<serde_json::Value>,
+    pub result: Option<Arc<serde_json::Value>>,
     pub error: Option<PublicError>,
     pub reserved_bytes: u64,
     pub terminal_bytes: u64,

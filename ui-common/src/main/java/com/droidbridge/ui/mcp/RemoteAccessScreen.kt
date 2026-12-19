@@ -56,9 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
@@ -78,66 +76,63 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.RouteError
+import com.droidbridge.ui.common.RouteLoading
+import com.droidbridge.ui.common.answer
+import com.droidbridge.ui.common.readIfFree
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class RemoteUiState(
     val settings: RemoteSettings? = null,
+    /** The last read got no answer, so [settings] only says what was true before. */
+    val unread: Boolean = false,
     val loading: Boolean = false,
-    /** The host's error code, or [REMOTE_TRANSPORT_FAILED] when no reply arrived. */
+    /** Why what the user last asked for did not happen; [REMOTE_TRANSPORT_FAILED] when no reply arrived. */
     val error: String? = null,
 )
 
 class RemoteAccessViewModel(private val connection: RuntimeConnection) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(RemoteUiState())
     val state: StateFlow<RemoteUiState> = mutableState.asStateFlow()
 
-    fun refresh() = call { connection.remoteSettings() }
+    fun refresh() {
+        viewModelScope.launch { requests.withLock { read() } }
+    }
 
-    /** Background poll during Tailscale login/startup without flipping the loading spinner. */
-    fun refreshQuiet() {
-        viewModelScope.launch {
-            val (settings, _) = runCatching { connection.remoteSettings() }
-                .map(RemoteReplies::parse)
-                .getOrElse { null to REMOTE_TRANSPORT_FAILED }
-            if (settings != null) {
-                mutableState.update { it.copy(settings = settings) }
-            }
-        }
+    suspend fun poll() = requests.readIfFree { read() }
+
+    private suspend fun read() {
+        val settings = answer { connection.remoteSettings() }?.let(RemoteReplies::parse)?.first
+        mutableState.update { it.copy(settings = settings ?: it.settings, unread = settings == null) }
     }
 
     fun configure(transport: String, publicUrl: String, complete: (Boolean) -> Unit) =
-        call(complete) { connection.configureRemote(publicUrl, transport) }
+        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport) }
 
-    fun pair(complete: (RemoteSettings?) -> Unit = {}) {
-        mutableState.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            val (settings, error) = runCatching { connection.pairRemote() }
-                .map(RemoteReplies::parse)
-                .getOrElse { null to REMOTE_TRANSPORT_FAILED }
-            mutableState.update { current ->
-                RemoteUiState(settings = settings ?: current.settings, loading = false, error = error)
-            }
-            complete(settings)
-        }
-    }
+    fun pair(complete: (RemoteSettings?) -> Unit = {}) = mutate(complete) { connection.pairRemote() }
 
-    fun setEnabled(enabled: Boolean) = call { connection.setRemoteEnabled(enabled) }
+    fun setEnabled(enabled: Boolean) = mutate { connection.setRemoteEnabled(enabled) }
 
-    fun revoke(clientId: String) = call { connection.revokeRemoteClient(clientId) }
+    fun revoke(clientId: String) = mutate { connection.revokeRemoteClient(clientId) }
 
-    fun clear() = call { connection.clearRemote() }
+    fun clear() = mutate { connection.clearRemote() }
 
     fun notificationsDecided() = connection.recheck()
 
-    private fun call(complete: (Boolean) -> Unit = {}, request: suspend () -> String) {
+    private fun mutate(complete: (RemoteSettings?) -> Unit = {}, call: suspend () -> String) {
         mutableState.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val (settings, error) = runCatching { request() }
-                .map(RemoteReplies::parse)
-                .getOrElse { null to REMOTE_TRANSPORT_FAILED }
-            mutableState.update { current ->
-                RemoteUiState(settings = settings ?: current.settings, loading = false, error = error)
+            requests.withLock {
+                val reply = answer(call)
+                val (settings, error) = reply?.let(RemoteReplies::parse) ?: (null to REMOTE_TRANSPORT_FAILED)
+                mutableState.update { current ->
+                    RemoteUiState(settings = settings ?: current.settings, unread = reply == null, loading = false, error = error)
+                }
+                complete(settings)
             }
-            complete(settings != null)
         }
     }
 }
@@ -170,7 +165,6 @@ private val transportOptions = listOf(
 )
 
 private const val TAILSCALE_ADMIN_DNS_URL = "https://login.tailscale.com/admin/dns"
-private val POLLING_STATES = setOf("starting", "needs_login", "funnel_unavailable")
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -194,7 +188,7 @@ fun RemoteAccessRoute(
     var confirmClear by remember { mutableStateOf(false) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val configured = settings?.configured == true
-    val showConfigForm = !configured || editing
+    val showConfigForm = settings != null && (!configured || editing)
     val activeTransport = selectedTransport ?: settings?.transport ?: REMOTE_TRANSPORT_TAILSCALE_FUNNEL
     val isTailscale = activeTransport != REMOTE_TRANSPORT_EXTERNAL
     val shownUrl = publicUrl ?: settings?.publicOrigin.orEmpty()
@@ -211,24 +205,18 @@ fun RemoteAccessRoute(
         }
     }
 
-    // Live countdown + 2-second poll while a pairing code is active so approval updates the UI.
+    // Live countdown while a pairing code is active.
     LaunchedEffect(activePairingCode, activePairingExpiresMs) {
         val expiresMs = activePairingExpiresMs ?: return@LaunchedEffect
         if (activePairingCode == null) return@LaunchedEffect
-        var ticks = 0
         while (true) {
             val remaining = ((expiresMs - System.currentTimeMillis()) / 1_000L).coerceAtLeast(0L)
             pairingRemainingSec = remaining
             if (remaining == 0L) {
                 activePairingCode = null
                 activePairingExpiresMs = null
-                viewModel.refreshQuiet()
                 break
             }
-            if (ticks > 0 && ticks % 2 == 0) {
-                viewModel.refreshQuiet()
-            }
-            ticks++
             delay(1_000)
         }
     }
@@ -248,23 +236,8 @@ fun RemoteAccessRoute(
         }
     }
 
-    // Automatically refresh while Tailscale is signing in or waiting for Funnel/HTTPS to be enabled.
-    LaunchedEffect(settings?.state) {
-        while (settings?.state in POLLING_STATES) {
-            delay(2_000)
-            viewModel.refreshQuiet()
-        }
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshQuiet() }
-    // During first setup the page waits for the paired agent's first call, which only polling shows.
+    KeepCurrent { viewModel.poll() }
     val lastCall = settings?.clients?.mapNotNull(RemoteClient::lastUsedMillis)?.maxOrNull()
-    val waitingForCall = finishSetup != null && settings?.state == "running" && lastCall == null
-    LaunchedEffect(waitingForCall) {
-        while (waitingForCall) {
-            delay(CALL_POLL_MS)
-            viewModel.refreshQuiet()
-        }
-    }
 
     Scaffold(
         modifier = Modifier.testTag("route:RemoteAccess"),
@@ -279,14 +252,19 @@ fun RemoteAccessRoute(
         },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (state.unread) {
+                item { RouteError("remote", viewModel::refresh) }
+            } else if (settings == null) {
+                item { RouteLoading("remote") }
+            }
             if (settings != null && configured) {
                 item {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.remote_enabled)) },
                         supportingContent = {
                             Column {
-                                Text(stringResource(remoteStateLabel(settings)))
-                                if (settings.state == "failed" && !settings.tsnetDetail.isNullOrBlank()) {
+                                Text(stringResource(if (state.unread) R.string.state_error else remoteStateLabel(settings)))
+                                if (!state.unread && settings.state == "failed" && !settings.tsnetDetail.isNullOrBlank()) {
                                     Text(
                                         settings.tsnetDetail,
                                         style = MaterialTheme.typography.bodySmall,
@@ -756,7 +734,6 @@ fun RemoteAccessRoute(
             },
         )
     }
-    LaunchedEffect(Unit) { viewModel.refresh() }
 }
 
 /** The name an agent shows for this phone, so the connector is recognizable later. */

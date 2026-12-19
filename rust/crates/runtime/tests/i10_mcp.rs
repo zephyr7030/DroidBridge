@@ -780,7 +780,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "params.arguments.input.operation",
             concat!(
                 "required, one of: package, component; takes operation=package, ",
-                "package_name (string); or class_name (string), operation=component, ",
+                "package_name (string), optional screen (main|second); or class_name (string), operation=component, ",
                 "package_name (string)"
             ),
         ),
@@ -788,7 +788,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "android",
             json!({"action": "launch", "input": {"operation": "package", "package": "a.b"}}),
             "params.arguments.input.package_name",
-            "required; takes operation=package, package_name (string)",
+            "required; takes operation=package, package_name (string), optional screen (main|second)",
         ),
         (
             "android",
@@ -802,9 +802,9 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "params.arguments.input.target",
             concat!(
                 "required, one of: node, coordinate; takes node_ref (string), ",
-                "operation (tap|long_press), target=node, optional lease_id (string); or ",
+                "operation (tap|long_press), target=node, optional lease_id (string), optional observe (boolean); or ",
                 "observation_id (string), operation (tap|long_press), target=coordinate, ",
-                "x (integer 0..), y (integer 0..), optional lease_id (string)"
+                "x (integer 0..), y (integer 0..), optional lease_id (string), optional observe (boolean)"
             ),
         ),
         (
@@ -835,16 +835,53 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             format!("Invalid params: {field}: {reason}")
         );
     }
+    // A refused step of a sequence says which one it is and what is wrong with it.
+    for (step, message) in [
+        (
+            json!({"operation": "tap", "lable": "OK"}),
+            "input.steps[1].lable: unknown field",
+        ),
+        (
+            json!({"operation": "swipe", "label": "OK"}),
+            "step 2: unknown variant `swipe`",
+        ),
+        (
+            json!({"operation": "tap", "observation_id": REQUEST_ID, "x": 5}),
+            "step 2: missing field `y`",
+        ),
+    ] {
+        let steps = json!([{"operation": "tap", "label": "More"}, step]);
+        let response = json_body(
+            &facade
+                .handle(
+                    tool_call(
+                        "visual",
+                        json!({"action": "sequence", "input": {"steps": steps}}),
+                    ),
+                    TOKEN,
+                )
+                .await,
+        );
+        let refused = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(refused.contains(message), "{response}");
+    }
     // Focused text and keys must name the observation they are meant for; Wake Up has no screen
     // to observe and is the one key that need not.
-    for input in [
-        json!({"operation": "text", "text": "hi"}),
-        json!({"operation": "key", "key_code": 4}),
+    for (action, input) in [
+        ("interact", json!({"operation": "text", "text": "hi"})),
+        ("interact", json!({"operation": "key", "key_code": 4})),
+        (
+            "sequence",
+            json!({"steps": [
+                {"operation": "tap", "node_ref": "n/1"},
+                {"operation": "text", "text": "hi"}
+            ]}),
+        ),
     ] {
         let response = json_body(
             &facade
                 .handle(
-                    tool_call("visual", json!({"action": "interact", "input": input})),
+                    tool_call("visual", json!({"action": action, "input": input})),
                     TOKEN,
                 )
                 .await,
@@ -1004,6 +1041,7 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
         "result": {
             "observation_id": "99300000-0000-4000-8000-000000000098",
             "observed_at": "2026-09-15T08:00:00.000Z",
+            "screen": "main",
             "display": {"width": 1080, "height": 2400, "rotation": 0},
             "interact": {"coordinate": true, "ttl_ms": 30000},
             "image_ref": image_uri,
@@ -1041,6 +1079,7 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
         called["result"]["content"][0]["text"],
         format!(
             "observation_id: 99300000-0000-4000-8000-000000000098\n\
+             screen: main\n\
              display: 1080x2400, rotation 0\n\
              interact: coordinate targets and node targets; valid 30000 ms\n\
              image: {image_uri} (jpeg)\n"

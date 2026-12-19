@@ -2,6 +2,7 @@ use crate::{
     android::HelperPort,
     command::{RootCommandGuard, VisualRootPrimitive},
     content::RootContentPort,
+    second_screen::SecondScreenProcess,
 };
 use contract::{
     ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput, ImageFormat,
@@ -10,10 +11,10 @@ use contract::{
 use domain::{DomainError, Preflight};
 use runtime::{
     AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, FilesystemCandidate,
-    FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, VisualDisplaySnapshot,
-    VisualEncodedImage, VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort,
-    VisualTransformSource, input_text_delivers, meta_modifier_keys, parse_privileged_hierarchy,
-    resolve_filesystem_executor,
+    FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, SecondScreenReply,
+    SecondScreenRequest, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
+    VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, input_text_delivers,
+    meta_modifier_keys, parse_privileged_hierarchy, resolve_filesystem_executor,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -34,6 +35,7 @@ pub(crate) struct MagiskVisualPort<C> {
     helper: HelperPort,
     /// The jar whose hierarchy child reads the screen; it ships in the module for every API.
     framework_jar: PathBuf,
+    second_screen: Arc<SecondScreenProcess>,
 }
 
 /// `KEYCODE_PASTE`: the focused editor inserts the primary clip.
@@ -50,6 +52,7 @@ impl<C> MagiskVisualPort<C> {
         content: RootContentPort,
         helper: HelperPort,
         framework_jar: PathBuf,
+        second_screen: SecondScreenProcess,
     ) -> Self {
         cleanup_visual_temps(&canonical_base);
         Self {
@@ -59,6 +62,7 @@ impl<C> MagiskVisualPort<C> {
             root,
             content,
             framework_jar,
+            second_screen: Arc::new(second_screen),
         }
     }
 }
@@ -151,6 +155,21 @@ where
             return Err(stale("Magisk visual interaction provider is invalid"));
         }
         self.interact_root(execution, request, claim)
+    }
+
+    fn second_screen(
+        &self,
+        execution: &AdmittedExecution,
+        request: &SecondScreenRequest,
+        claim: &LocalExecutionClaim,
+    ) -> Result<SecondScreenReply, ExecutionFailure> {
+        claim.checkpoint().map_err(clean_failure)?;
+        if execution.executor.provider != ProviderToken::MagiskNative {
+            return Err(stale(
+                "Magisk second screen admission has a different provider",
+            ));
+        }
+        self.second_screen.call(request).map_err(clean_failure)
     }
 }
 

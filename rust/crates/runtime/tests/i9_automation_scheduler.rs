@@ -776,6 +776,47 @@ async fn i9_g01_canonical_changes_rearm_the_projection_without_a_wake() {
 }
 
 #[tokio::test]
+async fn i9_nothing_runs_during_maintenance_and_what_came_due_runs_after_it() {
+    let (core, persistence) = make_core();
+    save(
+        &core,
+        1,
+        "minutely",
+        true,
+        json!({"type": "interval", "every_ms": 60_000}),
+    )
+    .await;
+    save(
+        &core,
+        2,
+        "ready",
+        true,
+        json!({"type": "event", "name": "runtime.ready"}),
+    )
+    .await;
+    core.close_admission(|| Ok(())).await.unwrap();
+    let scheduler = Arc::new(AutomationScheduler::new(
+        core.clone(),
+        ManualClock::at(&at_minutes(2)),
+    ));
+    let projection = Arc::new(RecordingProjection::default());
+    let loop_task = run_scheduler(&scheduler, &projection);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // A pass that began before admission closed is refused as well, and consumes nothing.
+    assert!(scheduler.wake().await.is_err());
+    let stored = persistence.snapshot();
+    assert!(stored.automation_executions.is_empty());
+    assert_eq!(
+        stored.automations[0].next_due_at.as_deref(),
+        Some(at_minutes(1).as_str())
+    );
+
+    core.reopen_admission();
+    settled(&persistence, 2).await;
+    loop_task.abort();
+}
+
+#[tokio::test]
 async fn i9_g01_rejected_admission_keeps_the_due_and_disarms_its_expired_wake() {
     let (core, persistence, capabilities) = make_core_with(None);
     save(

@@ -358,10 +358,17 @@ sealed interface StepLine {
     val depth: Int
 
     data class Step(override val depth: Int, val step: PlanStep) : StepLine
-    data class Call(override val depth: Int, val tool: String, val action: String) : StepLine
+    data class Call(
+        override val depth: Int,
+        val tool: String,
+        val action: String,
+        val args: JsonObject,
+        val continueOnFailure: Boolean = false,
+    ) : StepLine
+    data class Delay(override val depth: Int, val millis: Long) : StepLine
     data class If(override val depth: Int, val source: String, val key: String, val operator: String, val value: String?) : StepLine
     data class Otherwise(override val depth: Int) : StepLine
-    data class Repeat(override val depth: Int, val count: Int) : StepLine
+    data class Repeat(override val depth: Int, val count: Int, val delayMillis: Long = 0) : StepLine
     data class SetState(override val depth: Int, val key: String, val value: String) : StepLine
 }
 
@@ -386,7 +393,7 @@ object AutomationSteps {
             }
         }
         "repeat" -> buildList {
-            add(StepLine.Repeat(depth, (action["count"] as? JsonPrimitive)?.intOrNull ?: 0))
+            add(StepLine.Repeat(depth, (action["count"] as? JsonPrimitive)?.intOrNull ?: 0, action.long("delay_ms") ?: 0))
             (action["action"] as? JsonObject)?.let { addAll(describe(it, depth + 1)) }
         }
         "set_state" -> listOf(
@@ -401,9 +408,22 @@ object AutomationSteps {
                     put("action", action)
                 },
             )?.steps?.singleOrNull()
-            listOf(step?.let { StepLine.Step(depth, it) } ?: StepLine.Call(depth, action.string("tool").orEmpty(), action.string("action").orEmpty()))
+            listOf(
+                when {
+                    step != null -> StepLine.Step(depth, step)
+                    action.string("type") == "delay" -> StepLine.Delay(depth, action.long("duration_ms") ?: 0)
+                    else -> StepLine.Call(
+                        depth,
+                        action.string("tool").orEmpty(),
+                        action.string("action").orEmpty(),
+                        action["args"] as? JsonObject ?: JsonObject(emptyMap()),
+                        action.string("on_failure") == "continue",
+                    )
+                },
+            )
         }
     }
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 }

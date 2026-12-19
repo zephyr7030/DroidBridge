@@ -21,6 +21,8 @@ pwsh tools/render-poster.ps1
    It sets the dark theme, a clean status bar and each language, taps through Home, Settings,
    Execution & access and Agent connection, and writes `../screenshots/{zh,en}/*.png` (540 px wide).
    The taps are at fractions of the screen, so check the pages after a layout change.
+   `second-screen.png` (an app in the small window over a page without private content) and the
+   README recordings in `../demo/` are taken by hand.
 2. Run `pwsh tools/render-poster.ps1` and commit the screenshots and the four posters.
 
 Wording, colors and layout live in `poster.html` (the strings are one JSON block at the bottom).

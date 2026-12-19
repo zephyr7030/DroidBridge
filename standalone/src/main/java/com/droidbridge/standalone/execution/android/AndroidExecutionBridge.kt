@@ -42,6 +42,7 @@ enum class AndroidPrimitive {
     ShizukuProcessCancel,
     ShizukuFsPrimitive,
     ShizukuPackagePrimitive,
+    ShizukuSecondScreen,
 }
 
 data class AndroidExecutionRequest(

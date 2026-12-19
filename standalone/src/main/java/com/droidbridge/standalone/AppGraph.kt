@@ -16,6 +16,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.droidbridge.ui.product.automation.AutomationRepository
 import com.droidbridge.ui.product.settings.AppSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class AppGraph(application: Application) {
     val settings = AppSettings(application)
@@ -38,6 +41,9 @@ class AppGraph(application: Application) {
 
     val apkVersionName: String =
         application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
+
+    /** Work that outlives the page that started it. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** The process-scoped S-UPD-001 update state machine; debug builds are unconfigured. */
     val updates = UpdateManager(

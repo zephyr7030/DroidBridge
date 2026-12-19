@@ -18,7 +18,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -127,6 +130,8 @@ impl RemoteSettings {
 pub struct RemoteStore {
     base: PathBuf,
     lock: Arc<Mutex<()>>,
+    /// The authorization servers given somewhere to commit; only the last one may.
+    servers: Arc<AtomicU64>,
 }
 
 impl RemoteStore {
@@ -134,6 +139,7 @@ impl RemoteStore {
         Self {
             base,
             lock: Arc::default(),
+            servers: Arc::default(),
         }
     }
 
@@ -161,6 +167,22 @@ impl RemoteStore {
     pub fn commit(&self, settings: &RemoteSettings) -> Result<(), DomainError> {
         let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         write_owner_only(&self.base, REMOTE_FILE, settings)
+    }
+
+    /// Changes the committed settings while nothing else can commit, so a grant that is refreshed
+    /// or revoked meanwhile is not undone. [change] returns whether there is anything to write.
+    pub fn update(
+        &self,
+        change: impl FnOnce(&mut Option<RemoteSettings>) -> bool,
+    ) -> Result<Option<RemoteSettings>, DomainError> {
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settings = self.read_unlocked()?;
+        if change(&mut settings)
+            && let Some(settings) = &settings
+        {
+            write_owner_only(&self.base, REMOTE_FILE, settings)?;
+        }
+        Ok(settings)
     }
 
     /// Commits the Tailscale-assigned origin when remote access is enabled in Tailscale mode.
@@ -204,15 +226,18 @@ impl RemoteStore {
         RemoteRecordsStore {
             store: self.clone(),
             config,
+            server: self.servers.fetch_add(1, Ordering::SeqCst) + 1,
         }
     }
 }
 
 /// The records of one authorization server. A server built for settings the owner has since
-/// changed commits nothing, so its grants cannot outlive the address or PIN they were issued for.
+/// changed, or one that another server has replaced, commits nothing, so its grants cannot outlive
+/// the address or PIN they were issued for nor undo what was decided since.
 pub struct RemoteRecordsStore {
     store: RemoteStore,
     config: RemoteAccessConfig,
+    server: u64,
 }
 
 impl OAuthPersistence for RemoteRecordsStore {
@@ -222,11 +247,11 @@ impl OAuthPersistence for RemoteRecordsStore {
             .lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(mut settings) = self
-            .store
-            .read_unlocked()?
-            .filter(|settings| settings.enabled && settings.config() == self.config)
-        else {
+        let Some(mut settings) = self.store.read_unlocked()?.filter(|settings| {
+            settings.enabled
+                && settings.config() == self.config
+                && self.store.servers.load(Ordering::SeqCst) == self.server
+        }) else {
             return Err(DomainError::new(
                 ErrorCode::RevisionConflict,
                 "remote access settings changed",
@@ -248,6 +273,8 @@ pub struct RemoteAccessManager {
     /// Helpers in a row that ended before they reached the tailnet.
     tsnet_failures: u32,
     tsnet_start_error: Option<String>,
+    /// The host stopped serving; a helper that ends or reports only now starts nothing again.
+    suspended: bool,
 }
 
 impl RemoteAccessManager {
@@ -261,7 +288,12 @@ impl RemoteAccessManager {
             tsnet: None,
             tsnet_failures: 0,
             tsnet_start_error: None,
+            suspended: false,
         }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.suspended
     }
 
     pub fn store(&self) -> &RemoteStore {
@@ -321,6 +353,7 @@ impl RemoteAccessManager {
     /// `on_change` runs when the helper's origin was committed or a helper that ended by itself is due
     /// again; the caller reconciles everything it serves.
     pub fn reconcile_tsnet(&mut self, port: u16, on_change: Arc<dyn Fn() + Send + Sync>) {
+        self.suspended = false;
         let desired = self
             .store
             .read()
@@ -334,11 +367,9 @@ impl RemoteAccessManager {
             return;
         };
         let target = format!("http://127.0.0.1:{port}");
-        if self
-            .tsnet
-            .as_ref()
-            .is_some_and(|handle| handle.mode() == mode && handle.target() == target && !handle.is_failed())
-        {
+        if self.tsnet.as_ref().is_some_and(|handle| {
+            handle.mode() == mode && handle.target() == target && !handle.is_failed()
+        }) {
             self.tsnet_start_error = None;
             return;
         }
@@ -387,6 +418,7 @@ impl RemoteAccessManager {
 
     /// Stops serving without modifying committed settings (used when the host Service suspends).
     pub fn suspend(&mut self) {
+        self.suspended = true;
         self.tsnet = None;
         self.tsnet_start_error = None;
         self.running = None;
@@ -417,8 +449,7 @@ impl RemoteAccessManager {
         } else {
             None
         };
-        let current = self.store.read().map_err(|_| "IO_ERROR")?;
-        let settings = match current {
+        let next = |current: Option<RemoteSettings>| match current {
             Some(mut current) => {
                 let next_origin = match external_origin {
                     Some(origin) => origin,
@@ -440,19 +471,24 @@ impl RemoteAccessManager {
                 current
             }
             None => {
-                let mut created = RemoteSettings::with_transport(
-                    transport,
-                    external_origin.unwrap_or_default(),
-                );
+                let mut created =
+                    RemoteSettings::with_transport(transport, external_origin.unwrap_or_default());
                 created.enabled = true;
                 created
             }
         };
-        if !settings.transport.is_tailscale() {
+        if !transport.is_tailscale() {
             self.tsnet = None;
             self.tsnet_start_error = None;
         }
-        self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
+        let settings = self
+            .store
+            .update(|settings| {
+                *settings = Some(next(settings.take()));
+                true
+            })
+            .map_err(|_| "IO_ERROR")?
+            .ok_or("IO_ERROR")?;
         self.reconcile();
         Ok(settings)
     }
@@ -473,15 +509,15 @@ impl RemoteAccessManager {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) -> Result<RemoteSettings, &'static str> {
-        let mut settings = match self.store.read() {
-            Ok(Some(settings)) => settings,
-            Ok(None) => return Err("NOT_CONFIGURED"),
-            Err(_) => return Err("IO_ERROR"),
-        };
-        if settings.enabled != enabled {
-            settings.enabled = enabled;
-            self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
-        }
+        let settings = self
+            .store
+            .update(|settings| {
+                settings.as_mut().is_some_and(|settings| {
+                    std::mem::replace(&mut settings.enabled, enabled) != enabled
+                })
+            })
+            .map_err(|_| "IO_ERROR")?
+            .ok_or("NOT_CONFIGURED")?;
         if !enabled {
             self.tsnet = None;
             self.tsnet_start_error = None;
@@ -495,14 +531,14 @@ impl RemoteAccessManager {
         if let Some((server, _)) = &self.running {
             server.revoke_client(client_id).map_err(|_| "IO_ERROR")?;
         } else {
-            let mut settings = match self.store.read() {
-                Ok(Some(settings)) => settings,
-                Ok(None) => return Err("NOT_CONFIGURED"),
-                Err(_) => return Err("IO_ERROR"),
-            };
-            if crate::remove_client(&mut settings.records, client_id) {
-                self.store.commit(&settings).map_err(|_| "IO_ERROR")?;
-            }
+            self.store
+                .update(|settings| {
+                    settings.as_mut().is_some_and(|settings| {
+                        crate::remove_client(&mut settings.records, client_id)
+                    })
+                })
+                .map_err(|_| "IO_ERROR")?
+                .ok_or("NOT_CONFIGURED")?;
         }
         self.store.read().map_err(|_| "IO_ERROR")
     }
@@ -791,6 +827,42 @@ mod tests {
         );
         store.clear().unwrap();
         assert_eq!(store.read().unwrap(), None);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_settings_change_keeps_what_was_granted_and_a_replaced_server_undoes_nothing() {
+        let (store, base) = temp_store("generation");
+        let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
+        settings.enabled = true;
+        store.commit(&settings).unwrap();
+        let client = |id: &str| OAuthClient {
+            client_id: id.to_owned(),
+            client_name: None,
+            redirect_uris: vec!["https://client.example/cb".to_owned()],
+            registered_ms: 1,
+        };
+        let approved = |id: &str| OAuthRecords {
+            clients: vec![client(id)],
+            ..OAuthRecords::default()
+        };
+        let first = store.records_persistence(settings.config());
+        first.commit(&approved("first")).unwrap();
+        for enabled in [false, true] {
+            store
+                .update(|settings| {
+                    settings.as_mut().unwrap().enabled = enabled;
+                    true
+                })
+                .unwrap();
+        }
+        assert_eq!(store.read().unwrap().unwrap().records, approved("first"));
+
+        // Same address and enabled again, but another server answers for it now.
+        let second = store.records_persistence(settings.config());
+        second.commit(&approved("second")).unwrap();
+        assert!(first.commit(&approved("first")).is_err());
+        assert_eq!(store.read().unwrap().unwrap().records, approved("second"));
         fs::remove_dir_all(base).unwrap();
     }
 

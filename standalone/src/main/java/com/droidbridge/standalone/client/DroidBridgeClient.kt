@@ -200,7 +200,7 @@ class DroidBridgeClient(
 
     suspend fun cancelUpdate(updateId: String): String = mcpCall { it.cancelUpdate(updateId) }
 
-    suspend fun keepAliveEnabled(): Boolean = runtimeCall(IDroidBridgeRuntime::getKeepAliveEnabled)
+    suspend fun keepAlive(): KeepAlive = runtimeCall { KeepAlive(it.keepAliveEnabled, it.keepAliveInEffect) }
 
     suspend fun setKeepAliveEnabled(enabled: Boolean): Boolean = runtimeCall { it.setKeepAliveEnabled(enabled) }
 

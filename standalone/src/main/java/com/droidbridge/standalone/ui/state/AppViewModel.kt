@@ -18,6 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.droidbridge.standalone.client.KeepAlive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class AppUiState(
     val onboardingCompleted: Boolean? = null,
@@ -29,8 +32,8 @@ data class AppUiState(
     val backgroundConfirmations: BackgroundConfirmations = BackgroundConfirmations(),
     /** How the user chose to run DroidBridge on this phone; null until first setup commits one. */
     val setupRoute: SetupRoute? = null,
-    /** Whether Shizuku may wake the Runtime after it is stopped; null until the Runtime answers. */
-    val keepAliveEnabled: Boolean? = null,
+    /** Whether Shizuku wakes the Runtime after it is stopped; null until the Runtime answers. */
+    val keepAlive: KeepAlive? = null,
 )
 
 class AppViewModel(
@@ -38,7 +41,8 @@ class AppViewModel(
     private val client: DroidBridgeClient,
 ) : ViewModel() {
     private val maintenance = MutableStateFlow<MaintenanceState?>(null)
-    private val keepAlive = MutableStateFlow<Boolean?>(null)
+    private val keepAliveRequests = Mutex()
+    private val keepAlive = MutableStateFlow<KeepAlive?>(null)
 
     val state: StateFlow<AppUiState> = combine(
         settings.onboardingCompleted,
@@ -51,7 +55,7 @@ class AppViewModel(
     }
         .combine(settings.backgroundConfirmations) { state, confirmations -> state.copy(backgroundConfirmations = confirmations) }
         .combine(settings.setupRoute) { state, route -> state.copy(setupRoute = route) }
-        .combine(keepAlive) { state, enabled -> state.copy(keepAliveEnabled = enabled) }
+        .combine(keepAlive) { state, kept -> state.copy(keepAlive = kept) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
 
     init {
@@ -93,15 +97,20 @@ class AppViewModel(
     }
 
     fun refreshKeepAlive() {
-        viewModelScope.launch {
-            runCatching { client.keepAliveEnabled() }.onSuccess { keepAlive.value = it }
-        }
+        viewModelScope.launch { readKeepAlive() }
+    }
+
+    /** Shizuku takes the wish over after it was answered, so a visible page asks again. */
+    suspend fun readKeepAlive() = keepAliveRequests.withLock {
+        runCatching { client.keepAlive() }.onSuccess { keepAlive.value = it }
+        Unit
     }
 
     /** A failed write leaves the answered value in place; the row shows what the Runtime holds. */
     fun setKeepAliveEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            runCatching { client.setKeepAliveEnabled(enabled) }.onSuccess { keepAlive.value = it }
+            keepAliveRequests.withLock { runCatching { client.setKeepAliveEnabled(enabled) } }
+            readKeepAlive()
         }
     }
 

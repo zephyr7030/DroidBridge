@@ -9,11 +9,11 @@ use crate::{
     RuntimeState,
 };
 use contract::{
-    AutomationCompatibleCall, AutomationElementInput, AutomationExecutionSummary, AutomationId,
-    AutomationVisualCall, CommandFailureCode, CommandResult, CommandTerminalState, ElementMatch,
-    ElementOperation, ErrorCode, ExecutionId, PointTarget, PublicError, PublicResponse,
-    ScalarValue, TaskAccepted, TaskId, TaskSnapshot, TaskState, VisualInteractInput, VisualNode,
-    VisualObserveResult,
+    AndroidLaunchInput, AutomationAndroidCall, AutomationCompatibleCall, AutomationElementInput,
+    AutomationExecutionSummary, AutomationId, AutomationVisualCall, CommandFailureCode,
+    CommandResult, CommandTerminalState, ElementMatch, ElementOperation, ErrorCode, ExecutionId,
+    PointTarget, PublicError, PublicResponse, ScalarValue, TaskAccepted, TaskId, TaskSnapshot,
+    TaskState, VisualInteractInput, VisualNode, VisualObserveResult, VisualScreen,
 };
 use domain::{AUTOMATION_BUDGET_MS, DomainError};
 use std::{
@@ -395,6 +395,8 @@ where
                         "include_image": false,
                         "include_nodes": true,
                         "max_nodes": ELEMENT_MAX_NODES,
+                        "include_layout": true,
+                        "screen": "main",
                     },
                 }))
                 .await
@@ -577,7 +579,16 @@ fn public_payload(call: &AutomationCompatibleCall) -> Result<serde_json::Value, 
     let mut payload = serde_json::to_value(call).map_err(|_| encoding())?;
     {
         let object = payload.as_object_mut().ok_or_else(encoding)?;
-        let args = object.remove("args").ok_or_else(encoding)?;
+        let mut args = object.remove("args").ok_or_else(encoding)?;
+        // Automations were written for the main screen, so an app never opens elsewhere for them.
+        if matches!(
+            call,
+            AutomationCompatibleCall::Android {
+                call: AutomationAndroidCall::Launch(AndroidLaunchInput::Package { .. }),
+            }
+        ) {
+            args["screen"] = serde_json::json!(VisualScreen::Main);
+        }
         object.insert("input".to_owned(), args);
     }
     Ok(payload)
@@ -671,17 +682,20 @@ fn element_interaction(
                 node_ref: Some(node_ref.clone()),
                 observation_id: None,
                 lease_id: None,
+                observe: false,
             }],
             None => vec![
                 VisualInteractInput::Tap {
                     target: centre(),
                     lease_id: None,
+                    observe: false,
                 },
                 VisualInteractInput::Text {
                     text,
                     node_ref: None,
                     observation_id: None,
                     lease_id: None,
+                    observe: false,
                 },
             ],
         });
@@ -700,10 +714,12 @@ fn element_interaction(
         ElementOperation::LongPress => VisualInteractInput::LongPress {
             target,
             lease_id: None,
+            observe: false,
         },
         _ => VisualInteractInput::Tap {
             target,
             lease_id: None,
+            observe: false,
         },
     }])
 }
@@ -814,6 +830,8 @@ mod tests {
 
     fn observation(coordinate: bool) -> VisualObserveResult {
         VisualObserveResult {
+            screen: VisualScreen::Main,
+            notice: None,
             observation_id: UuidV4::parse("99000000-0000-4000-8000-000000000001").unwrap(),
             observed_at: "2026-09-22T00:00:00.000Z".to_owned(),
             display: DisplayGeometry {
@@ -874,7 +892,8 @@ mod tests {
                 target: PointTarget::Node {
                     node_ref: "button".to_owned(),
                 },
-                lease_id: None
+                lease_id: None,
+                observe: false,
             }])
         );
         // The first match is a label: its centre is pressed through the same observation.
@@ -882,7 +901,8 @@ mod tests {
             tap(&nodes, true),
             Some(vec![VisualInteractInput::Tap {
                 target: centre(),
-                lease_id: None
+                lease_id: None,
+                observe: false,
             }])
         );
         // Without coordinate input the label is still addressed as a node.
@@ -892,7 +912,8 @@ mod tests {
                 target: PointTarget::Node {
                     node_ref: "label".to_owned(),
                 },
-                lease_id: None
+                lease_id: None,
+                observe: false,
             }])
         );
     }
@@ -913,7 +934,8 @@ mod tests {
             act(ElementOperation::Tap, true),
             Some(vec![VisualInteractInput::Tap {
                 target: centre(),
-                lease_id: None
+                lease_id: None,
+                observe: false,
             }])
         );
         assert_eq!(
@@ -921,13 +943,15 @@ mod tests {
             Some(vec![
                 VisualInteractInput::Tap {
                     target: centre(),
-                    lease_id: None
+                    lease_id: None,
+                    observe: false,
                 },
                 VisualInteractInput::Text {
                     text: "hello".to_owned(),
                     node_ref: None,
                     observation_id: None,
-                    lease_id: None
+                    lease_id: None,
+                    observe: false,
                 },
             ])
         );
@@ -956,7 +980,8 @@ mod tests {
                 text: "hello".to_owned(),
                 node_ref: Some("input".to_owned()),
                 observation_id: None,
-                lease_id: None
+                lease_id: None,
+                observe: false,
             }])
         );
         assert!(find(ElementMatch::ResourceId, "com.example:id/input").is_some());

@@ -56,10 +56,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     ptr,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
 };
 pub(crate) use visual::ApkVisualPort;
 
@@ -196,7 +193,6 @@ struct NativeHost {
     boot_id: UuidV4,
     runtime_instance_id: UuidV4,
     product_version: String,
-    admission_open: AtomicBool,
     automation_wake: Arc<ApkAutomationWake>,
 }
 
@@ -965,7 +961,7 @@ fn initialize_android_execution_dispatcher(env: &mut Env<'_>) -> jni::errors::Re
 pub(crate) fn publish_task_activity(
     active_tasks: usize,
     canonical_revision: u64,
-    runtime_epoch: &UuidV4,
+    live: &RuntimeLive,
 ) -> Result<(), DomainError> {
     let dispatcher = ANDROID_EXECUTION_DISPATCHER.get().ok_or_else(|| {
         DomainError::new(
@@ -975,18 +971,21 @@ pub(crate) fn publish_task_activity(
     })?;
     let active_tasks = i64::try_from(active_tasks)
         .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "active Task count overflow"))?;
+    let host_generation = i64::try_from(live.host_generation)
+        .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "host generation overflow"))?;
     let canonical_revision = i64::try_from(canonical_revision)
         .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "canonical revision overflow"))?;
     let vm = JavaVM::singleton()
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "Java VM is unavailable"))?;
     vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let runtime_epoch = env.new_string(runtime_epoch.as_str())?;
+        let runtime_epoch = env.new_string(live.runtime_epoch.as_str())?;
         env.call_static_method(
             &**dispatcher,
             jni_str!("taskActivityChanged"),
-            jni_sig!("(Ljava/lang/String;JJ)V"),
+            jni_sig!("(Ljava/lang/String;JJJ)V"),
             &[
                 JValue::Object(runtime_epoch.as_ref()),
+                JValue::Long(host_generation),
                 JValue::Long(active_tasks),
                 JValue::Long(canonical_revision),
             ],
@@ -1000,7 +999,7 @@ pub(crate) fn publish_task_activity(
 pub(crate) fn publish_task_activity(
     _active_tasks: usize,
     _canonical_revision: u64,
-    _runtime_epoch: &UuidV4,
+    _live: &RuntimeLive,
 ) -> Result<(), DomainError> {
     Ok(())
 }
@@ -1321,7 +1320,7 @@ fn submit_apk_public(host: &NativeHost, encoded: &[u8]) -> Result<Vec<u8>, Domai
     let now = Utc::now();
     let now_ms = u64::try_from(now.timestamp_millis())
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-    let admission_open = host.admission_open.load(Ordering::SeqCst);
+    let admission_open = host.core.admission_open();
     Ok(host.async_runtime.block_on(runtime::submit_public(
         &host.core,
         encoded,
@@ -1573,6 +1572,9 @@ fn reset_runtime_data(base: &Path) -> String {
         }
         await_live_lock_release(base)?;
         let cleanup = persistence::guard_cleanup_verified(base, &read_boot_id()?, &ProcFacts)?;
+        // While the intent is recorded an interrupted reset goes on at the next start, so what
+        // belongs to it is removed first.
+        mcp_listener::clear_remote_for_reset(base)?;
         store.recover_confirmed_reset(cleanup).map(|_| ())
     })();
     match outcome {
@@ -1585,17 +1587,12 @@ fn reset_runtime_data(base: &Path) -> String {
 /// reset intent under its lease; any refusal reopens the unchanged instance.
 fn record_live_reset_intent(host: &NativeHost) -> Result<(), DomainError> {
     host.store.validate_lease(&host._lease)?;
-    host.admission_open.store(false, Ordering::SeqCst);
-    let recorded = (|| {
+    host.async_runtime.block_on(host.core.close_admission(|| {
         require_idle_apk_runtime(host)?;
         let owner = host.store.read_owner()?;
         host.store
             .record_reset_intent(&host._lease, &reset_intent_for(&owner)?, true, true)
-    })();
-    if recorded.is_err() {
-        host.admission_open.store(true, Ordering::SeqCst);
-    }
-    recorded
+    }))
 }
 
 fn reset_intent_for(owner: &RuntimeOwner) -> Result<persistence::RuntimeResetIntent, DomainError> {
@@ -2277,7 +2274,7 @@ pub(crate) const UPDATE_MAINTENANCE_RECORD: &str = "update-maintenance.json";
 
 /// Loads the canonical state of an APK instance whose admission is already closed and refuses
 /// quarantined cleanup, non-terminal Tasks/AutomationExecutions, reservations and live guards.
-fn require_idle_apk_runtime(host: &NativeHost) -> Result<CanonicalState, DomainError> {
+fn require_idle_apk_runtime(host: &NativeHost) -> Result<Arc<CanonicalState>, DomainError> {
     if guard::is_quarantined() {
         return Err(DomainError::new(
             ErrorCode::IoError,
@@ -2358,12 +2355,10 @@ fn close_admission_for_maintenance() -> Result<(), DomainError> {
     refuse_recorded_maintenance()?;
     with_host(|host| {
         host.store.validate_lease(&host._lease)?;
-        host.admission_open.store(false, Ordering::SeqCst);
-        let idle = require_idle_apk_runtime(host).map(|_| ());
-        if idle.is_err() {
-            host.admission_open.store(true, Ordering::SeqCst);
-        }
-        idle
+        host.async_runtime.block_on(
+            host.core
+                .close_admission(|| require_idle_apk_runtime(host).map(|_| ())),
+        )
     })
 }
 
@@ -2384,7 +2379,7 @@ fn reopen_admission(base: &Path) -> Result<(), DomainError> {
                 "a Runtime intent is pending",
             ));
         }
-        host.admission_open.store(true, Ordering::SeqCst);
+        host.core.reopen_admission();
         Ok(())
     })
 }
@@ -3453,7 +3448,7 @@ mod tests {
                     },
                 },
                 route: StoredRoute::Command { run_as: RunAs::App },
-                payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+                payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()).into(),
                 result: None,
                 error: None,
                 reserved_bytes: runtime::RESERVE_FLOOR_BYTES,
@@ -3555,7 +3550,9 @@ mod tests {
         assert!(validate_shizuku_launch(0, 2_000, directory, &guard, 0));
         assert!(validate_shizuku_launch(0, 0, directory, &guard, 0));
         assert!(!validate_shizuku_launch(0, 10_000, directory, &guard, 0));
-        assert!(!validate_shizuku_launch(10_000, 2_000, directory, &guard, 0));
+        assert!(!validate_shizuku_launch(
+            10_000, 2_000, directory, &guard, 0
+        ));
         assert!(!validate_shizuku_launch(
             2_000,
             2_000,
@@ -3563,7 +3560,9 @@ mod tests {
             Path::new("/data/local/tmp/libdroidbridge_exec_guard.so"),
             0,
         ));
-        assert!(!validate_shizuku_launch(2_000, 2_000, directory, &guard, 64));
+        assert!(!validate_shizuku_launch(
+            2_000, 2_000, directory, &guard, 64
+        ));
     }
 
     #[test]

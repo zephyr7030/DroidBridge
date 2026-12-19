@@ -132,11 +132,30 @@ class I9_AutomationPlanTest {
         }
         assertNull(AutomationPlans.decode(automation))
         assertEquals(
+            listOf(StepLine.Repeat(0, 3, 250), StepLine.Delay(1, 1_500)),
+            AutomationSteps.describe(
+                Json.parseToJsonElement(
+                    """{"type":"repeat","count":3,"delay_ms":250,"action":{"type":"delay","duration_ms":1500}}""",
+                ).jsonObject,
+            ),
+        )
+        assertEquals(
             listOf(
                 StepLine.Step(0, PlanStep.TapElement(ElementBy.Text, "签到", continueOnFailure = true)),
                 StepLine.If(0, "result", "succeeded", "equals", "false"),
                 // A non-default timeout is not a template command, so it is named by its tool.
-                StepLine.Call(1, "command", "run"),
+                StepLine.Call(
+                    1,
+                    "command",
+                    "run",
+                    buildJsonObject {
+                        put("command", "echo retry")
+                        put("run_as", "shell")
+                        put("timeout_ms", 5_000)
+                        put("max_output_bytes", 65_536)
+                        put("as_task", false)
+                    },
+                ),
             ),
             AutomationSteps.describe(action),
         )

@@ -10,11 +10,14 @@ use crate::{
     resolve_filesystem_executor,
 };
 use contract::{
-    DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput,
-    ForegroundFact, ImageFormat, InteractionTarget, NodeBounds, PointTarget, Region, RequestId,
-    True, UuidV4, VisualCall, VisualInteractFact, VisualInteractInput, VisualInteractResult,
-    VisualLeaseInput, VisualLeaseResult, VisualNode, VisualObserveInput, VisualObserveResult,
-    VisualSource, VisualViewInput, VisualViewResult,
+    CapabilityState, DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall,
+    FilesystemInspectInput, ForegroundFact, HandOverLease, HandOverState, ImageFormat,
+    InteractionTarget, NodeBounds, PointTarget, Region, RequestId, RuntimeHost, True, UuidV4,
+    VisualCall, VisualInteractFact, VisualInteractInput, VisualInteractResult,
+    VisualLabelOperation, VisualLabelStep, VisualLeaseInput, VisualLeaseResult, VisualNode,
+    VisualObserveInput, VisualObserveResult, VisualScreen, VisualSequenceInput,
+    VisualSequenceResult, VisualSequenceStep, VisualSequenceStop, VisualSource, VisualViewInput,
+    VisualViewResult,
 };
 use domain::{DomainError, ExecutorRequest, VisualRoute};
 use serde::Serialize;
@@ -25,12 +28,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod second_screen;
+pub(crate) use second_screen::refusal_guidance as second_screen_guidance;
+pub use second_screen::{SecondScreenPlace, SecondScreenReply, SecondScreenRequest};
+
 pub const VISUAL_OBSERVATION_LIMIT: usize = 32;
+const HAND_OVER_MESSAGE_CHARS: usize = 120;
+const INTERACT_OBSERVE_NODES: u32 = 500;
 /// How long after delivered input an observation waits before it starts. The screen answers a tap
 /// or a key a few frames later (a keyboard begins to slide, a page begins to open), so an
 /// observation taken at once would describe the screen before the change and be stale when used.
 /// The device side then waits for the change it can see to settle.
 const INPUT_SETTLE: Duration = Duration::from_millis(300);
+/// How long a step of a sequence waits for what it was aimed at, longer when only its label is known
+/// because its page may still have to load, and how long a sequence goes on starting steps: a client
+/// gives up on a call that takes much longer.
+const STEP_PATIENCE: Duration = Duration::from_secs(2);
+const LABEL_PATIENCE: Duration = Duration::from_secs(5);
+const STEP_RETRY: Duration = Duration::from_millis(200);
+const SEQUENCE_BUDGET: Duration = Duration::from_secs(40);
 pub const VISUAL_OBSERVATION_TTL_MS: u64 = 300_000;
 /// No node refs were wanted; no node refs exist although nodes were wanted.
 const NODE_REFS_NOT_REQUESTED: &str = "NODES_NOT_REQUESTED";
@@ -86,6 +102,14 @@ pub struct VisualExecutionEnvelope {
     pub hierarchy_source: Option<VisualSourceAdmission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_source_executor: Option<ExecutorRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen: bool,
+}
+
+impl VisualExecutionEnvelope {
+    fn route(&self) -> VisualRoute {
+        visual_executor_request(&self.call, self.second_screen)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,7 +184,8 @@ pub const STALE_TARGET: &str = "visual target changed";
 pub const STALE_SCENE: &str = "visual scene changed";
 pub const STALE_EXPIRED: &str = "visual reference expired";
 pub const STALE_NO_WINDOW: &str = "visual observation has no foreground app";
-pub const STALE_LEASE: &str = "visual lease expired or was not issued";
+pub const STALE_LEASE: &str = "visual lease ended or was not issued";
+const LEASED: &str = "screen input is leased to another caller";
 
 pub fn visual_stale(reason: &'static str) -> DomainError {
     DomainError::new(ErrorCode::StaleReference, reason)
@@ -331,6 +356,16 @@ pub trait VisualPrimitivePort: Send + Sync {
         request: VisualInteractionRequest,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
+
+    /// One step on the second screen. A host without one refuses.
+    fn second_screen(
+        &self,
+        _execution: &AdmittedExecution,
+        _request: &SecondScreenRequest,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<SecondScreenReply, ExecutionFailure> {
+        Err(unavailable_visual())
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -477,6 +512,12 @@ where
     ) -> PortFuture<'a, Result<ExecutionCancelOutcome, DomainError>> {
         Box::pin(self.claims.cancel(execution_id))
     }
+
+    fn is_for_second_screen(&self, call: &VisualCall, offered: bool) -> bool {
+        self.observations
+            .lock()
+            .is_ok_and(|cache| second_screen::addressed_by(call, offered, &cache))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -493,6 +534,7 @@ struct VisualObservationRecord {
     node_refs: BTreeSet<String>,
     image_ref: Option<String>,
     pins: usize,
+    second_screen: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -512,8 +554,26 @@ impl ObservedNodes {
     }
 }
 
+/// What the agent should do about a refused lease, found by the reason its error carries.
+pub(crate) fn lease_guidance(reason: &str) -> Option<&'static str> {
+    match reason {
+        STALE_LEASE => Some(concat!(
+            "That lease has ended and no longer holds the screen. Send the same interaction again ",
+            "without lease_id; the observation is still good. Take a new lease only if several ",
+            "agents share this phone."
+        )),
+        LEASED => Some(concat!(
+            "A lease holds screen input. If you took it, send its lease_id with every interaction, ",
+            "or end it with visual lease, operation release. If another agent took it, wait: it ",
+            "ends once that agent stops using it."
+        )),
+        _ => None,
+    }
+}
+
 /// Exclusive use of screen input, held by whoever presents `id`. It lives only in this cache, so a
-/// restart of the Runtime that owns the surface ends it.
+/// restart of the Runtime that owns the surface ends it. Past its expiry anyone may take the
+/// screen, and until somebody does its holder simply carries on.
 struct VisualLease {
     id: UuidV4,
     ttl_ms: u64,
@@ -523,22 +583,24 @@ struct VisualLease {
 #[derive(Default)]
 struct VisualObservationCache {
     lease: Option<VisualLease>,
+    /// The lease that was held when the user was given the second screen's app.
+    paused_lease: Option<UuidV4>,
+    /// How long calls have waited for the user since they were given the app.
+    waited_for_user: Duration,
     records: BTreeMap<String, VisualObservationRecord>,
     node_owners: BTreeMap<String, String>,
     image_owners: BTreeMap<String, String>,
     last_input_at: Option<Instant>,
+    /// This phone answered that it cannot have a second screen, so calls that name none use the
+    /// main one.
+    second_screen_unsupported: bool,
 }
 
 impl VisualObservationCache {
-    fn live_lease(&mut self, now_ms: u64) -> Option<&mut VisualLease> {
-        if self
-            .lease
+    fn leased_to_another(&self, presented: Option<&UuidV4>, now_ms: u64) -> bool {
+        self.lease
             .as_ref()
-            .is_some_and(|lease| lease.expires_at_ms <= now_ms)
-        {
-            self.lease = None;
-        }
-        self.lease.as_mut()
+            .is_some_and(|lease| lease.expires_at_ms > now_ms && Some(&lease.id) != presented)
     }
 
     /// Admits an interaction against the lease: while one is held only its holder may interact, and
@@ -548,17 +610,19 @@ impl VisualObservationCache {
         presented: Option<&UuidV4>,
         now_ms: u64,
     ) -> Result<(), DomainError> {
-        match (self.live_lease(now_ms), presented) {
-            (None, None) => Ok(()),
-            (None, Some(_)) => Err(visual_stale(STALE_LEASE)),
+        if self.leased_to_another(presented, now_ms) {
+            return Err(DomainError::new(ErrorCode::PermissionDenied, LEASED));
+        }
+        match (&mut self.lease, presented) {
             (Some(lease), Some(presented)) if lease.id == *presented => {
                 lease.expires_at_ms = now_ms.saturating_add(lease.ttl_ms);
                 Ok(())
             }
-            (Some(_), _) => Err(DomainError::new(
-                ErrorCode::PermissionDenied,
-                "screen input is leased to another caller",
-            )),
+            (_, Some(_)) => Err(visual_stale(STALE_LEASE)),
+            (lease, None) => {
+                *lease = None;
+                Ok(())
+            }
         }
     }
 
@@ -567,7 +631,7 @@ impl VisualObservationCache {
         ttl_ms: u64,
         now_ms: u64,
     ) -> Result<VisualLeaseResult, DomainError> {
-        if self.live_lease(now_ms).is_some() {
+        if self.leased_to_another(None, now_ms) {
             return Err(DomainError::new(
                 ErrorCode::AlreadyExists,
                 "screen input is already leased",
@@ -590,18 +654,50 @@ impl VisualObservationCache {
         presented: &UuidV4,
         now_ms: u64,
     ) -> Result<VisualLeaseResult, DomainError> {
-        match self.live_lease(now_ms) {
-            None => Err(visual_stale(STALE_LEASE)),
-            Some(lease) if lease.id != *presented => Err(DomainError::new(
-                ErrorCode::PermissionDenied,
-                "screen input is leased to another caller",
-            )),
-            Some(_) => {
-                self.lease = None;
-                Ok(VisualLeaseResult {
-                    lease_id: presented.clone(),
-                    expires_in_ms: 0,
-                })
+        if self.leased_to_another(Some(presented), now_ms) {
+            return Err(DomainError::new(ErrorCode::PermissionDenied, LEASED));
+        }
+        self.lease
+            .take_if(|lease| lease.id == *presented)
+            .map(|lease| VisualLeaseResult {
+                lease_id: lease.id,
+                expires_in_ms: 0,
+            })
+            .ok_or_else(|| visual_stale(STALE_LEASE))
+    }
+
+    /// A lease never holds back the user, so while they have the app it is only remembered, and its
+    /// holder gets its full time again once the app is back.
+    fn lease_after_hand_over(&mut self, state: HandOverState, now_ms: u64) -> HandOverLease {
+        match state {
+            HandOverState::WithUser => {
+                if self.paused_lease.is_none() {
+                    self.paused_lease = self.lease.as_ref().map(|lease| lease.id.clone());
+                }
+                match self.paused_lease {
+                    Some(_) => HandOverLease::Paused,
+                    None => HandOverLease::NotHeld,
+                }
+            }
+            HandOverState::Returned => {
+                let paused = self.paused_lease.take();
+                match (&mut self.lease, paused) {
+                    (Some(lease), Some(paused)) if lease.id == paused => {
+                        lease.expires_at_ms = now_ms.saturating_add(lease.ttl_ms);
+                        HandOverLease::Resumed
+                    }
+                    (_, Some(_)) => HandOverLease::Ended,
+                    (Some(_), None) => HandOverLease::Resumed,
+                    (None, None) => HandOverLease::NotHeld,
+                }
+            }
+            HandOverState::Closed | HandOverState::Kept => {
+                let paused = self.paused_lease.take().is_some();
+                if self.lease.take().is_some() || paused {
+                    HandOverLease::Ended
+                } else {
+                    HandOverLease::NotHeld
+                }
             }
         }
     }
@@ -646,6 +742,7 @@ impl VisualObservationCache {
                 node_refs: BTreeSet::new(),
                 image_ref: None,
                 pins: 1,
+                second_screen: false,
             },
         );
         Ok(())
@@ -773,8 +870,7 @@ where
     };
     validate_visual_input(&envelope.call).map_err(verified_failure)?;
     let current = capabilities.current().map_err(verified_failure)?;
-    let route = visual_executor_request(&envelope.call);
-    if !executor_is_current(&current, execution, route) {
+    if !executor_is_current(&current, execution, envelope.route()) {
         return Err(execution_failure(
             ErrorCode::StaleAuthority,
             "visual executor fence or generation is stale",
@@ -793,7 +889,38 @@ where
             claim.checkpoint().map_err(verified_failure)?;
         }
     }
-    let result = match &envelope.call {
+    if let VisualCall::Interact(input) = &envelope.call {
+        observations
+            .lock()
+            .map_err(|_| internal_visual_lock())?
+            .admit_interaction(input.lease_id(), envelope.admitted_at_ms)
+            .map_err(verified_failure)?;
+    }
+    let mut result = match &envelope.call {
+        VisualCall::Sequence(input) => {
+            execute_sequence(
+                &capabilities,
+                &primitives,
+                &observations,
+                execution,
+                claim,
+                &envelope,
+                input,
+            )
+            .await?
+        }
+        _ if envelope.second_screen => {
+            second_screen::execute_second_screen(
+                &artifacts,
+                &primitives,
+                &observations,
+                execution,
+                claim,
+                &envelope,
+            )
+            .await?
+        }
+        VisualCall::SecondScreen(_) => return Err(verified_failure(stale_reference())),
         VisualCall::Observe(input) => execute_observe(
             &artifacts,
             &primitives,
@@ -813,21 +940,14 @@ where
             &envelope,
             input,
         )?,
-        VisualCall::Interact(input) => {
-            observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .admit_interaction(input.lease_id(), envelope.admitted_at_ms)
-                .map_err(verified_failure)?;
-            execute_interact(
-                &primitives,
-                &observations,
-                execution,
-                claim,
-                &envelope,
-                input,
-            )?
-        }
+        VisualCall::Interact(input) => execute_interact(
+            &primitives,
+            &observations,
+            execution,
+            claim,
+            &envelope,
+            input,
+        )?,
         VisualCall::Lease(input) => {
             let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
             let leased = match input {
@@ -847,6 +967,51 @@ where
             })?
         }
     };
+    if wants_screen_back(&envelope.call) {
+        tokio::time::sleep(INPUT_SETTLE).await;
+        let wanted = VisualObserveInput {
+            include_image: false,
+            include_nodes: true,
+            include_layout: false,
+            max_nodes: INTERACT_OBSERVE_NODES,
+            screen: Some(if envelope.second_screen {
+                VisualScreen::Second
+            } else {
+                VisualScreen::Main
+            }),
+        };
+        let seen = if envelope.second_screen {
+            second_screen::observe(
+                &artifacts,
+                &primitives,
+                &observations,
+                execution,
+                claim,
+                &envelope,
+                &wanted,
+            )
+        } else {
+            execute_observe(
+                &artifacts,
+                &primitives,
+                &observations,
+                execution,
+                claim,
+                &current,
+                &envelope,
+                &wanted,
+            )
+        };
+        // The input happened whatever became of the look at it, so it is never reported as failed.
+        match seen {
+            Ok(observation) => result["observation"] = observation,
+            Err(failure) if failure.cleanup_verified => {
+                result["observation_unavailable_reason"] =
+                    error_code_token(failure.error.code).into();
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
     let encoded_bytes = serde_json::to_vec(&result)
         .map_err(|_| {
             verified_failure(DomainError::new(
@@ -873,6 +1038,21 @@ where
     })
 }
 
+/// Only the App itself can read the display, whatever backend the call runs on.
+fn main_display<P: VisualPrimitivePort>(
+    primitives: &P,
+    current: &CapabilitySnapshot,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+) -> Result<VisualDisplaySnapshot, ExecutionFailure> {
+    let reader = crate::resolve_execution(current, ExecutorRequest::Visual(VisualRoute::Display))
+        .map_err(verified_failure)?;
+    let reader = execution_for_source(execution, &ExecutorRecord::from(&reader));
+    let display = primitives.display(&reader, claim)?;
+    validate_display(&display).map_err(verified_failure)?;
+    Ok(display)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_observe<A, P>(
     artifacts: &A,
@@ -896,8 +1076,7 @@ where
         .map_err(verified_failure)?;
     let mut published_image_ref = None;
     let result = (|| {
-        let display = primitives.display(execution, claim)?;
-        validate_display(&display).map_err(verified_failure)?;
+        let display = main_display(primitives, current, execution, claim)?;
         let mut record = VisualObservationRecord {
             observation_id: observation_id.clone(),
             created_at_ms: envelope.admitted_at_ms,
@@ -909,10 +1088,13 @@ where
             node_refs: BTreeSet::new(),
             image_ref: None,
             pins: 0,
+            second_screen: false,
         };
         let mut result = VisualObserveResult {
             observation_id: observation_id.clone(),
             observed_at: envelope.admitted_at.clone(),
+            screen: VisualScreen::Main,
+            notice: None,
             display: display.display.clone(),
             // Complete once the hierarchy is known: a node-less observation keeps this value, an
             // observation that requested nodes has it replaced below with what its node list resolved to.
@@ -1020,11 +1202,7 @@ where
                         &source_execution,
                         &display,
                         &observation_id,
-                        if input.include_nodes {
-                            input.max_nodes
-                        } else {
-                            1
-                        },
+                        VISUAL_MAX_NODES,
                         claim,
                     ) {
                         Ok(hierarchy) => {
@@ -1044,19 +1222,20 @@ where
                                     .and_then(|foreground| foreground.package.clone());
                                 result.foreground = hierarchy.foreground;
                                 if input.include_nodes {
-                                    record.node_refs = hierarchy
-                                        .nodes
+                                    let (nodes, left_out) =
+                                        listed_nodes(&hierarchy.nodes, input, &display.display);
+                                    record.node_refs = nodes
                                         .iter()
                                         .filter_map(|node| node.node_ref.clone())
                                         .collect();
-                                    record.observed = Some(ObservedNodes {
-                                        max_nodes: input.max_nodes,
-                                        package: record.foreground_package.clone(),
-                                        nodes: hierarchy.nodes.clone(),
-                                    });
-                                    result.nodes = Some(hierarchy.nodes);
-                                    result.nodes_truncated = Some(hierarchy.truncated);
+                                    result.nodes = Some(nodes);
+                                    result.nodes_truncated = Some(hierarchy.truncated || left_out);
                                 }
+                                record.observed = Some(ObservedNodes {
+                                    max_nodes: VISUAL_MAX_NODES,
+                                    package: record.foreground_package.clone(),
+                                    nodes: hierarchy.nodes,
+                                });
                             }
                         }
                         Err(failure) if failure.cleanup_verified => {
@@ -1071,10 +1250,15 @@ where
             }
         }
         result.interact = interact_fact(input, &record, &result);
-        observations
-            .lock()
-            .map_err(|_| internal_visual_lock())?
-            .complete(record);
+        let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        if input.screen.is_none()
+            && execution.executor.host == RuntimeHost::ApkRuntime
+            && !cache.second_screen_unsupported
+        {
+            result.notice = Some(second_screen::MISSING.to_owned());
+        }
+        cache.complete(record);
+        drop(cache);
         serde_json::to_value(result).map_err(|_| {
             verified_failure(DomainError::new(
                 ErrorCode::InternalError,
@@ -1213,6 +1397,367 @@ where
     })
 }
 
+/// Delivers the steps one after another, each with the checks a single interaction gets, and stops
+/// at the first one that cannot be delivered. A first step that fails fails the call.
+async fn execute_sequence<C, P>(
+    capabilities: &C,
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
+    input: &VisualSequenceInput,
+) -> Result<serde_json::Value, ExecutionFailure>
+where
+    C: CapabilityPort,
+    P: VisualPrimitivePort,
+{
+    let current = capabilities.current().map_err(verified_failure)?;
+    let mut steps = Vec::with_capacity(input.steps.len());
+    for step in &input.steps {
+        let expected = match step {
+            VisualSequenceStep::Label(step) => {
+                let expected = expected_package(
+                    observations,
+                    envelope.admitted_at_ms,
+                    step.observation_id.as_ref(),
+                    envelope.second_screen,
+                )?;
+                // The user may have another app in front by now, with the same label on it.
+                if expected.is_none() && !envelope.second_screen {
+                    return Err(verified_failure(DomainError::invalid(LABEL_NEEDS_APP)));
+                }
+                expected
+            }
+            VisualSequenceStep::Interact(_) => None,
+        };
+        let route = step_route(step, envelope.second_screen);
+        let executor = crate::resolve_execution(&current, ExecutorRequest::Visual(route))
+            .map_err(verified_failure)?;
+        let executor = ExecutorRecord::from(&executor);
+        steps.push((
+            step,
+            expected,
+            route,
+            execution_for_source(execution, &executor),
+        ));
+    }
+    let started = Instant::now();
+    let mut result = VisualSequenceResult {
+        delivered: 0,
+        stopped: None,
+        unchanged_steps: Vec::new(),
+        observation: None,
+        observation_unavailable_reason: None,
+    };
+    for (number, (step, expected, route, execution)) in (1..).zip(&steps) {
+        let reached = Instant::now();
+        let patience = match step {
+            VisualSequenceStep::Label(_) => LABEL_PATIENCE,
+            VisualSequenceStep::Interact(_) if number > 1 => STEP_PATIENCE,
+            VisualSequenceStep::Interact(_) => Duration::ZERO,
+        };
+        let outcome = loop {
+            claim.checkpoint().map_err(verified_failure)?;
+            let outcome = if started.elapsed() > SEQUENCE_BUDGET {
+                Err(verified_failure(DomainError::new(
+                    ErrorCode::Timeout,
+                    SEQUENCE_OVER,
+                )))
+            } else if source_is_current(
+                &capabilities.current().map_err(verified_failure)?,
+                &execution.executor,
+                *route,
+            ) {
+                let now_ms = envelope
+                    .admitted_at_ms
+                    .saturating_add(started.elapsed().as_millis() as u64);
+                // Bound first: a step takes the same lock again.
+                let admitted = observations
+                    .lock()
+                    .map_err(|_| internal_visual_lock())?
+                    .admit_interaction(input.lease_id.as_ref(), now_ms);
+                match (admitted, step) {
+                    (Err(error), _) => Err(verified_failure(error)),
+                    (Ok(()), VisualSequenceStep::Label(step)) if envelope.second_screen => {
+                        second_screen::press_label(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            expected.as_deref(),
+                            step,
+                        )
+                    }
+                    (Ok(()), VisualSequenceStep::Label(step)) => press_label(
+                        primitives,
+                        observations,
+                        execution,
+                        claim,
+                        &current,
+                        envelope,
+                        expected.as_deref(),
+                        step,
+                    ),
+                    (Ok(()), VisualSequenceStep::Interact(step)) if envelope.second_screen => {
+                        second_screen::interact(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            envelope,
+                            step,
+                        )
+                    }
+                    (Ok(()), VisualSequenceStep::Interact(step)) => {
+                        execute_interact(primitives, observations, execution, claim, envelope, step)
+                    }
+                }
+            } else {
+                Err(verified_failure(DomainError::new(
+                    ErrorCode::StaleAuthority,
+                    "visual executor changed between two steps",
+                )))
+            };
+            match outcome {
+                Err(failure)
+                    if failure.cleanup_verified
+                        && may_still_appear(&failure.error)
+                        && reached.elapsed() < patience =>
+                {
+                    tokio::time::sleep(STEP_RETRY).await;
+                }
+                outcome => break outcome,
+            }
+        };
+        match outcome {
+            Ok(step) => {
+                if envelope.second_screen {
+                    second_screen::agent_has_the_app(observations, envelope.admitted_at_ms)?;
+                }
+                result.delivered = number;
+                if step["screen_changed"] == false {
+                    result.unchanged_steps.push(number);
+                }
+                if (number as usize) < steps.len() {
+                    tokio::time::sleep(INPUT_SETTLE).await;
+                }
+            }
+            Err(failure) if number == 1 || !failure.cleanup_verified => return Err(failure),
+            Err(failure) => {
+                claim.checkpoint().map_err(verified_failure)?;
+                result.stopped = Some(VisualSequenceStop {
+                    step: number,
+                    code: failure.error.code,
+                    reason: second_screen_guidance(failure.error.reason)
+                        .or_else(|| lease_guidance(failure.error.reason))
+                        .unwrap_or(if failure.error.code == ErrorCode::StaleReference {
+                            STEP_TARGET_GONE
+                        } else {
+                            failure.error.reason
+                        })
+                        .to_owned(),
+                });
+                break;
+            }
+        }
+    }
+    serde_json::to_value(result).map_err(|_| {
+        verified_failure(DomainError::new(
+            ErrorCode::InternalError,
+            "visual sequence encoding failed",
+        ))
+    })
+}
+
+const SEQUENCE_OVER: &str =
+    "the sequence took longer than 40 seconds; send the remaining steps in another call";
+const STEP_TARGET_GONE: &str = "what this step was aimed at is not on the screen as it was observed, so neither it nor any later step was sent. Go on from how the screen is now; a control that comes and goes by itself is best named by its label";
+const LABEL_ABSENT: &str = "no control on the screen has exactly this text or description";
+const LABEL_AMBIGUOUS: &str =
+    "several controls have this text or description; use the node_ref of the one you mean";
+const LABEL_UNSURE: &str = "the page has more controls than could be read, so this label may name another one as well; use the node_ref of the one you mean";
+const OTHER_SCREEN: &str = "the steps of one sequence must all be meant for the same screen";
+const LABEL_NEEDS_APP: &str =
+    "on the main screen a label needs the observation_id of the app it is meant for";
+
+/// A page that is still opening shows the control of the next step a moment later.
+fn may_still_appear(error: &DomainError) -> bool {
+    [
+        STALE_TARGET,
+        STALE_WINDOW,
+        STALE_SCENE,
+        LABEL_ABSENT,
+        LABEL_AMBIGUOUS,
+        second_screen::TARGET_CHANGED,
+    ]
+    .contains(&error.reason)
+}
+
+fn label_operation(step: &VisualLabelStep) -> &'static str {
+    match step.operation {
+        VisualLabelOperation::Tap => "tap",
+        VisualLabelOperation::LongPress => "long_press",
+    }
+}
+
+/// Where to press the one control that `label` names. Some toolkits report a control's parts as the
+/// lines of one description, so a whole line names it too. A button and the text on it are one
+/// control; two that lie apart are not, unless only one of them can be clicked.
+fn labelled_point(
+    scene: &VisualHierarchySnapshot,
+    expected_package: Option<&str>,
+    label: &str,
+) -> Result<(u32, u32), DomainError> {
+    if let Some(expected) = expected_package {
+        verify_foreground_package(scene, expected)?;
+    }
+    let display = &scene.display.display;
+    let label = label.trim();
+    let reads = |text: &Option<String>| {
+        text.as_ref().is_some_and(|text| {
+            text.trim() == label || text.lines().any(|line| line.trim() == label)
+        })
+    };
+    let named: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.enabled != Some(false)
+                && visible(&node.bounds, display.width, display.height)
+                && (reads(&node.text) || reads(&node.content_description))
+        })
+        .collect();
+    let clickable: Vec<_> = named
+        .iter()
+        .copied()
+        .filter(|node| node.clickable == Some(true))
+        .collect();
+    let named = if clickable.is_empty() {
+        named
+    } else {
+        clickable
+    };
+    let area = |node: &&VisualNode| {
+        i64::from(node.bounds.right - node.bounds.left)
+            * i64::from(node.bounds.bottom - node.bounds.top)
+    };
+    let absent = || DomainError::new(ErrorCode::NotFound, LABEL_ABSENT);
+    let inner = named.iter().copied().min_by_key(area).ok_or_else(absent)?;
+    let around = |node: &&VisualNode| {
+        node.bounds.left <= inner.bounds.left
+            && node.bounds.top <= inner.bounds.top
+            && node.bounds.right >= inner.bounds.right
+            && node.bounds.bottom >= inner.bounds.bottom
+    };
+    if !named.iter().all(around) {
+        return Err(DomainError::invalid(LABEL_AMBIGUOUS));
+    }
+    if scene.truncated {
+        return Err(DomainError::invalid(LABEL_UNSURE));
+    }
+    second_screen::centre(&inner.bounds, display).ok_or_else(absent)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn press_label<P: VisualPrimitivePort>(
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    current: &CapabilitySnapshot,
+    envelope: &VisualExecutionEnvelope,
+    expected_package: Option<&str>,
+    step: &VisualLabelStep,
+) -> Result<serde_json::Value, ExecutionFailure> {
+    // The input is checked against the scene it was found in, which only the same backend can do.
+    let source = envelope
+        .hierarchy_source
+        .as_ref()
+        .and_then(|source| source.executor.as_ref())
+        .filter(|source| {
+            **source == execution.executor
+                && source_is_current(current, source, VisualRoute::Hierarchy)
+        })
+        .ok_or_else(|| {
+            verified_failure(DomainError::new(
+                ErrorCode::CapabilityUnavailable,
+                "screen nodes are unavailable",
+            ))
+        })?;
+    let display = main_display(primitives, current, execution, claim)?;
+    let observation_id = new_uuid().map_err(verified_failure)?;
+    let scene = primitives.observe_hierarchy(
+        &execution_for_source(execution, source),
+        &display,
+        &observation_id,
+        VISUAL_MAX_NODES,
+        claim,
+    )?;
+    validate_hierarchy(&scene, &display, source.provider).map_err(verified_failure)?;
+    let (x, y) = labelled_point(&scene, expected_package, &step.label).map_err(verified_failure)?;
+    let target = VisualTarget {
+        max_nodes: VISUAL_MAX_NODES,
+        package: scene
+            .foreground
+            .as_ref()
+            .and_then(|foreground| foreground.package.clone()),
+        node: target_at(&scene.nodes, x, y),
+    };
+    primitives.interact(
+        execution,
+        VisualInteractionRequest::Coordinate {
+            observation_id,
+            operation: label_operation(step).to_owned(),
+            from_x: x,
+            from_y: y,
+            to_x: None,
+            to_y: None,
+            duration_ms: None,
+            display,
+            proof: scene.proof,
+            target: Some(target),
+        },
+        claim,
+    )?;
+    delivered(
+        observations,
+        execution,
+        label_operation(step),
+        InteractionTarget::Node,
+        None,
+    )
+}
+
+/// The result of an input that has just been delivered; the next observation waits for its effect.
+fn delivered(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    operation: &str,
+    target: InteractionTarget,
+    screen_changed: Option<bool>,
+) -> Result<serde_json::Value, ExecutionFailure> {
+    observations
+        .lock()
+        .map_err(|_| internal_visual_lock())?
+        .last_input_at = Some(Instant::now());
+    serde_json::to_value(VisualInteractResult {
+        delivered: True,
+        operation: operation.to_owned(),
+        target,
+        execution_class: Some(execution.executor.execution_class),
+        screen_changed,
+        observation: None,
+        observation_unavailable_reason: None,
+    })
+    .map_err(|_| {
+        verified_failure(DomainError::new(
+            ErrorCode::InternalError,
+            "visual interaction encoding failed",
+        ))
+    })
+}
+
 fn execute_interact<P>(
     primitives: &P,
     observations: &Arc<Mutex<VisualObservationCache>>,
@@ -1336,6 +1881,7 @@ where
                     observations,
                     envelope.admitted_at_ms,
                     observation_id.as_ref(),
+                    false,
                 )?,
             },
             InteractionTarget::Focused,
@@ -1354,33 +1900,25 @@ where
                     observations,
                     envelope.admitted_at_ms,
                     observation_id.as_ref(),
+                    false,
                 )?,
             },
             InteractionTarget::Focused,
             None,
         ),
     };
-    let delivered = primitives.interact(execution, request, claim);
+    let sent = primitives.interact(execution, request, claim);
     if let Some(record) = pinned {
         unpin_record(observations, &record)?;
     }
-    delivered?;
-    observations
-        .lock()
-        .map_err(|_| internal_visual_lock())?
-        .last_input_at = Some(Instant::now());
-    serde_json::to_value(VisualInteractResult {
-        delivered: True,
-        operation: visual_interaction_operation(input).to_owned(),
+    sent?;
+    delivered(
+        observations,
+        execution,
+        visual_interaction_operation(input),
         target,
-        execution_class: Some(execution.executor.execution_class),
-    })
-    .map_err(|_| {
-        verified_failure(DomainError::new(
-            ErrorCode::InternalError,
-            "visual interaction encoding failed",
-        ))
-    })
+        None,
+    )
 }
 
 fn interaction_target(
@@ -1500,6 +2038,48 @@ fn unpin_record(
 
 /// What the caller can address in an observation, stated at the observation itself so a caller does not
 /// discover the precondition through a rejected interaction.
+/// Whether some of the node lies on the display. A node with no area, or one scrolled off the
+/// display, shows nothing a model could read or tap.
+fn visible(bounds: &NodeBounds, width: u32, height: u32) -> bool {
+    let width = i32::try_from(width).unwrap_or(i32::MAX);
+    let height = i32::try_from(height).unwrap_or(i32::MAX);
+    let left = bounds.left.max(0);
+    let top = bounds.top.max(0);
+    let right = bounds.right.min(width);
+    let bottom = bounds.bottom.min(height);
+    left < right && top < bottom
+}
+
+/// The nodes an observation returns, and whether `max_nodes` left any out. Layout containers show
+/// nothing and take no input, so they are only returned on request; the record keeps them, because
+/// the check before input looks at everything under a point.
+fn listed_nodes(
+    nodes: &[VisualNode],
+    input: &VisualObserveInput,
+    display: &DisplayGeometry,
+) -> (Vec<VisualNode>, bool) {
+    let shown = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
+    let useful = |node: &&VisualNode| {
+        let acts = [
+            node.clickable,
+            node.long_clickable,
+            node.checkable,
+            node.scrollable,
+            node.editable,
+            node.focused,
+        ];
+        input.include_layout
+            || visible(&node.bounds, display.width, display.height)
+                && (shown(&node.text)
+                    || shown(&node.content_description)
+                    || acts.contains(&Some(true)))
+    };
+    let mut listed: Vec<_> = nodes.iter().filter(useful).cloned().collect();
+    let left_out = listed.len() > input.max_nodes as usize;
+    listed.truncate(input.max_nodes as usize);
+    (listed, left_out)
+}
+
 fn interact_fact(
     input: &VisualObserveInput,
     record: &VisualObservationRecord,
@@ -1527,12 +2107,16 @@ fn expected_package(
     observations: &Arc<Mutex<VisualObservationCache>>,
     now_ms: u64,
     observation_id: Option<&UuidV4>,
+    second_screen: bool,
 ) -> Result<Option<String>, ExecutionFailure> {
     let Some(observation_id) = observation_id else {
         return Ok(None);
     };
     let record = pin_observation(observations, observation_id, now_ms)?;
     unpin_record(observations, &record)?;
+    if record.second_screen != second_screen {
+        return Err(verified_failure(DomainError::invalid(OTHER_SCREEN)));
+    }
     record
         .foreground_package
         .map(Some)
@@ -1547,6 +2131,42 @@ fn require_observation_executor(
         return Err(verified_failure(stale_reference()));
     }
     Ok(())
+}
+
+/// The App edition hosts the second screen through Shizuku, the root edition by itself. One that is
+/// still connecting is answered with an error, because using the main screen meanwhile would
+/// surprise the user.
+fn second_screen_offered(capability: &CapabilitySnapshot) -> bool {
+    let backend = match capability.context.host {
+        RuntimeHost::ApkRuntime => capability.resolver_facts.shizuku,
+        RuntimeHost::MagiskBackend => capability.resolver_facts.magisk_native,
+    };
+    backend != CapabilityState::Unavailable
+}
+
+/// Whether an app that `screen` asks for opens on the second screen.
+pub(crate) fn works_on_second_screen<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    capability: &CapabilitySnapshot,
+    screen: Option<VisualScreen>,
+) -> bool
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    core.execution_port().is_for_second_screen(
+        &VisualCall::Observe(VisualObserveInput {
+            include_image: false,
+            include_nodes: false,
+            max_nodes: 1,
+            include_layout: false,
+            screen,
+        }),
+        second_screen_offered(capability),
+    )
 }
 
 pub async fn handle_visual_public<P, A, E, C, H>(
@@ -1566,11 +2186,21 @@ where
 {
     validate_visual_input(&call)?;
     let capability = core.capability_snapshot()?;
+    let second_screen = core
+        .execution_port()
+        .is_for_second_screen(&call, second_screen_offered(&capability));
     let (image_source, hierarchy_source) = match &call {
-        VisualCall::Observe(input) => (
+        VisualCall::Observe(input) if !second_screen => (
             input
                 .include_image
                 .then(|| VisualSourceAdmission::resolve(&capability, VisualRoute::Image)),
+            Some(VisualSourceAdmission::resolve(
+                &capability,
+                VisualRoute::Hierarchy,
+            )),
+        ),
+        _ if !second_screen && (wants_screen_back(&call) || names_a_label(&call)) => (
+            None,
             Some(VisualSourceAdmission::resolve(
                 &capability,
                 VisualRoute::Hierarchy,
@@ -1606,7 +2236,7 @@ where
         _ => None,
     };
     let execution_id = new_uuid()?;
-    let route = visual_executor_request(&call);
+    let route = visual_executor_request(&call, second_screen);
     core.run_synchronous(
         SynchronousAdmission {
             request_id,
@@ -1621,6 +2251,7 @@ where
                 image_source,
                 hierarchy_source,
                 path_source_executor,
+                second_screen,
             }),
             settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
             now_ms,
@@ -1632,39 +2263,73 @@ where
     .map_err(crate::ToolFailure::Settled)
 }
 
-fn visual_executor_request(call: &VisualCall) -> VisualRoute {
+fn visual_executor_request(call: &VisualCall, second_screen: bool) -> VisualRoute {
+    if second_screen {
+        return VisualRoute::SecondScreen;
+    }
     match call {
+        VisualCall::SecondScreen(_) => VisualRoute::SecondScreen,
         VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
         VisualCall::View(_) => VisualRoute::Transform,
-        VisualCall::Interact(
-            VisualInteractInput::Tap {
-                target: PointTarget::Node { .. },
-                ..
-            }
-            | VisualInteractInput::LongPress {
-                target: PointTarget::Node { .. },
-                ..
-            }
-            | VisualInteractInput::Text {
-                node_ref: Some(_), ..
-            },
-        ) => VisualRoute::AccessibilityNode,
-        VisualCall::Interact(
-            VisualInteractInput::Tap {
-                target: PointTarget::Coordinate { .. },
-                ..
-            }
-            | VisualInteractInput::LongPress {
-                target: PointTarget::Coordinate { .. },
-                ..
-            }
-            | VisualInteractInput::Swipe { .. },
-        ) => VisualRoute::CoordinateInput,
-        VisualCall::Interact(VisualInteractInput::Text { node_ref: None, .. }) => {
-            VisualRoute::FocusedText
-        }
-        VisualCall::Interact(VisualInteractInput::Key { .. }) => VisualRoute::KeyInput,
+        VisualCall::Interact(input) => interaction_route(input, false),
+        VisualCall::Sequence(input) => input
+            .steps
+            .first()
+            .map_or(VisualRoute::Display, |step| step_route(step, false)),
     }
+}
+
+/// A label is found on the screen first and then pressed where it is.
+fn step_route(step: &VisualSequenceStep, second_screen: bool) -> VisualRoute {
+    match step {
+        VisualSequenceStep::Interact(input) => interaction_route(input, second_screen),
+        VisualSequenceStep::Label(_) if second_screen => VisualRoute::SecondScreen,
+        VisualSequenceStep::Label(_) => VisualRoute::CoordinateInput,
+    }
+}
+
+fn interaction_route(input: &VisualInteractInput, second_screen: bool) -> VisualRoute {
+    if second_screen {
+        return VisualRoute::SecondScreen;
+    }
+    match input {
+        VisualInteractInput::Tap {
+            target: PointTarget::Node { .. },
+            ..
+        }
+        | VisualInteractInput::LongPress {
+            target: PointTarget::Node { .. },
+            ..
+        }
+        | VisualInteractInput::Text {
+            node_ref: Some(_), ..
+        } => VisualRoute::AccessibilityNode,
+        VisualInteractInput::Tap {
+            target: PointTarget::Coordinate { .. },
+            ..
+        }
+        | VisualInteractInput::LongPress {
+            target: PointTarget::Coordinate { .. },
+            ..
+        }
+        | VisualInteractInput::Swipe { .. } => VisualRoute::CoordinateInput,
+        VisualInteractInput::Text { node_ref: None, .. } => VisualRoute::FocusedText,
+        VisualInteractInput::Key { .. } => VisualRoute::KeyInput,
+    }
+}
+
+/// Whether an interaction returns the screen it leaves behind.
+fn wants_screen_back(call: &VisualCall) -> bool {
+    match call {
+        VisualCall::Interact(input) => input.observe(),
+        VisualCall::Sequence(input) => input.observe,
+        _ => false,
+    }
+}
+
+fn names_a_label(call: &VisualCall) -> bool {
+    matches!(call, VisualCall::Sequence(input)
+        if input.steps.iter().any(|step| matches!(step, VisualSequenceStep::Label(_))))
 }
 
 fn visual_action(call: &VisualCall) -> &'static str {
@@ -1672,7 +2337,9 @@ fn visual_action(call: &VisualCall) -> &'static str {
         VisualCall::Observe(_) => "observe",
         VisualCall::View(_) => "view",
         VisualCall::Interact(_) => "interact",
+        VisualCall::Sequence(_) => "sequence",
         VisualCall::Lease(_) => "lease",
+        VisualCall::SecondScreen(_) => "second_screen",
     }
 }
 
@@ -1731,16 +2398,31 @@ fn validate_visual_input(call: &VisualCall) -> Result<(), DomainError> {
         }) if region.width == 0 || region.height == 0 => Err(DomainError::invalid(
             "visual region dimensions must be positive",
         )),
-        VisualCall::Interact(VisualInteractInput::Swipe { duration_ms, .. })
-            if !(1..=10_000).contains(duration_ms) =>
-        {
+        VisualCall::Interact(input) => validate_interaction(input),
+        VisualCall::Sequence(input) => input.steps.iter().try_for_each(|step| match step {
+            VisualSequenceStep::Interact(input) => validate_interaction(input),
+            VisualSequenceStep::Label(_) => Ok(()),
+        }),
+        VisualCall::SecondScreen(contract::VisualSecondScreenInput::HandOver {
+            message: Some(message),
+            ..
+        }) if message.trim().is_empty() || message.chars().count() > HAND_OVER_MESSAGE_CHARS => {
+            Err(DomainError::invalid(
+                "hand_over message must have 1 to 120 characters",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_interaction(input: &VisualInteractInput) -> Result<(), DomainError> {
+    match input {
+        VisualInteractInput::Swipe { duration_ms, .. } if !(1..=10_000).contains(duration_ms) => {
             Err(DomainError::invalid(
                 "visual swipe duration is out of bounds",
             ))
         }
-        VisualCall::Interact(VisualInteractInput::Text { text, .. })
-            if text.len() > VISUAL_MAX_TEXT_BYTES =>
-        {
+        VisualInteractInput::Text { text, .. } if text.len() > VISUAL_MAX_TEXT_BYTES => {
             Err(DomainError::invalid("visual text is out of bounds"))
         }
         _ => Ok(()),

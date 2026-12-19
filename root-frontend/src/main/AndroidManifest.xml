@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- The small window through which the user watches and stops the second screen. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <queries>
         <!-- Launchable apps, so an automation step can offer the app to open. -->
         <intent>
@@ -25,5 +28,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Not exported: the module's root backend reaches it all the same. -->
+        <provider
+            android:name=".SecondScreenWindowProvider"
+            android:authorities="${applicationId}.secondscreen"
+            android:exported="false" />
     </application>
 </manifest>

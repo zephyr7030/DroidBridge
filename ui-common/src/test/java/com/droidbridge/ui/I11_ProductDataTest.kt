@@ -33,6 +33,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.droidbridge.ui.client.CapabilityRow
+import com.droidbridge.ui.client.CapabilityRowKey
+import com.droidbridge.ui.client.CapabilityRowState
+import com.droidbridge.ui.client.pending
+import com.droidbridge.ui.home.HomeUiState
+import com.droidbridge.ui.home.agentSummary
+import com.droidbridge.ui.home.strandedClearError
+import com.droidbridge.ui.product.mcp.RemoteReplies
+import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
+import com.droidbridge.ui.product.tasks.TaskSummary
 
 class I11_ProductDataTest {
     @Test
@@ -122,32 +132,65 @@ class I11_ProductDataTest {
 
     @Test
     fun the_one_agent_connection_row_names_every_connected_agent() {
-        // Local MCP and the ChatGPT tunnel are peers under the one entry; each connected one is named.
+        fun connected(vararg agents: ConnectedAgent) = AgentConnectionSummary(agents.toList(), unreadable = false)
+        // The ways are peers under the one entry; each connected one is named.
+        assertEquals(connected(ConnectedAgent.LocalMcp), HomeProjection.agentConnections(true, false, false))
+        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(false, true, false))
+        assertEquals(connected(ConnectedAgent.RemoteAccess), HomeProjection.agentConnections(false, false, true))
         assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Running, false, false),
+            connected(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt, ConnectedAgent.RemoteAccess),
+            HomeProjection.agentConnections(true, true, true),
         )
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Off, true, false),
-        )
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Running, true, false),
-        )
-        // Enabled but not running is not a live connection.
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = false), HomeProjection.agentConnections(HomeMcpRow.EnabledNotRunning, false, false))
+        assertEquals(connected(), HomeProjection.agentConnections(false, false, false))
         // A failed read hides nothing that was read, and only states unreadable when nothing is known up.
-        assertEquals(AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false), HomeProjection.agentConnections(HomeMcpRow.Off, true, true))
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(HomeMcpRow.Off, false, true))
+        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(null, true, null))
+        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(false, null, false))
+    }
+
+    @Test
+    fun a_connection_that_could_not_be_reread_no_longer_counts_as_connected() {
+        val off = HomeUiState(mcp = HomeMcpRow.Off, tunnel = TUNNEL_OFF, remote = REMOTE_OFF)
+        val running = off.copy(mcp = HomeMcpRow.Running)
+        assertEquals(listOf(ConnectedAgent.LocalMcp), running.agentSummary()?.connected)
+        // The Tasks are their own fact: without them the connection is still known.
+        assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(tasksFailed = true).agentSummary()?.connected)
+        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), running.copy(mcpFailed = true).agentSummary())
+        // Enabled but not running is not a live connection.
         assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.RemoteAccess), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Off, false, false, remoteRunning = true),
+            AgentConnectionSummary(emptyList(), unreadable = false),
+            off.copy(mcp = HomeMcpRow.EnabledNotRunning).agentSummary(),
         )
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt, ConnectedAgent.RemoteAccess), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Running, true, false, remoteRunning = true),
+        assertNull(HomeUiState().agentSummary())
+    }
+
+    @Test
+    fun a_task_that_ends_between_the_two_reads_is_listed_once_as_ended() {
+        fun task(id: String, state: String) = TaskSummary(id, state, "command", "run", "2026-12-19T00:00:00Z", null, null)
+        val tasks = HomeProjection.tasks(
+            active = listOf(task("a", "running"), task("b", "running")),
+            ended = listOf(task("b", "completed"), task("c", "completed")),
         )
+        assertEquals(1, tasks.activeCount)
+        assertEquals(listOf("a" to "running", "b" to "completed", "c" to "completed"), tasks.rows.map { it.taskId to it.state })
+    }
+
+    @Test
+    fun clearing_stranded_work_succeeds_only_on_a_reply_that_says_so() {
+        assertNull(strandedClearError("""{"cleared":2}"""))
+        assertEquals("STORE_UNAVAILABLE", strandedClearError("""{"code":"STORE_UNAVAILABLE"}"""))
+        assertEquals("INTERNAL_ERROR", strandedClearError("not json"))
+        assertEquals("CAPABILITY_UNAVAILABLE", strandedClearError(null))
+    }
+
+    @Test
+    fun a_row_without_a_step_to_offer_still_counts_as_not_in_order() {
+        val outdated = CapabilityRow(CapabilityRowKey.RootBackend, CapabilityRowState.UpdateRequired)
+        val rows = listOf(
+            CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Starting),
+            outdated,
+            CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeptByModule),
+        )
+        assertEquals(listOf(outdated), rows.pending())
     }
 
     @Test
@@ -265,4 +308,15 @@ class I11_ProductDataTest {
         startedAt = null, endedAt = null, executionClass = null, cancelRequested = cancelRequested,
         result = JsonPrimitive("x").takeIf { false }, error = null,
     )
+
+    private companion object {
+        val TUNNEL_OFF = requireNotNull(
+            TunnelSettingsReplies.settings(
+                """{"schema_version":1,"configured":false,"enabled":false,"state":"stopped","protocol_version":"2026-07-28"}""",
+            ),
+        )
+        val REMOTE_OFF = requireNotNull(
+            RemoteReplies.parse("""{"schema_version":1,"configured":false,"enabled":false,"state":"off","clients":[]}""").first,
+        )
+    }
 }

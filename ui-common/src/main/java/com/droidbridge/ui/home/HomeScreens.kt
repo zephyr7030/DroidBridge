@@ -54,7 +54,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.droidbridge.ui.R
-import com.droidbridge.ui.product.tasks.TaskSummary
 import com.droidbridge.ui.tasks.TaskRow
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.CapabilityRow
@@ -88,89 +87,104 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.droidbridge.ui.common.answer
+import com.droidbridge.ui.common.readIfFree
+import com.droidbridge.ui.product.home.HomeTasks
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
-/** The Home facts read from their owners; the Runtime status comes from the client snapshot. */
-data class HomeProjectionState(
-    val activeTaskCount: Int,
-    val mcp: HomeMcpRow,
-    /** Running work first, then the most recent Tasks that ended. */
-    val tasks: List<TaskSummary> = emptyList(),
-)
-
-/** Which agents are connected, once Home has read its projection; Home and Settings both show it. */
-fun HomeUiState.agentSummary(): AgentConnectionSummary? = projection?.let {
-    HomeProjection.agentConnections(
-        mcp = it.mcp,
-        tunnelRunning = tunnel?.state == TunnelRuntimeState.Running,
-        readFailed = mcpFailed || tunnelFailed || remoteFailed,
-        remoteRunning = remote?.state == "running",
-    )
-}
-
+/**
+ * The Home facts, each read from its own owner; the Runtime status comes from the client snapshot.
+ * A fact whose last read failed keeps its value beside the flag that says so.
+ */
 data class HomeUiState(
-    val projection: HomeProjectionState? = null,
-    val loadFailed: Boolean = false,
-    val refreshing: Boolean = false,
+    val mcp: HomeMcpRow? = null,
     val mcpFailed: Boolean = false,
-    /** The tunnel is the other connection way; the one agent-connection row states whether either is up. */
     val tunnel: TunnelSettingsView? = null,
     val tunnelFailed: Boolean = false,
     val remote: RemoteSettings? = null,
     val remoteFailed: Boolean = false,
+    val tasks: HomeTasks? = null,
+    val tasksFailed: Boolean = false,
+    val refreshing: Boolean = false,
     /** Executions a lost instance left running, when that authority has answered. */
     val strandedExecutions: Int? = null,
     val strandedReadFailed: Boolean = false,
     val clearingStranded: Boolean = false,
     /** The error token of the last clear that did not succeed. */
     val strandedClearError: String? = null,
+) {
+    /** Home has something to show once any connection or the Tasks have been read. */
+    val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || tasks != null
+    val loadFailed: Boolean get() = !loaded && mcpFailed && tasksFailed
+
+    /** Whether any connection is switched on, as last read. */
+    val connectionEnabled: Boolean
+        get() = tunnel?.enabled == true || remote?.enabled == true || (mcp != null && mcp != HomeMcpRow.Off)
+}
+
+/** Which agents are connected, once Home has read anything; Home and Settings both show it. */
+fun HomeUiState.agentSummary(): AgentConnectionSummary? = if (!loaded) null else HomeProjection.agentConnections(
+    mcp = mcp?.takeUnless { mcpFailed }?.let { it == HomeMcpRow.Running },
+    tunnel = tunnel?.takeUnless { tunnelFailed }?.let { it.state == TunnelRuntimeState.Running },
+    remote = remote?.takeUnless { remoteFailed }?.let { it.state == "running" },
 )
 
 class HomeViewModel(
     private val client: RuntimeConnection,
     private val tasks: TaskRepository,
 ) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = mutableState.asStateFlow()
 
     /** A [quiet] refresh keeps the page current without showing the refresh indicator. */
     fun refresh(quiet: Boolean = false) {
-        if (!quiet) mutableState.update { it.copy(refreshing = true) }
         viewModelScope.launch {
-            val active = async { tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) }
-            val ended = async { tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) }
-            val mcp = async { runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings) }
-            val tunnel = async { runCatching { client.tunnelSettings() }.getOrNull() }
-            val remote = async { runCatching { client.remoteSettings() }.getOrNull()?.let(RemoteReplies::parse)?.first }
-            val stranded = async { runCatching { client.strandedExecutions() }.getOrNull() }
-            val activeTasks = active.await() as? PublicResult.Success
-            val endedTasks = ended.await() as? PublicResult.Success
-            val settings = mcp.await()
-            val tunnelSettings = tunnel.await()?.let(TunnelSettingsReplies::settings)
-            val remoteSettings = remote.await()
-            val strandedExecutions = stranded.await()?.coerceAtLeast(0)
-            mutableState.update { current ->
-                val tunnelFacts = current.copy(
-                    tunnel = tunnelSettings ?: current.tunnel,
-                    tunnelFailed = tunnelSettings == null,
-                    remote = remoteSettings ?: current.remote,
-                    remoteFailed = remoteSettings == null,
-                    strandedExecutions = strandedExecutions ?: current.strandedExecutions,
-                    strandedReadFailed = strandedExecutions == null,
-                )
-                if (activeTasks == null || endedTasks == null || settings == null) {
-                    tunnelFacts.copy(refreshing = false, loadFailed = current.projection == null)
-                } else {
-                    tunnelFacts.copy(
-                        projection = HomeProjectionState(
-                            activeTaskCount = activeTasks.value.size,
-                            mcp = HomeProjection.mcpRow(settings),
-                            tasks = activeTasks.value + endedTasks.value,
-                        ),
-                        loadFailed = false,
-                        refreshing = false,
-                    )
-                }
+            if (quiet) {
+                requests.readIfFree { read() }
+            } else {
+                mutableState.update { it.copy(refreshing = true) }
+                requests.withLock { read() }
+                mutableState.update { it.copy(refreshing = false) }
             }
+        }
+    }
+
+    private suspend fun read() = coroutineScope {
+        val taskRows = async {
+            val active = tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) as? PublicResult.Success
+            val ended = tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) as? PublicResult.Success
+            if (active == null || ended == null) null else HomeProjection.tasks(active.value, ended.value)
+        }
+        val mcp = async { answer { client.mcpSettings() }?.let(McpSettingsReplies::settings) }
+        val tunnel = async { answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings) }
+        val remote = async { answer { client.remoteSettings() }?.let(RemoteReplies::parse)?.first }
+        // The App answers a store it could not read with a negative count.
+        val stranded = async { answer { client.strandedExecutions() }?.takeIf { it >= 0 } }
+        val rows = taskRows.await()
+        val mcpRow = mcp.await()?.let(HomeProjection::mcpRow)
+        val tunnelSettings = tunnel.await()
+        val remoteSettings = remote.await()
+        val strandedExecutions = stranded.await()
+        mutableState.update { current ->
+            current.copy(
+                mcp = mcpRow ?: current.mcp,
+                mcpFailed = mcpRow == null,
+                tunnel = tunnelSettings ?: current.tunnel,
+                tunnelFailed = tunnelSettings == null,
+                remote = remoteSettings ?: current.remote,
+                remoteFailed = remoteSettings == null,
+                tasks = rows ?: current.tasks,
+                tasksFailed = rows == null,
+                strandedExecutions = strandedExecutions ?: current.strandedExecutions,
+                strandedReadFailed = strandedExecutions == null,
+            )
         }
     }
 
@@ -178,16 +192,22 @@ class HomeViewModel(
     fun clearStrandedExecutions() {
         mutableState.update { it.copy(clearingStranded = true, strandedClearError = null) }
         viewModelScope.launch {
-            val reply = runCatching { client.clearStrandedExecutions() }
-            val error = reply.fold(
-                { runCatching { org.json.JSONObject(it) }.getOrNull()?.takeIf { json -> !json.has("cleared") }?.optString("code", "INTERNAL_ERROR") },
-                { "CAPABILITY_UNAVAILABLE" },
-            )
-            client.recheck()
-            mutableState.update { it.copy(clearingStranded = false, strandedClearError = error) }
-            refresh(quiet = true)
+            requests.withLock {
+                val reply = answer { client.clearStrandedExecutions() }
+                mutableState.update { it.copy(clearingStranded = false, strandedClearError = strandedClearError(reply)) }
+                client.recheck()
+                read()
+            }
         }
     }
+}
+
+/** Null only for a reply that says what was cleared; [reply] is null when none arrived. */
+internal fun strandedClearError(reply: String?): String? {
+    if (reply == null) return "CAPABILITY_UNAVAILABLE"
+    val facts = runCatching { Json.parseToJsonElement(reply) as? JsonObject }.getOrNull()
+    if (facts != null && "cleared" in facts) return null
+    return (facts?.get("code") as? JsonPrimitive)?.contentOrNull ?: "INTERNAL_ERROR"
 }
 
 enum class HomeDestination { Diagnostics, Capabilities, AgentConnections, Updates }
@@ -214,7 +234,7 @@ fun HomeRoute(
             while (true) {
                 // A Runtime that is still starting answers nothing yet, so the first read is
                 // retried quickly and the page settles as soon as the Runtime is up.
-                delay(if (state.projection == null) HOME_STARTUP_POLL_MILLIS else HOME_POLL_MILLIS)
+                delay(if (state.loaded) HOME_POLL_MILLIS else HOME_STARTUP_POLL_MILLIS)
                 viewModel.refresh(quiet = true)
             }
         }
@@ -236,11 +256,10 @@ fun HomeRoute(
                         Text(stringResource(R.string.app_name), modifier = Modifier.padding(start = 12.dp))
                     }
                 },
-                actions = { if (showsRefresh(state.projection != null, state.refreshing)) RefreshIndicator("home") },
+                actions = { if (showsRefresh(state.loaded, state.refreshing)) RefreshIndicator("home") },
             )
         },
     ) { padding ->
-        val projection = state.projection
         Box(Modifier.fillMaxSize().padding(padding)) {
             // A daemon that refuses to start leaves Home unreadable, which is exactly when the
             // recovery has to be reachable, so the card also stands above the error and loading states.
@@ -252,7 +271,7 @@ fun HomeRoute(
                 !startupGracePassed
             val showStranded = (state.strandedExecutions ?: 0) > 0 && !runtimeReady
             val showStrandedReadError = state.strandedReadFailed && !runtimeReady && !starting
-            when (routeContent(projection != null, state.loadFailed && !starting)) {
+            when (routeContent(state.loaded, state.loadFailed && !starting)) {
                 RouteContent.Error, RouteContent.Loading -> Column(
                     Modifier.fillMaxSize().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -264,7 +283,7 @@ fun HomeRoute(
                         StrandedReadErrorCard { viewModel.refresh() }
                     }
                     Box(Modifier.weight(1f)) {
-                        if (projection == null && state.loadFailed && !starting) {
+                        if (state.loadFailed && !starting) {
                             RouteError("home") { viewModel.refresh() }
                         } else {
                             RouteLoading("home")
@@ -273,7 +292,7 @@ fun HomeRoute(
                 }
                 RouteContent.Empty, RouteContent.Content ->
                     HomeContent(
-                        requireNotNull(projection), state, clientState, attention, checking, onCapabilityAction,
+                        state, clientState, attention, checking, onCapabilityAction,
                         newerVersionAvailable, open, viewModel::clearStrandedExecutions,
                         { viewModel.refresh() }, openTask,
                     )
@@ -284,7 +303,6 @@ fun HomeRoute(
 
 @Composable
 private fun HomeContent(
-    projection: HomeProjectionState,
     state: HomeUiState,
     clientState: ClientState,
     attention: List<CapabilityRow>,
@@ -358,17 +376,21 @@ private fun HomeContent(
                 }
             }
         }
+        val tasks = state.tasks
         item(key = "tasks:title") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(R.string.nav_tasks)
-                if (projection.activeTaskCount > 0) {
+                if (tasks != null && !state.tasksFailed && tasks.activeCount > 0) {
                     Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:tasks:badge")) {
-                        Text(HomeProjection.countLabel(projection.activeTaskCount, HomeProjection.TASK_PAGE_LIMIT))
+                        Text(HomeProjection.countLabel(tasks.activeCount, HomeProjection.TASK_PAGE_LIMIT))
                     }
                 }
             }
         }
-        if (projection.tasks.isEmpty()) {
+        if (state.tasksFailed) {
+            item(key = "tasks:error") { GroupCard { RouteError("home:tasks", retry = null) } }
+        }
+        if (tasks != null && tasks.rows.isEmpty() && !state.tasksFailed) {
             item(key = "tasks:empty") {
                 GroupCard {
                     ListItem(
@@ -378,10 +400,10 @@ private fun HomeContent(
                     )
                 }
             }
-        } else {
+        } else if (!tasks?.rows.isNullOrEmpty()) {
             item(key = "tasks") {
                 GroupCard {
-                    projection.tasks.forEach { task -> TaskRow(task, transparent) { openTask(task.taskId) } }
+                    tasks.rows.forEach { task -> TaskRow(task, transparent) { openTask(task.taskId) } }
                 }
             }
         }
@@ -473,7 +495,7 @@ private fun StrandedReadErrorCard(retry: () -> Unit) {
 }
 
 private const val HOME_POLL_MILLIS = 5_000L
-/** While Home has no projection yet, the Runtime is most likely still starting. */
+/** While Home has read nothing yet, the Runtime is most likely still starting. */
 private const val HOME_STARTUP_POLL_MILLIS = 1_000L
 private const val HOME_STARTUP_GRACE_MILLIS = 30_000L
 

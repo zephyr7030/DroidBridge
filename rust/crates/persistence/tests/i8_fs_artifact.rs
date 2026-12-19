@@ -179,7 +179,7 @@ fn i8_cmd_synchronous_artifact_publication_records_only_the_request_owner() {
                 },
             },
             route: StoredRoute::Command { run_as: RunAs::App },
-            payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
+            payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()).into(),
             result: None,
             error: None,
             reserved_bytes: RESERVE_FLOOR_BYTES,

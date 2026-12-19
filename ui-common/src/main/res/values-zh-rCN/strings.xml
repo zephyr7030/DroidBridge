@@ -4,6 +4,8 @@
     <string name="about_android_support">支持 Android 13-17</string>
     <string name="about_licenses">开源许可</string>
     <string name="about_mcp_protocol_version">MCP 协议版本</string>
+    <string name="automation_run_pending">等待开始…</string>
+    <string name="run_as_not_here">这个版本不能以 %1$s 身份执行，运行时会失败</string>
     <string name="settings_support">支持卓爱桥</string>
     <string name="settings_support_summary">在 Ko-fi 上请开发者喝杯咖啡</string>
     <string name="about_repository">代码仓库</string>
@@ -77,7 +79,8 @@
     <string name="cap_exact_schedules_title">精确定时</string>
     <string name="cap_local_network_title">本地网络</string>
     <string name="cap_notification_access_title">通知访问权限</string>
-    <string name="cap_app_launch_title">后台打开应用（显示在其他应用上层）</string>
+    <string name="cap_second_screen_title">副屏（显示在其他应用上层）</string>
+    <string name="cap_app_launch_title">副屏与后台打开应用（显示在其他应用上层）</string>
     <string name="cap_recents_lock_title">在最近任务中锁定</string>
     <string name="cap_root_backend_title">Root 后端</string>
     <string name="cap_runtime_title">DroidBridge 运行环境</string>
@@ -118,7 +121,7 @@
     <string name="dialog_reset_host_title">将运行时宿主重置为 APK？</string>
     <string name="dialog_reset_mcp_body">当前本地 MCP 令牌将立即失效，运行时数据不受影响。</string>
     <string name="dialog_reset_mcp_title">重置本地 MCP 凭据？</string>
-    <string name="dialog_reset_runtime_body">任务、自动化、制品与运行时状态将被删除，本地 MCP 凭据和已安装模块数据不受影响。</string>
+    <string name="dialog_reset_runtime_body">任务、自动化、制品与运行时状态将被删除。远程连接的设置和授权也会清除，已连接的智能体需要重新授权。本地 MCP 凭据和已安装模块数据不受影响。</string>
     <string name="dialog_reset_runtime_title">重置运行时数据？</string>
     <string name="dialog_rotate_token_body">当前令牌将立即失效。</string>
     <string name="dialog_rotate_token_title">重新生成访问令牌？</string>
@@ -231,6 +234,7 @@
     <string name="shizuku_state_not_installed">未安装</string>
     <string name="shizuku_state_not_running">未运行</string>
     <string name="snackbar_bulk_delete_result">已删除 %1$d 项；%2$d 项失败。</string>
+    <string name="snackbar_run_not_started">30 秒内没有开始运行，请稍后再试</string>
     <string name="snackbar_run_started">已开始运行</string>
     <string name="snackbar_setup_prompt_copied">安装提示词已复制</string>
     <string name="snackbar_token_copied">访问令牌已复制</string>
@@ -240,6 +244,7 @@
     <string name="state_confirmed">已确认</string>
     <string name="state_conflict">存在冲突</string>
     <string name="state_error">错误</string>
+    <string name="state_keep_alive_waiting">已开启，但还没有生效（至少要开启一种智能体连接）</string>
     <string name="state_kept_by_module">由 Root 模块保持</string>
     <string name="state_kept_by_shizuku">被停止后（包括手动停止）由 Shizuku 唤醒（重启手机后需重新激活 Shizuku）</string>
     <string name="state_keep_alive_off">已关闭：DroidBridge 被停止后，Shizuku 不再唤醒它</string>
@@ -261,6 +266,7 @@
     <string name="step_command">运行命令：%1$s</string>
     <string name="step_continue">失败也继续</string>
     <string name="step_copy">复制“%1$s”</string>
+    <string name="step_find">按“%1$s”查找，最多等 %2$d 秒</string>
     <string name="step_if">如果%1$s</string>
     <string name="step_key_back">按返回键</string>
     <string name="step_key_enter">按回车键</string>
@@ -276,11 +282,14 @@
     <string name="step_long_press">长按“%1$s”</string>
     <string name="step_open_app">打开 %1$s</string>
     <string name="step_otherwise">否则</string>
+    <string name="step_repeat_delay">每次间隔 %1$d 毫秒</string>
+    <string name="step_run_as">以 %1$s 身份执行</string>
     <string name="step_set_state">记录 %1$s = %2$s</string>
     <string name="step_tap">点击“%1$s”</string>
     <string name="step_type_focused">输入“%1$s”</string>
     <string name="step_type_into">在“%1$s”里输入“%2$s”</string>
     <string name="step_wait">等待 %1$d 秒</string>
+    <string name="step_wait_millis">等待 %1$d 毫秒</string>
     <string name="stranded_action">清除并恢复</string>
     <string name="stranded_body">有请求在执行中被中断，清除后才能启动</string>
     <string name="stranded_confirm_body">被中断请求的结果会丢失，其他数据不受影响</string>
@@ -341,6 +350,7 @@
     <string name="trigger_network_wifi">连上 Wi-Fi 时</string>
     <string name="trigger_once">%1$s 运行一次</string>
     <string name="trigger_started">卓爱桥启动时</string>
+    <string name="trigger_starts">从 %1$s 开始</string>
     <string name="trigger_weekly">每%1$s %2$s</string>
     <string name="tunnel_api_key">Runtime API Key</string>
     <string name="tunnel_api_key_storage">保存后会加密存储在此设备上，之后无法再次显示。OpenAI 也只在创建时显示一次 Key，丢失后请到 API Keys 页新建一个，再点「更换凭据」。</string>
@@ -445,7 +455,7 @@
     <string name="remote_tailscale_funnel_body">当前设备已登录 Tailscale，但尚未开启 HTTPS 证书或 Funnel。打开 DNS 页面后请滑到页面最底部点击「Enable HTTPS」，再按提示开启 Funnel；完成后返回应用即可自动上线。</string>
     <string name="remote_tailscale_funnel_direct_body">当前设备已登录 Tailscale，但尚未开启 Funnel。点击下方按钮打开 Tailscale 专属开启页，直接点击页面中的「Enable Funnel」（如提示需先启用 HTTPS，按页内按钮一并确认），完成后返回本页会自动上线。</string>
     <string name="remote_tailscale_funnel_title">需要在 Tailscale 开启 Funnel</string>
-    <string name="remote_tailscale_login_body">在浏览器中打开 Tailscale 登录页并授权此设备，完成后返回应用即可自动获取连接地址。</string>
+    <string name="remote_tailscale_login_body">在浏览器中打开 Tailscale 登录页并授权此设备，完成后返回应用即可自动获取连接地址。这只影响通过 Tailscale 连接的智能体；ChatGPT 安全隧道是另一条连接，不受影响。</string>
     <string name="remote_tailscale_login_button">登录 Tailscale</string>
     <string name="remote_tailscale_login_title">登录 Tailscale 账号</string>
     <string name="remote_tailscale_open_admin">打开 Tailscale DNS 设置</string>
@@ -467,7 +477,7 @@
     <string name="remote_step_add">第 1 步 · 添加到智能体</string>
     <string name="remote_step_pair">第 2 步 · 在授权页输入配对码</string>
     <string name="remote_agent_path_claude">探索 → 插件 → 添加 → 添加自定义连接器</string>
-    <string name="remote_agent_path_gemini">更多 → 自定义 → 关联应用 → + 自定义，粘贴网址后点「下一步」</string>
+    <string name="remote_agent_path_gemini">在电脑浏览器打开 Gemini 网页版，或把手机浏览器标识（UA）设为桌面标识：更多 → 自定义 → 关联应用 → + 自定义，粘贴网址后点「下一步」</string>
     <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path，打开该文件加到 mcpServers 里，再点 Authenticate</string>
     <string name="remote_agent_path_claude_code">在终端运行，再在会话里用 /mcp 登录</string>
     <string name="remote_agent_path_codex">在终端运行，第二条命令会打开登录页</string>
@@ -476,4 +486,17 @@
     <string name="remote_agent_value_command">终端命令</string>
     <string name="remote_agent_value_config">配置</string>
     <string name="remote_external_target">隧道指向 %1$s，不要改写 Host 请求头。</string>
+    <string name="second_screen_title">副屏</string>
+    <string name="second_screen_picture">副屏的实时画面</string>
+    <string name="second_screen_take">移到主屏</string>
+    <string name="second_screen_stop">终止对话</string>
+    <string name="second_screen_done">操作完成</string>
+    <string name="second_screen_turn">%1$s，然后点击“操作完成”</string>
+    <string name="second_screen_last_turn">%1$s，然后点击“操作完成”，应用会随之关闭</string>
+    <string name="second_screen_last_turn_told">%1$s，应用会随之关闭</string>
+    <string name="second_screen_turn_default">请在主屏操作</string>
+    <string name="second_screen_returned">已交还给 AI。如果它没有继续，请回到对话里说“继续”</string>
+    <string name="second_screen_empty">等待 AI 打开应用</string>
+    <string name="second_screen_hide">隐藏到侧边</string>
+    <string name="second_screen_show">显示副屏小窗</string>
 </resources>

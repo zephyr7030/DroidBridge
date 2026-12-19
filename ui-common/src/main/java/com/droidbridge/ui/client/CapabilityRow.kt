@@ -10,6 +10,7 @@ enum class CapabilityRowKey {
     Accessibility,
     /** Starting other apps while DroidBridge is in the background, which Shizuku also covers. */
     AppLaunch,
+    SecondScreenWindow,
     ScreenCapture,
     BackgroundKeeper,
     BatteryOptimization,
@@ -35,6 +36,8 @@ enum class CapabilityRowState {
     Unknown,
     KeptByModule,
     KeptByShizuku,
+    /** Keep-alive is on, but nothing is kept alive yet. */
+    KeepAliveWaiting,
     /** The user turned Shizuku keep-alive off. */
     KeepAliveOff,
     NotConfirmed,
@@ -74,13 +77,17 @@ val settledCapabilityStates = setOf(
     CapabilityRowState.Active,
     CapabilityRowState.KeptByModule,
     CapabilityRowState.KeptByShizuku,
+    CapabilityRowState.KeepAliveWaiting,
     CapabilityRowState.KeepAliveOff,
     CapabilityRowState.Confirmed,
 )
 
-/** The rows that still ask the user for a step. */
+/** A row in one of these states is still being determined; it asks for nothing yet and is not done. */
+val checkingCapabilityStates = setOf(CapabilityRowState.Starting, CapabilityRowState.Connecting)
+
+/** The rows that are not in order, whether or not this page offers the step that would settle them. */
 fun List<CapabilityRow>.pending(): List<CapabilityRow> =
-    filter { it.action != null && it.state !in settledCapabilityStates }
+    filter { it.state !in settledCapabilityStates && it.state !in checkingCapabilityStates }
 
 /**
  * How the user chose to let DroidBridge act on this phone, picked once during first setup. It

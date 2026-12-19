@@ -248,16 +248,17 @@ class I8_AndroidCoreTest {
     fun taskActivityRelayRejectsStaleCountsAndReplaysTruthAfterServiceRecreation() {
         val seen = mutableListOf<Long>()
         NativeAndroidExecutionDispatcher.installTaskActivitySink(seen::add)
-        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 2, Long.MAX_VALUE - 2)
-        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 2, Long.MAX_VALUE - 1)
-        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 1, Long.MAX_VALUE - 3)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 1, 2, Long.MAX_VALUE - 2)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 1, 2, Long.MAX_VALUE - 1)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 1, 1, Long.MAX_VALUE - 3)
         NativeAndroidExecutionDispatcher.installTaskActivitySink(null)
-        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 0, Long.MAX_VALUE)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 1, 0, Long.MAX_VALUE)
         NativeAndroidExecutionDispatcher.installTaskActivitySink(seen::add)
-        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-b", 3, 1)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-a", 2, 1, 1)
+        NativeAndroidExecutionDispatcher.taskActivityChanged("epoch-b", 1, 3, 1)
         NativeAndroidExecutionDispatcher.installTaskActivitySink(null)
 
-        assertEquals(listOf(2L, 0L, 3L), seen)
+        assertEquals(listOf(2L, 0L, 1L, 3L), seen)
     }
 
 }

@@ -554,6 +554,9 @@ mod magisk_host;
 mod recycle;
 
 #[cfg(unix)]
+mod second_screen;
+
+#[cfg(unix)]
 mod ingress;
 
 #[cfg(unix)]

@@ -103,7 +103,19 @@
       "tool": "visual"
     },
     {
+      "action": "sequence",
+      "automation_compatible": false,
+      "capability_requirement": "dynamic",
+      "tool": "visual"
+    },
+    {
       "action": "lease",
+      "automation_compatible": false,
+      "capability_requirement": "dynamic",
+      "tool": "visual"
+    },
+    {
+      "action": "second_screen",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
       "tool": "visual"
@@ -274,7 +286,8 @@
       "result.android.intent"
     ],
     "android.launch": [
-      "result.android.launch"
+      "result.android.launch",
+      "result.visual.second_screen"
     ],
     "android.notification": [
       "result.android.notification"
@@ -368,6 +381,12 @@
     ],
     "visual.observe": [
       "result.visual.observe"
+    ],
+    "visual.second_screen": [
+      "result.visual.second_screen"
+    ],
+    "visual.sequence": [
+      "result.visual.sequence"
     ],
     "visual.view": [
       "result.visual.view"

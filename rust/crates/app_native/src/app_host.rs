@@ -22,10 +22,7 @@ use runtime::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 #[derive(Clone)]
@@ -100,11 +97,9 @@ impl HostControlPort for AppHostControl {
     }
 
     fn task_activity_changed(&self, active_tasks: usize, canonical_revision: u64) {
-        if let Err(error) = crate::publish_task_activity(
-            active_tasks,
-            canonical_revision,
-            &self.lease.live().runtime_epoch,
-        ) {
+        if let Err(error) =
+            crate::publish_task_activity(active_tasks, canonical_revision, self.lease.live())
+        {
             eprintln!(
                 "DroidBridge task activity projection failed: {:?}",
                 error.code
@@ -286,11 +281,7 @@ fn activate_app_host(
             )
         })
         .count();
-    crate::publish_task_activity(
-        active_tasks,
-        committed.store_revision,
-        &lease.live().runtime_epoch,
-    )?;
+    crate::publish_task_activity(active_tasks, committed.store_revision, lease.live())?;
     publish_ready_host(
         slot,
         base,
@@ -329,6 +320,10 @@ fn publish_ready_host(
         AndroidFrameworkFilesystemDispatcher,
         runtime.capability_port(runtime_instance_id.clone()),
     ));
+    // A durable S-UPD-002 maintenance record keeps business admission closed across restarts.
+    if base.join(crate::UPDATE_MAINTENANCE_RECORD).exists() {
+        async_runtime.block_on(core.close_admission(|| Ok(())))?;
+    }
     spawn_automation_scheduler(
         &async_runtime,
         core.clone(),
@@ -340,8 +335,6 @@ fn publish_ready_host(
             runtime_instance_id: runtime_instance_id.clone(),
         },
     );
-    // A durable S-UPD-002 maintenance record keeps business admission closed across restarts.
-    let admission_open = !base.join(crate::UPDATE_MAINTENANCE_RECORD).exists();
     *slot = Some(Arc::new(NativeHost {
         base,
         store,
@@ -353,7 +346,6 @@ fn publish_ready_host(
         boot_id,
         runtime_instance_id: runtime_instance_id.clone(),
         product_version,
-        admission_open: AtomicBool::new(admission_open),
         automation_wake,
     }));
     Ok(StartResult {
@@ -371,7 +363,7 @@ fn existing_host_result(host: &NativeHost) -> Result<StartResult, DomainError> {
         .capability_port(host.runtime_instance_id.clone())
         .current()?;
     if crate::guard::is_quarantined()
-        || !host.admission_open.load(Ordering::SeqCst)
+        || !host.core.admission_open()
         || capability.context.readiness != RuntimeReadiness::Ready
     {
         return Err(DomainError::new(

@@ -35,12 +35,22 @@
   Tailscale (no domain of your own needed) or your own HTTPS tunnel, each approved on the phone with
   a one-time pairing code. ChatGPT connects through OpenAI's official Secure MCP Tunnel, with no open
   port and no relay of ours in between.
+- **You keep your phone.** With Shizuku or root, an agent works on a second screen while you go on
+  using your own. A small floating window shows what it is doing; stop it or take the app over any
+  time.
 - **Runs on the phone.** The MCP server and everything it drives live on the device. A computer and
   ADB are only needed if you want an agent on a computer.
 - **Automation that outlives the conversation.** Ask once; the phone keeps doing it on a schedule or
   on events. The root edition does it from a backend that starts at boot, with no app involved.
 - **Exactly the access you grant.** No extra remote permission layer, no telemetry, open source
   (Apache-2.0).
+
+| On a second screen | With one command |
+|:---:|:---:|
+| <img src=".github/assets/demo/second-screen.gif" alt="Gemini adds an alarm in the clock app, shown in a small floating window over the chat" width="270"> | <img src=".github/assets/demo/command.gif" alt="Gemini adds the same alarm with one command" width="270"> |
+| Asked to work by sight, Gemini sets a 7:30 alarm in the clock app while the chat stays open. | Left to choose, it sets the same alarm without opening anything. |
+
+<p align="center"><sub>Gemini on the same phone, at original speed with the waiting cut out.</sub></p>
 
 ## How agents connect
 
@@ -57,7 +67,7 @@ Three ways to connect, side by side:
 | Tool | What it covers |
 |---|---|
 | `context` | DroidBridge status and capabilities, the tool catalog, the newest signed release, and the App's fault records (`diagnostics`) for reporting a problem |
-| `visual` | Observe the screen (image and UI hierarchy), tap, long-press, swipe, type text, press keys and key combinations; hold typed input to the app that was observed, and take exclusive use of screen input with a lease |
+| `visual` | Observe the screen (image and UI hierarchy), tap, long-press, swipe, type text, press keys and key combinations, one at a time or up to 30 in one call; work on a second screen and hand an app over to you; hold typed input to the app that was observed, and take exclusive use of screen input with a lease |
 | `android` | Inspect packages, launch apps and intents, clipboard, notifications |
 | `filesystem` | Inspect, read, write, edit, move, delete, archive (ZIP) and download files |
 | `command` | Run shell commands as the app or shell (Shizuku) identity, or as root in the root edition |
@@ -121,6 +131,7 @@ on port 8766.
 |---|---|---|---|
 | Screen observe / tap / type | Accessibility service | Observe/tap; typing uses Accessibility | ✓ |
 | Screen capture | Screen-capture consent | ✓ | ✓ |
+| Second screen | — | ✓ | ✓ |
 | Notifications | Notification access | Notification access | ✓ |
 | Shell commands | App identity | App and shell identity (or root if Shizuku runs as root) | Root identity |
 | Network capture / injection | — | — | ✓ |
@@ -190,7 +201,8 @@ on **Local MCP**.
 3. **Step 1 · Add it to your agent**: pick your agent on the page (Claude, Gemini, Antigravity,
    Claude Code, Codex or Other). It shows where to add the connector in that agent and the values
    to copy: the connector address (`https://<device>.<tailnet>.ts.net/mcp`), or the terminal command
-   for Claude Code and Codex.
+   for Claude Code and Codex. For Gemini, use its website in a computer browser, or in a
+   phone browser set to a desktop user agent.
 4. **Step 2 · Enter the pairing code on its sign-in page**: tap **Get pairing code** and enter the
    one-time 6-digit code (valid for 10 minutes) when the agent opens the authorization page.
 
@@ -286,7 +298,8 @@ Bugs are best filed as [GitHub issues](https://github.com/zephyr7030/DroidBridge
 Thanks to **Mike** ([@mikex8593-ai](https://github.com/mikex8593-ai)) for patient, detailed device
 testing and reports on a Pixel, a Fold and a Chromebook. They led to the fix for expired request records
 that made the store unwritable, the fix for tasks left running after a store write failure, the review
-that found the MCP concurrency bug, the x86_64 build ChromeOS needs, and the update failure diagnostics.
+that found the MCP concurrency bug, the x86_64 build ChromeOS needs, the update failure diagnostics, and
+faster screenshots.
 
 ## Support the project
 

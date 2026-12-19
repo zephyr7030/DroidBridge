@@ -14,6 +14,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import com.droidbridge.secondscreen.rgbaBitmap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -366,28 +367,8 @@ private fun Image.toBitmap(width: Int, height: Int): Bitmap {
     if (width <= 0 || height <= 0 || width.toLong() * height * 4 > MAX_PROJECTION_RAW_BYTES) {
         throw AndroidExecutionException("RESOURCE_LIMIT")
     }
-    val plane = planes.singleOrNull() ?: throw AndroidExecutionException("IO_ERROR")
-    if (plane.pixelStride != 4 || plane.rowStride < width * 4) {
-        throw AndroidExecutionException("IO_ERROR")
-    }
-    val source = plane.buffer.duplicate()
-    val start = source.position()
-    val required = start.toLong() + (height - 1L) * plane.rowStride + width.toLong() * 4
-    if (required > source.limit()) throw AndroidExecutionException("IO_ERROR")
-    val pixels = IntArray(width * height)
-    for (y in 0 until height) {
-        val row = start + y * plane.rowStride
-        for (x in 0 until width) {
-            val offset = row + x * plane.pixelStride
-            val red = source.get(offset).toInt() and 0xff
-            val green = source.get(offset + 1).toInt() and 0xff
-            val blue = source.get(offset + 2).toInt() and 0xff
-            val alpha = source.get(offset + 3).toInt() and 0xff
-            pixels[y * width + x] =
-                (alpha shl 24) or (red shl 16) or (green shl 8) or blue
-        }
-    }
-    return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    if (this.width < width || this.height != height) throw AndroidExecutionException("IO_ERROR")
+    return rgbaBitmap(width) ?: throw AndroidExecutionException("IO_ERROR")
 }
 
 private fun JsonObject.expectedProjectionDisplay(): VisualDisplaySnapshot {

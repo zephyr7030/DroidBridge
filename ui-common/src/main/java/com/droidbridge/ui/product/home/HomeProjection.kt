@@ -2,8 +2,12 @@ package com.droidbridge.ui.product.home
 
 import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsView
+import com.droidbridge.ui.product.tasks.TaskSummary
 
 enum class HomeMcpRow { Off, Running, EnabledNotRunning }
+
+/** The Tasks Home lists: running work first, then the most recent ones that ended. */
+data class HomeTasks(val activeCount: Int, val rows: List<TaskSummary>)
 
 /** An agent a live connection serves; the declaration order is the display order. */
 enum class ConnectedAgent { LocalMcp, ChatGpt, RemoteAccess }
@@ -38,6 +42,16 @@ object HomeProjection {
     fun countLabel(count: Int, pageLimit: Int): String =
         if (count >= pageLimit) "$pageLimit+" else count.toString()
 
+    /**
+     * [active] is read before [ended], so a Task that ends in between is in both lists, never in
+     * neither, and its ended row is the newer one.
+     */
+    fun tasks(active: List<TaskSummary>, ended: List<TaskSummary>): HomeTasks {
+        val endedIds = ended.mapTo(HashSet(), TaskSummary::taskId)
+        val running = active.filter { it.taskId !in endedIds }
+        return HomeTasks(running.size, running + ended)
+    }
+
     fun mcpRow(settings: McpSettingsView): HomeMcpRow = when {
         !settings.enabled -> HomeMcpRow.Off
         settings.listener == McpListenerState.Running -> HomeMcpRow.Running
@@ -46,20 +60,17 @@ object HomeProjection {
 
     /**
      * The one agent-connection entry: Local MCP, the ChatGPT tunnel and remote access are peers
-     * under it, so it names each one that is connected. A failed read hides nothing that was read.
+     * under it, so it names each one its last read found connected. Null is a read that failed or
+     * has not answered, which hides nothing the others answered.
      */
-    fun agentConnections(
-        mcp: HomeMcpRow,
-        tunnelRunning: Boolean,
-        readFailed: Boolean,
-        remoteRunning: Boolean = false,
-    ): AgentConnectionSummary {
+    fun agentConnections(mcp: Boolean?, tunnel: Boolean?, remote: Boolean?): AgentConnectionSummary {
         val connected = buildList {
-            if (mcp == HomeMcpRow.Running) add(ConnectedAgent.LocalMcp)
-            if (tunnelRunning) add(ConnectedAgent.ChatGpt)
-            if (remoteRunning) add(ConnectedAgent.RemoteAccess)
+            if (mcp == true) add(ConnectedAgent.LocalMcp)
+            if (tunnel == true) add(ConnectedAgent.ChatGpt)
+            if (remote == true) add(ConnectedAgent.RemoteAccess)
         }
-        return AgentConnectionSummary(connected, unreadable = readFailed && connected.isEmpty())
+        val unread = mcp == null || tunnel == null || remote == null
+        return AgentConnectionSummary(connected, unreadable = unread && connected.isEmpty())
     }
 
     /**

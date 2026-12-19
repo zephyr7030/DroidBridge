@@ -146,6 +146,7 @@ pub enum VisualRoute {
     KeyInput,
     FocusedText,
     AccessibilityNode,
+    SecondScreen,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,6 +162,7 @@ pub enum AndroidRoute {
     PackageList,
     PackageForceStop,
     LaunchOrIntent,
+    ClipboardRead,
     Clipboard,
     Notification,
 }
@@ -356,7 +358,10 @@ pub fn resolve_executor(
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::FocusedText)) => {
             vec![(facts.accessibility, Provider::Accessibility)]
         }
-        (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::KeyInput)) => {
+        (
+            RuntimeHost::ApkRuntime,
+            ExecutorRequest::Visual(VisualRoute::KeyInput | VisualRoute::SecondScreen),
+        ) => {
             vec![(facts.shizuku, Provider::Shizuku)]
         }
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::AccessibilityNode)) => {
@@ -373,7 +378,10 @@ pub fn resolve_executor(
         (RuntimeHost::MagiskBackend, ExecutorRequest::Android(AndroidRoute::LaunchOrIntent)) => {
             vec![(facts.magisk_launch, Provider::MagiskFramework)]
         }
-        (RuntimeHost::MagiskBackend, ExecutorRequest::Android(AndroidRoute::Clipboard)) => {
+        (
+            RuntimeHost::MagiskBackend,
+            ExecutorRequest::Android(AndroidRoute::ClipboardRead | AndroidRoute::Clipboard),
+        ) => {
             vec![(facts.magisk_clipboard, Provider::MagiskFramework)]
         }
         (RuntimeHost::MagiskBackend, ExecutorRequest::Android(AndroidRoute::Notification)) => {
@@ -402,6 +410,11 @@ pub fn resolve_executor(
         // Android lets the shell identity start activities from the background; the app itself
         // only while it holds one of the platform's exemptions.
         (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::LaunchOrIntent)) => vec![
+            (facts.shizuku, Provider::Shizuku),
+            (facts.app_framework, Provider::AppFramework),
+        ],
+        // Android hides the clipboard from an app in the background, but not from the shell identity.
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::ClipboardRead)) => vec![
             (facts.shizuku, Provider::Shizuku),
             (facts.app_framework, Provider::AppFramework),
         ],

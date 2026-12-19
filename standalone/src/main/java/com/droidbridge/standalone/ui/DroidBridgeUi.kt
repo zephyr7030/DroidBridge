@@ -112,7 +112,6 @@ import com.droidbridge.standalone.client.SetupSteps
 import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
-import com.droidbridge.ui.product.home.HomeMcpRow
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
@@ -157,6 +156,8 @@ import com.droidbridge.standalone.ui.onboarding.SetupChoiceRoute
 import com.droidbridge.standalone.ui.updates.UpdatesRoute
 import com.droidbridge.standalone.ui.updates.UpdatesViewModel
 import kotlinx.serialization.Serializable
+import com.droidbridge.ui.client.checkingCapabilityStates
+import com.droidbridge.ui.common.KeepCurrent
 
 @Serializable data object Welcome : NavKey
 @Serializable data object SetupChoice : NavKey
@@ -234,10 +235,10 @@ private val PopTransition = ContentTransform(
     targetContentZIndex = -1f,
 )
 
-/** A row in one of these states is still being determined; it asks for nothing yet and is not done. */
-private val checkingCapabilityStates = setOf(CapabilityRowState.Starting, CapabilityRowState.Connecting)
-
-/** Device facts read outside the Runtime: they change in system settings, so they are reread on every resume. */
+/**
+ * Device facts read outside the Runtime: they change in system settings, so they are reread on every
+ * resume, and with Shizuku, which grants some of them itself.
+ */
 private data class DeviceSetupState(
     val background: BackgroundFacts,
     val shizukuInstalled: Boolean,
@@ -260,6 +261,7 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
     )
     var facts by remember(confirmations) { mutableStateOf(read()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { facts = read() }
+    LaunchedEffect(state.clientState, state.keepAlive) { facts = read() }
     return facts
 }
 
@@ -271,7 +273,7 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
 private fun setupSteps(state: AppUiState, setup: DeviceSetupState): SetupSteps {
     val snapshot = (state.clientState as? ClientState.Available)?.snapshot
     val access = CapabilityRows.access(state.clientState, setup.notificationListenerGranted, setup.overlayGranted)
-    val background = BackgroundRows.project(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled))
+    val background = BackgroundRows.project(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive))
     return state.setupRoute
         ?.takeIf { state.onboardingCompleted != true }
         ?.let { CapabilityRows.steps(access, background, it) }
@@ -399,12 +401,9 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                 val capabilityAction = rememberCapabilityActionHandler(viewModel, navigate)
                 val setup = rememberDeviceSetup(state)
                 val snapshot = (state.clientState as? ClientState.Available)?.snapshot
-                val connectionEnabled = homeState.tunnel?.enabled == true ||
-                    homeState.remote?.enabled == true ||
-                    homeState.projection?.mcp?.let { it != HomeMcpRow.Off } == true
                 val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
                 val attention = rows.pending() +
-                    BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAliveEnabled), connectionEnabled)
+                    BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive), homeState.connectionEnabled)
                 // Without a snapshot nothing has been checked yet, which is not the same as all set.
                 val checking = snapshot == null || rows.any { it.state in checkingCapabilityStates }
                 val steps = setupSteps(state, setup)
@@ -582,7 +581,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
             }
             entry<Updates> {
                 UpdatesRoute(
-                    viewModel = viewModel { UpdatesViewModel(graph.client, graph.updates) },
+                    viewModel = viewModel { UpdatesViewModel(graph.client, graph.updates, graph.scope) },
                     apkVersion = graph.apkVersionName,
                 ) { backStack.removeLastOrNull() }
             }
@@ -721,6 +720,7 @@ private fun CapabilitiesScreen(
 ) {
     LaunchedEffect(Unit) { viewModel.startRuntime() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckRuntime() }
+    KeepCurrent { viewModel.readKeepAlive() }
     val available = state.clientState as? ClientState.Available
     val snapshot = available?.snapshot
     val setup = rememberDeviceSetup(state)

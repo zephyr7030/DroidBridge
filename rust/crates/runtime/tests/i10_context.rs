@@ -162,6 +162,31 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
         &json!({"current_namespace": "", "root_tools": ROOT_TOOLS, "siblings": [], "actions": []})
     );
 
+    // Every action says what its input takes; the schemas themselves have their own tests.
+    let inputs = |result: &mut Value| -> Vec<Value> {
+        result["actions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .map(|action| action.as_object_mut().unwrap().remove("input").unwrap())
+            .collect()
+    };
+    let filesystem = &mut available[1]["result"];
+    let fields = inputs(filesystem);
+    assert_eq!(
+        fields[0],
+        json!([
+            "target ({type (path|content_uri), value (string)}), optional max_depth (integer 1..16), optional max_entries (integer 1..5000), optional recursive (boolean)"
+        ])
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|shapes| !shapes.as_array().unwrap().is_empty())
+    );
+    let automation = &mut available[2]["result"];
+    let save = inputs(automation)[2].to_string();
+    assert!(save.contains("trigger ({"), "{save}");
     let filesystem = &available[1]["result"];
     assert_eq!(filesystem["parent"], "");
     assert_eq!(

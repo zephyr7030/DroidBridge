@@ -32,7 +32,7 @@ class I11_UiContractTest {
     }
 
     @Test
-    fun I11_G04_appLaunchAsksForTheOverlayOnlyWhenShizukuCannotLaunch() {
+    fun I11_G04_theOverlayIsAskedForOnceShizukuIsSettled() {
         val unavailable = baseGrants(AvailabilityState.Unavailable)
         val missing = CapabilityRows.project(snapshot(unavailable), notificationListenerGranted = true, overlayGranted = false)
         assertEquals(
@@ -40,12 +40,14 @@ class I11_UiContractTest {
             missing.single { it.key == CapabilityRowKey.AppLaunch },
         )
         assertEquals(CapabilityRowKey.ScreenCapture, missing[missing.indexOfFirst { it.key == CapabilityRowKey.AppLaunch } + 1].key)
-        for (grants in listOf(
-            unavailable + ("shizuku.shell" to AvailabilityFact(AvailabilityState.Available)),
-            unavailable + ("shizuku.shell" to AvailabilityFact(AvailabilityState.Unknown, "FIXTURE")),
+        for ((shizuku, overlayGranted, asked) in listOf(
+            Triple(AvailabilityState.Available, false, true),
+            Triple(AvailabilityState.Available, true, false),
+            Triple(AvailabilityState.Unknown, false, false),
         )) {
-            val rows = CapabilityRows.project(snapshot(grants), notificationListenerGranted = true, overlayGranted = false)
-            assertTrue(rows.none { it.key == CapabilityRowKey.AppLaunch })
+            val grants = unavailable + ("shizuku.shell" to AvailabilityFact(shizuku))
+            val rows = CapabilityRows.project(snapshot(grants), notificationListenerGranted = true, overlayGranted = overlayGranted)
+            assertEquals(asked, rows.any { it.key == CapabilityRowKey.AppLaunch })
         }
     }
 

@@ -197,6 +197,9 @@ impl Daemon {
             let observation = observe_module(&self.module_root, &self.identity)?;
             slot.observation = Some(observation.clone());
             observation.readiness(&self.identity, VERSION_CODE)?;
+            if self.base.join("runtime-reset-intent.json").exists() {
+                self.finish_recorded_reset()?;
+            }
             let owner = self.store.read_owner()?;
             if owner.host != RuntimeHost::MagiskBackend {
                 return Err(DomainError::new(
@@ -466,10 +469,7 @@ impl Daemon {
                     MaintenanceBlocker::None => {}
                 }
             }
-            await_live_lock_release(&self.base)?;
-            let cleanup =
-                persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-            self.store.recover_confirmed_reset(cleanup).map(|_| ())
+            self.finish_recorded_reset()
         })();
         if let Err(error) = reset {
             return error_payload(&error);
@@ -483,6 +483,21 @@ impl Daemon {
             None => json!({"reset": true}),
             Some(error) => error_payload(error),
         }
+    }
+
+    /// Carries a recorded reset through. It stays recorded until everything that belongs to it is
+    /// gone, remote access included, so an interrupted one goes on at the next activation.
+    fn finish_recorded_reset(&self) -> Result<(), DomainError> {
+        await_live_lock_release(&self.base)?;
+        let cleanup =
+            persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
+        if self.ingress().remote_clear().get("error").is_some() {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "remote access was not cleared",
+            ));
+        }
+        self.store.recover_confirmed_reset(cleanup).map(|_| ())
     }
 
     /// Settles the executions a lost instance left running, which keep this host from starting,

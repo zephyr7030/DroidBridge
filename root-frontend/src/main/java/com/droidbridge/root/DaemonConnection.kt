@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -62,6 +64,7 @@ class DaemonConnection(
     @Volatile
     private var link: Link? = null
     private var absenceTimer: Job? = null
+    private val refreshing = Mutex()
 
     override val state: StateFlow<ClientState> = mutableState.asStateFlow()
 
@@ -276,8 +279,11 @@ class DaemonConnection(
         }
     }
 
-    private suspend fun refresh() {
+    /** One at a time, and only for the connection it asked: an older answer never replaces a newer one. */
+    private suspend fun refresh() = refreshing.withLock {
+        val asked = link
         val status = runCatching { request("status") }.getOrNull()
+        if (link !== asked) return@withLock
         mutableDaemon.value = status?.let(::daemonStatus)
         val reply = runCatching {
             submit(
@@ -292,7 +298,7 @@ class DaemonConnection(
                 }.toString().encodeToByteArray(),
             )
         }.getOrNull()
-        if (link != null) mutableState.value = resolveContextRefresh(reply)
+        if (asked != null && link === asked) mutableState.value = resolveContextRefresh(reply)
     }
 
     private fun daemonStatus(value: JsonObject): DaemonStatus? = runCatching {

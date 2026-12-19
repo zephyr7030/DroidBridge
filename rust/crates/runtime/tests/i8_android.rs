@@ -191,6 +191,7 @@ struct PortState {
     dismissed: Vec<AndroidNotificationIdentity>,
     invoked: Vec<(AndroidNotificationIdentity, u8)>,
     shown: Option<contract::ComponentName>,
+    phone_locked: bool,
 }
 
 #[derive(Clone, Default)]
@@ -293,9 +294,12 @@ impl AndroidPrimitivePort for FixturePort {
         execution: &AdmittedExecution,
         _input: &contract::AndroidLaunchInput,
         _claim: &LocalExecutionClaim,
-    ) -> Result<Option<contract::ComponentName>, ExecutionFailure> {
+    ) -> Result<runtime::ActivityShown, ExecutionFailure> {
         self.record(execution, "launch");
-        Ok(self.with(|state| state.shown.clone()))
+        Ok(self.with(|state| runtime::ActivityShown {
+            foreground: state.shown.clone(),
+            phone_locked: state.phone_locked,
+        }))
     }
 
     fn start_intent(
@@ -303,9 +307,12 @@ impl AndroidPrimitivePort for FixturePort {
         execution: &AdmittedExecution,
         _input: &contract::AndroidIntentInput,
         _claim: &LocalExecutionClaim,
-    ) -> Result<Option<contract::ComponentName>, ExecutionFailure> {
+    ) -> Result<runtime::ActivityShown, ExecutionFailure> {
         self.record(execution, "intent");
-        Ok(self.with(|state| state.shown.clone()))
+        Ok(self.with(|state| runtime::ActivityShown {
+            foreground: state.shown.clone(),
+            phone_locked: state.phone_locked,
+        }))
     }
 
     fn clipboard_read(
@@ -725,6 +732,17 @@ async fn i8_android_g03_launch_prefers_shizuku_and_reports_what_android_displaye
     )
     .await;
     assert_eq!(success(&covered)["foreground"], "other_app");
+    port.with(|state| state.phone_locked = true);
+    let locked = submit(
+        &core,
+        40,
+        "launch",
+        json!({"operation": "package", "package_name": "com.example.a", "screen": "main"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(success(&locked)["foreground"], "phone_locked");
+    port.with(|state| state.phone_locked = false);
     assert_eq!(
         success(&covered)["foreground_component"]["package_name"],
         "com.android.permissioncontroller"
@@ -765,6 +783,7 @@ async fn i8_android_g03_launch_prefers_shizuku_and_reports_what_android_displaye
         vec![
             (ProviderToken::Shizuku, "launch"),
             (ProviderToken::Shizuku, "launch"),
+            (ProviderToken::Shizuku, "launch"),
             (ProviderToken::Shizuku, "intent"),
             (ProviderToken::Shizuku, "intent"),
             (ProviderToken::Shizuku, "intent"),
@@ -795,10 +814,22 @@ async fn i8_android_g04_app_clipboard_collapses_observations_but_keeps_thrown_fa
     port.with(|state| state.clipboard = Some(Err(ErrorCode::PermissionDenied)));
     let thrown = submit(&core, 4, "clipboard", json!({"operation": "read"}), NOW_MS).await;
     assert_eq!(error_code(&thrown), "PERMISSION_DENIED");
+    // Android shows the clipboard to the shell identity at any time, to the App only in front.
     assert!(
         port.calls()
             .iter()
-            .all(|call| *call == (ProviderToken::AppFramework, "clipboard_read"))
+            .all(|call| *call == (ProviderToken::Shizuku, "clipboard_read"))
+    );
+    let (core, port, _) = fixture_core(Facts {
+        shizuku: CapabilityState::Unavailable,
+        ..Facts::apk()
+    });
+    port.with(|state| state.clipboard = Some(Err(ErrorCode::CapabilityUnavailable)));
+    let hidden = submit(&core, 5, "clipboard", json!({"operation": "read"}), NOW_MS).await;
+    assert_eq!(error_code(&hidden), "CAPABILITY_UNAVAILABLE");
+    assert_eq!(
+        port.calls(),
+        vec![(ProviderToken::AppFramework, "clipboard_read")]
     );
 }
 

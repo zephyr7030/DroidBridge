@@ -1,9 +1,9 @@
 //! APK-hosted Android mother-tool primitives (S-ANDROID-005/006, S-SHIZUKU-006).
 
-use contract::{AndroidIntentInput, AndroidLaunchInput, ComponentName, ErrorCode};
+use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
 use runtime::{
-    AdmittedExecution, AndroidExecutionDispatch, AndroidNotificationIdentity,
+    ActivityShown, AdmittedExecution, AndroidExecutionDispatch, AndroidNotificationIdentity,
     AndroidNotificationRecord, AndroidPrimitivePort, AndroidPrimitiveResult, ExecutionFailure,
     FrameworkPackageInspection, LocalExecutionClaim, PrivilegedPackageRecord, ProviderToken,
 };
@@ -114,7 +114,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidLaunchInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         if execution.executor.provider == ProviderToken::Shizuku {
             provider(execution, ProviderToken::Shizuku, claim)?;
             return runtime::bridge_shizuku_launch(&KeyedDispatch(SHIZUKU_KEY), execution, input)
@@ -122,7 +122,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         }
         provider(execution, ProviderToken::AppFramework, claim)?;
         runtime::bridge_launch(&KeyedDispatch(FRAMEWORK_KEY), execution, input)
-            .map(|()| None)
+            .map(|()| ActivityShown::default())
             .map_err(clean_failure)
     }
 
@@ -131,7 +131,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidIntentInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         if execution.executor.provider == ProviderToken::Shizuku {
             provider(execution, ProviderToken::Shizuku, claim)?;
             return runtime::bridge_shizuku_start_intent(
@@ -143,7 +143,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         }
         provider(execution, ProviderToken::AppFramework, claim)?;
         runtime::bridge_start_intent(&KeyedDispatch(FRAMEWORK_KEY), execution, input)
-            .map(|()| None)
+            .map(|()| ActivityShown::default())
             .map_err(clean_failure)
     }
 
@@ -152,6 +152,11 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         execution: &AdmittedExecution,
         claim: &LocalExecutionClaim,
     ) -> Result<Option<String>, ExecutionFailure> {
+        if execution.executor.provider == ProviderToken::Shizuku {
+            provider(execution, ProviderToken::Shizuku, claim)?;
+            return runtime::bridge_shizuku_clipboard_read(&KeyedDispatch(SHIZUKU_KEY), execution)
+                .map_err(clean_failure);
+        }
         provider(execution, ProviderToken::AppFramework, claim)?;
         runtime::bridge_clipboard_read(&KeyedDispatch(FRAMEWORK_KEY), execution)
             .map_err(clean_failure)

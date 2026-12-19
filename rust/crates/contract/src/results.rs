@@ -440,6 +440,11 @@ pub struct VisualInteractFact {
 pub struct VisualObserveResult {
     pub observation_id: UuidV4,
     pub observed_at: String,
+    /// The screen this shows and its references act on.
+    pub screen: crate::VisualScreen,
+    /// Something to tell the user about the screen in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub display: DisplayGeometry,
     pub interact: VisualInteractFact,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -478,7 +483,7 @@ pub enum AndroidPackageResult {
 }
 
 string_enum!(IntentOperation { View=>"view", ExplicitActivity=>"explicit_activity" });
-string_enum!(ForegroundCheck { Confirmed=>"confirmed", OtherApp=>"other_app", Unverified=>"unverified" });
+string_enum!(ForegroundCheck { Confirmed=>"confirmed", OtherApp=>"other_app", PhoneLocked=>"phone_locked", Unverified=>"unverified" });
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AndroidIntentResult {

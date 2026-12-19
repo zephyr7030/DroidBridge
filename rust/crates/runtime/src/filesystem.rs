@@ -14,7 +14,9 @@ use contract::{
     ManageOperation, MotherTool, ReadSource, Replacement, RequestId, TaskAccepted, True, UuidV4,
 };
 use domain::DomainError;
-use domain::{AdmittedExecutor, ExecutorRequest, FilesystemRoute, Preflight, resolve_executor};
+use domain::{
+    AdmittedExecutor, ExecutorRequest, FilesystemRoute, Preflight, Transfer, resolve_executor,
+};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -25,12 +27,13 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_INLINE_ENVELOPE_OVERHEAD: usize = 1_024;
 const PRIMITIVE_DIRECTORY_PAGE_ENTRIES: usize = 512;
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2208,6 +2211,11 @@ fn copy_with_claim<R: Read, W: Write>(
     Ok(total)
 }
 
+/// Shared storage cannot swap two files, and only a swap shows that the file replaced is the one
+/// that was read.
+pub(crate) const NO_EXCHANGE: &str =
+    "this storage cannot replace an existing file in one checked step";
+
 fn primitive_publish_path<P: FilesystemPrimitivePort>(
     primitives: &P,
     execution: &AdmittedExecution,
@@ -2235,8 +2243,17 @@ fn primitive_publish_path<P: FilesystemPrimitivePort>(
             "filesystem replacement cannot implicitly remove a directory",
         ));
     }
-    let publication =
-        || primitives.rename_atomic(execution, source, destination, destination_exists);
+    let publication = || {
+        primitives
+            .rename_atomic(execution, source, destination, destination_exists)
+            .map_err(|error| {
+                if destination_exists && error.code == ErrorCode::Unsupported {
+                    DomainError::new(ErrorCode::Unsupported, NO_EXCHANGE)
+                } else {
+                    error
+                }
+            })
+    };
     if commit_publication {
         cleanup_claim.publish(publication)?;
     } else {
@@ -2514,8 +2531,14 @@ async fn primitive_download<P: FilesystemPrimitivePort>(
     let temporary = temporary_directory.join("download.part");
     let _ = fs::remove_file(&temporary);
     let outcome = async {
-        let (size, digest) =
-            download_to_temporary(&input.url, input.timeout_ms, &temporary, Some(claim)).await?;
+        let (size, digest) = download_to_temporary(
+            &input.url,
+            input.timeout_ms,
+            DOWNLOAD_STALL,
+            &temporary,
+            Some(claim),
+        )
+        .await?;
         primitive_validate_destination(primitives, execution, &destination_path, input.overwrite)?;
         let mut source = File::open(&temporary).map_err(fs_error)?;
         let published = primitive_publish_reader(
@@ -3490,8 +3513,14 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         let temporary = temporary_directory.join("download.part");
         let _ = fs::remove_file(&temporary);
         let outcome = async {
-            let (size, digest) =
-                download_to_temporary(&input.url, input.timeout_ms, &temporary, claim).await?;
+            let (size, digest) = download_to_temporary(
+                &input.url,
+                input.timeout_ms,
+                DOWNLOAD_STALL,
+                &temporary,
+                claim,
+            )
+            .await?;
             publish_with_claim(claim, || {
                 publish_file(&temporary, &destination_path, input.overwrite)
             })?;
@@ -3695,6 +3724,7 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
 async fn download_to_temporary(
     url: &str,
     timeout_ms: u64,
+    stall: Duration,
     temporary: &Path,
     claim: Option<&crate::LocalExecutionClaim>,
 ) -> Result<(u64, String), DomainError> {
@@ -3712,21 +3742,34 @@ async fn download_to_temporary(
     // S-NET-002: a download carries the Runtime's one pinned Rustls configuration. reqwest's
     // default policy is the platform verifier, which refuses genuine public chains and needs a
     // JVM on Android, so neither Runtime host may fall back to it.
+    let deadline = Duration::from_millis(timeout_ms);
+    let started = Instant::now();
+    let failed = |error: reqwest::Error, received: u64, total: Option<u64>| DomainError {
+        transfer: Some(Transfer { received, total }),
+        ..if !error.is_timeout() {
+            DomainError::new(ErrorCode::IoError, DOWNLOAD_BROKEN)
+        } else if started.elapsed() < deadline {
+            DomainError::new(ErrorCode::Timeout, DOWNLOAD_STALLED)
+        } else {
+            DomainError::new(ErrorCode::Timeout, DOWNLOAD_OVER)
+        }
+    };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(timeout_ms))
+        .read_timeout(stall)
         .tls_backend_preconfigured(crate::network_tls_client_config().as_ref().clone())
         .build()
-        .map_err(download_error)?;
+        .map_err(|error| failed(error, 0, None))?;
     let mut current_url = url;
     let mut redirects = 0_u8;
     let mut response = loop {
         cancellation_checkpoint(claim)?;
         let response = client
             .get(current_url.clone())
+            .timeout(deadline.saturating_sub(started.elapsed()))
             .send()
             .await
-            .map_err(download_error)?;
+            .map_err(|error| failed(error, 0, None))?;
         if !response.status().is_redirection() {
             break response;
         }
@@ -3760,10 +3803,10 @@ async fn download_to_temporary(
         current_url = next;
     };
     if !response.status().is_success() {
-        return Err(DomainError::new(
-            ErrorCode::IoError,
-            "download HTTP status is not successful",
-        ));
+        return Err(DomainError {
+            peer_reason: Some(format!("HTTP {}", response.status().as_u16())),
+            ..DomainError::new(ErrorCode::IoError, "download HTTP status is not successful")
+        });
     }
     let mut output = OpenOptions::new()
         .write(true)
@@ -3771,8 +3814,13 @@ async fn download_to_temporary(
         .open(temporary)
         .map_err(fs_error)?;
     let mut digest = Sha256::new();
+    let total = response.content_length();
     let mut size = 0_u64;
-    while let Some(chunk) = response.chunk().await.map_err(download_error)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| failed(error, size, total))?
+    {
         cancellation_checkpoint(claim)?;
         size = size
             .checked_add(chunk.len() as u64)
@@ -5184,13 +5232,9 @@ fn archive_corrupt(_: std::io::Error) -> DomainError {
     DomainError::new(ErrorCode::ArchiveCorrupt, "archive is corrupt")
 }
 
-fn download_error(error: reqwest::Error) -> DomainError {
-    if error.is_timeout() {
-        DomainError::new(ErrorCode::Timeout, "download timed out")
-    } else {
-        DomainError::new(ErrorCode::IoError, "download transport failed")
-    }
-}
+const DOWNLOAD_BROKEN: &str = "the download connection failed; nothing was saved";
+const DOWNLOAD_STALLED: &str = "no data arrived for 30 seconds; nothing was saved";
+const DOWNLOAD_OVER: &str = "the download did not finish within timeout_ms; nothing was saved, so start it again with more time";
 
 fn postcondition_error() -> DomainError {
     DomainError::new(
@@ -5250,5 +5294,58 @@ mod tests {
         assert_eq!(result.unwrap_err().code, ErrorCode::ArchiveCorrupt);
         assert!(!root.join("outside/escape.txt").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Announces 100 bytes, sends `sent` of them and then nothing until the client leaves.
+    async fn unfinished(name: &str, sent: usize, timeout_ms: u64, stall: Duration) -> DomainError {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0_u8; 2_048]).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                .unwrap();
+            stream.write_all(&vec![1; sent]).unwrap();
+            let _ = stream.read(&mut [0_u8; 1]);
+        });
+        let part = std::env::temp_dir().join(format!(
+            "droidbridge-download-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&part);
+        let error = download_to_temporary(&url, timeout_ms, stall, &part, None)
+            .await
+            .unwrap_err();
+        // The client closes its connection on this runtime, which must not be blocked.
+        tokio::task::spawn_blocking(move || server.join().unwrap())
+            .await
+            .unwrap();
+        fs::remove_file(&part).unwrap();
+        error
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_download_tells_why_it_ended_and_how_far_it_came() {
+        let stall = Duration::from_millis(200);
+        let stalled = unfinished("stalled", 40, 60_000, stall).await;
+        assert_eq!(stalled.code, ErrorCode::Timeout);
+        assert_eq!(stalled.reason, DOWNLOAD_STALLED);
+        let transfer = Transfer {
+            received: 40,
+            total: Some(100),
+        };
+        assert_eq!(stalled.transfer, Some(transfer));
+
+        let over = unfinished("over", 40, 1_000, Duration::from_secs(30)).await;
+        assert_eq!(over.code, ErrorCode::Timeout);
+        assert_eq!(over.reason, DOWNLOAD_OVER);
+        assert_eq!(over.transfer, Some(transfer));
     }
 }

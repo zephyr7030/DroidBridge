@@ -2,11 +2,15 @@ package com.droidbridge.standalone.execution.shizuku
 
 import android.content.Context
 import android.os.Binder
+import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import androidx.annotation.Keep
+import com.droidbridge.secondscreen.SecondScreenHost
+import com.droidbridge.secondscreen.SecondScreenReply
+import java.io.DataOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -16,6 +20,10 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 
 class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
     private val packageContext: Context?
@@ -64,6 +72,10 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         TimeUnit.SECONDS,
         ArrayBlockingQueue(60),
     )
+
+    private val secondScreenHost = lazy { SecondScreenHost(requireNotNull(packageContext)) }
+    private val secondScreen by secondScreenHost
+    private var secondScreenWatched = false
 
     /** Whether the App's Runtime asked to be started again when its process dies (an enabled agent connection). */
     private var keepAliveWanted = false
@@ -351,7 +363,52 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         }
     }
 
+    /** Answers through [reply]: the facts, then the picture, each after its length. */
+    override fun secondScreen(token: IBinder?, request: ByteArray?, reply: ParcelFileDescriptor?) {
+        DataOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(requireNotNull(reply))).use { output ->
+            synchronized(this) { requireClient(requireNotNull(token), Binder.getCallingUid()) }
+            val caller = Binder.clearCallingIdentity()
+            val answer = try {
+                secondScreen.execute(Json.parseToJsonElement(requireNotNull(request).decodeToString()).jsonObject)
+            } catch (error: Exception) {
+                Log.w(LOG_TAG, "second screen failed", error)
+                SecondScreenReply(buildJsonObject { put("refused", "FAILED") })
+            } finally {
+                Binder.restoreCallingIdentity(caller)
+            }
+            watchSecondScreen()
+            for (part in listOf(answer.facts.toString().encodeToByteArray(), answer.image ?: ByteArray(0))) {
+                output.writeInt(part.size)
+                output.write(part)
+            }
+        }
+    }
+
+    override fun secondScreenFrame(token: IBinder?, afterFrame: Long): Bundle {
+        synchronized(this) { requireClient(requireNotNull(token), Binder.getCallingUid()) }
+        return secondScreen.frame(afterFrame)
+    }
+
+    @Synchronized
+    private fun watchSecondScreen() {
+        if (secondScreenWatched || deadlines.isShutdown) return
+        secondScreenWatched = true
+        deadlines.schedule(
+            {
+                synchronized(this) { secondScreenWatched = false }
+                if (runCatching { secondScreen.reclaimIdle() }.getOrDefault(true)) watchSecondScreen()
+            },
+            1,
+            TimeUnit.MINUTES,
+        )
+    }
+
+    private fun releaseSecondScreen() {
+        if (secondScreenHost.isInitialized()) runCatching { secondScreen.release() }
+    }
+
     override fun destroy() {
+        releaseSecondScreen()
         val tokens = synchronized(this) { clients.keys.toList() }
         tokens.forEach { token ->
             val uid = synchronized(this) { clients[token]?.callerUid } ?: return@forEach
@@ -418,6 +475,8 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
     private fun retireIfIdle() {
         runCatching {
             deadlines.execute {
+                // Without the App nobody can see or stop the second screen.
+                if (synchronized(this) { clients.isEmpty() }) releaseSecondScreen()
                 val retire = synchronized(this) { !keepAliveWanted && clients.isEmpty() }
                 if (retire) destroy()
             }

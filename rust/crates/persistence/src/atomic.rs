@@ -10,6 +10,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
@@ -64,6 +65,53 @@ pub enum CrashPoint {
 #[derive(Clone, Debug)]
 pub struct StateStore {
     base: PathBuf,
+    /// The state file as this process last read or wrote it. The file stays the authority: every
+    /// use compares its identity first, under the state lock.
+    last: Arc<Mutex<Option<StateFile>>>,
+}
+
+#[derive(Clone, Debug)]
+struct StateFile {
+    identity: FileIdentity,
+    encoded_bytes: u64,
+    state: Arc<CanonicalState>,
+}
+
+/// What tells one version of the state file from another. Each commit renames a new file into
+/// place, so even an equally long one differs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileIdentity([i64; 7]);
+
+impl FileIdentity {
+    #[cfg(unix)]
+    fn read(path: &Path) -> Result<Self, DomainError> {
+        use std::os::unix::fs::MetadataExt;
+        let found = fs::metadata(path).map_err(io_error)?;
+        Ok(Self([
+            found.dev().cast_signed(),
+            found.ino().cast_signed(),
+            found.size().cast_signed(),
+            found.mtime(),
+            found.mtime_nsec(),
+            found.ctime(),
+            found.ctime_nsec(),
+        ]))
+    }
+
+    #[cfg(windows)]
+    fn read(path: &Path) -> Result<Self, DomainError> {
+        use std::os::windows::fs::MetadataExt;
+        let found = fs::metadata(path).map_err(io_error)?;
+        Ok(Self([
+            found.file_size().cast_signed(),
+            found.creation_time().cast_signed(),
+            found.last_write_time().cast_signed(),
+            0,
+            0,
+            0,
+            0,
+        ]))
+    }
 }
 
 pub struct LifetimeLease {
@@ -80,7 +128,10 @@ impl LifetimeLease {
 
 impl StateStore {
     pub fn new(base: PathBuf) -> Self {
-        Self { base }
+        Self {
+            base,
+            last: Arc::default(),
+        }
     }
 
     pub(crate) fn base_path(&self) -> &Path {
@@ -200,7 +251,7 @@ impl StateStore {
         })
     }
 
-    pub fn load(&self, lease: &LifetimeLease) -> Result<CanonicalState, DomainError> {
+    pub fn load(&self, lease: &LifetimeLease) -> Result<Arc<CanonicalState>, DomainError> {
         self.load_measured(lease).map(|(state, _)| state)
     }
 
@@ -209,13 +260,36 @@ impl StateStore {
     pub fn load_measured(
         &self,
         lease: &LifetimeLease,
-    ) -> Result<(CanonicalState, u64), DomainError> {
+    ) -> Result<(Arc<CanonicalState>, u64), DomainError> {
         let _state_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
         self.validate_lease(lease)?;
+        let current = self.read_locked()?;
+        Ok((current.state, current.encoded_bytes))
+    }
+
+    /// The current state file. The caller holds the state lock.
+    fn read_locked(&self) -> Result<StateFile, DomainError> {
         let path = self.base.join("runtime-state.json");
+        let identity = FileIdentity::read(&path)?;
+        if let Some(last) = self.last()?.as_ref()
+            && last.identity == identity
+        {
+            return Ok(last.clone());
+        }
         let bytes = fs::read(path).map_err(io_error)?;
-        let state = decode_canonical_state(&bytes)?;
-        Ok((state, bytes.len() as u64))
+        let current = StateFile {
+            identity,
+            encoded_bytes: bytes.len() as u64,
+            state: Arc::new(decode_canonical_state(&bytes)?),
+        };
+        *self.last()? = Some(current.clone());
+        Ok(current)
+    }
+
+    fn last(&self) -> Result<MutexGuard<'_, Option<StateFile>>, DomainError> {
+        self.last
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "store view lock failed"))
     }
 
     pub fn recover_confirmed_reset(
@@ -437,6 +511,44 @@ impl StateStore {
         F: FnOnce(&mut CanonicalState) -> Result<(), DomainError>,
         C: Fn(CrashPoint) -> bool,
     {
+        self.replace_with_crash(
+            lease,
+            expected_revision,
+            |current| {
+                let mut state = current.clone();
+                mutate(&mut state)?;
+                Ok(state)
+            },
+            crash,
+        )
+        .map(|(instrumentation, _)| instrumentation)
+    }
+
+    /// Commits the state `next` derives from the current one, and answers with it and its size.
+    pub(crate) fn replace<F>(
+        &self,
+        lease: &LifetimeLease,
+        expected_revision: u64,
+        next: F,
+    ) -> Result<(Arc<CanonicalState>, u64), DomainError>
+    where
+        F: FnOnce(&CanonicalState) -> Result<CanonicalState, DomainError>,
+    {
+        self.replace_with_crash(lease, expected_revision, next, |_| false)
+            .map(|(_, written)| (written.state, written.encoded_bytes))
+    }
+
+    fn replace_with_crash<F, C>(
+        &self,
+        lease: &LifetimeLease,
+        expected_revision: u64,
+        next: F,
+        crash: C,
+    ) -> Result<(CommitInstrumentation, StateFile), DomainError>
+    where
+        F: FnOnce(&CanonicalState) -> Result<CanonicalState, DomainError>,
+        C: Fn(CrashPoint) -> bool,
+    {
         let total_started = Instant::now();
         let lock_started = Instant::now();
         let state_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
@@ -445,10 +557,9 @@ impl StateStore {
 
         let parse_started = Instant::now();
         let state_path = self.base.join("runtime-state.json");
-        let state_bytes = fs::read(&state_path).map_err(io_error)?;
-        let mut state = decode_canonical_state(&state_bytes)?;
+        let current = self.read_locked()?.state;
         let parse_ns = parse_started.elapsed().as_nanos();
-        if state.store_revision != expected_revision {
+        if current.store_revision != expected_revision {
             return Err(DomainError::new(
                 ErrorCode::RevisionConflict,
                 "store revision does not match",
@@ -456,7 +567,7 @@ impl StateStore {
         }
 
         let mutation_started = Instant::now();
-        mutate(&mut state)?;
+        let mut state = next(&current)?;
         if state.store_revision != expected_revision {
             return Err(DomainError::new(
                 ErrorCode::RevisionConflict,
@@ -522,7 +633,7 @@ impl StateStore {
         }
 
         let rename_started = Instant::now();
-        if let Err(error) = replace_file(&temporary, &self.base.join("runtime-state.json")) {
+        if let Err(error) = replace_file(&temporary, &state_path) {
             discard_temporary(&self.base, &temporary);
             return Err(error);
         }
@@ -531,8 +642,14 @@ impl StateStore {
         }
         sync_directory(&self.base)?;
         state_lock.sync()?;
+        let written = StateFile {
+            identity: FileIdentity::read(&state_path)?,
+            encoded_bytes: bytes.len() as u64,
+            state: Arc::new(state),
+        };
+        *self.last()? = Some(written.clone());
         let rename_directory_fsync_ns = rename_started.elapsed().as_nanos();
-        Ok(CommitInstrumentation {
+        let instrumentation = CommitInstrumentation {
             lock_wait_ns,
             parse_ns,
             domain_mutation_ns,
@@ -540,7 +657,8 @@ impl StateStore {
             temp_write_fsync_ns,
             rename_directory_fsync_ns,
             total_ns: total_started.elapsed().as_nanos(),
-        })
+        };
+        Ok((instrumentation, written))
     }
 
     pub fn cleanup_task_temporary(

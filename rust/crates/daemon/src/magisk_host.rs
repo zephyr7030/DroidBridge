@@ -43,10 +43,7 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex as StdMutex},
     thread,
     time::{Duration, Instant},
 };
@@ -83,7 +80,6 @@ pub(crate) struct MagiskHost {
 pub(crate) struct HostSubmitter {
     core: MagiskCore,
     vertical: ApkRuntimeVertical,
-    admission_open: Arc<AtomicBool>,
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     artifacts: RuntimeArtifactPort,
@@ -96,7 +92,7 @@ impl HostSubmitter {
         let now = Utc::now();
         let now_ms = u64::try_from(now.timestamp_millis())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-        let admission_open = self.admission_open.load(Ordering::SeqCst);
+        let admission_open = self.core.admission_open();
         let vertical = &self.vertical;
         Ok(runtime::submit_public(
             &self.core,
@@ -417,6 +413,10 @@ impl MagiskHost {
                     content,
                     helper_port.clone(),
                     crate::framework_jar(module_root, sdk_int),
+                    crate::second_screen::SecondScreenProcess::new(
+                        module_root.join("frontend.apk"),
+                        identity.frontend_package,
+                    ),
                 )),
         );
         let core = RuntimeCore::new(
@@ -487,7 +487,6 @@ impl MagiskHost {
         let submitter = HostSubmitter {
             core,
             vertical: vertical.clone(),
-            admission_open: Arc::new(AtomicBool::new(true)),
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
             artifacts,
@@ -538,14 +537,11 @@ impl MagiskHost {
         &self,
         intent: &persistence::RuntimeResetIntent,
     ) -> Result<(), DomainError> {
-        self.submitter.admission_open.store(false, Ordering::SeqCst);
-        let recorded = self
-            .store
-            .record_reset_intent(&self.lease, intent, true, self.guard_ready);
-        if recorded.is_err() {
-            self.submitter.admission_open.store(true, Ordering::SeqCst);
-        }
-        recorded
+        self.async_runtime
+            .block_on(self.submitter.core.close_admission(|| {
+                self.store
+                    .record_reset_intent(&self.lease, intent, true, self.guard_ready)
+            }))
     }
 
     /// Ends this instance: its reactor stops first so no Task still holds the lease, which is

@@ -54,10 +54,10 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"context" => (
             "Device context",
             concat!(
-                "- Check device, Runtime readiness and capabilities with status.\n",
+                "- Check device, Runtime readiness and capabilities with status. A task need not start with it: call the tool you need, and check status when a call fails.\n",
                 "- status.product names the installed version, the newest signed release once checked, and DroidBridge's source and issue URLs.\n",
                 "- Use detail=\"full\" for versions, grants and compatibility.\n",
-                "- Use catalog for capability details.\n",
+                "- catalog with namespace=<tool> lists that tool's actions and every field their input takes. Read it before an action whose fields you cannot see.\n",
                 "- diagnostics returns the fault records the App's diagnostics export holds."
             ),
             true,
@@ -82,6 +82,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- Run commands with an explicit, supported run_as.\n",
                 "- Use as_task=true for long-running commands.\n",
+                "- To install an APK, first put it under /data/local/tmp: Android's installer cannot read /sdcard.\n",
                 "- Success: state=\"completed\" and exit_code=0, including the nested command result."
             ),
             false,
@@ -105,12 +106,16 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Screen",
             concat!(
                 "- Observe, view images or interact. observe already includes any available image.\n",
-                "- Screenshot-only: include_image=true, include_nodes=false.\n",
+                "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
                 "- Coordinates: current observation_id and native display pixels.\n",
                 "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
-                "- Text: focus the editor first. Verify the UI after interactions.\n",
+                "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
+                "- When you know the next few inputs, send them together with sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
                 "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
-                "- lease acquire takes screen input until release or ttl; send its lease_id with every interaction."
+                "- You work on a second screen while the user keeps using the phone: open the app with android launch, then observe and interact. ",
+                "To see what the user has on their own screen, observe with screen=\"main\"; leave it alone otherwise. `screen` in each result says which one it shows.\n",
+                "- When the user has to do something midway, call second_screen hand_over with then=resume and a message; `handoff` says when they are done.\n",
+                "- When you are finished: second_screen close, or hand_over with then=keep to leave the app open for the user."
             ),
             false,
             true,
@@ -121,7 +126,8 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Android apps",
             concat!(
                 "- Inspect packages, launch apps/intents, access clipboard and notifications.\n",
-                "- Use package_name when known. A launch or intent reports `foreground`: only `confirmed` means Android displayed the app; otherwise observe the screen before continuing."
+                "- launch package opens the app on the second screen, for you to work in with visual; screen=\"main\" puts it in front of the user. Component launches and intents always open in front of the user.\n",
+                "- What opens in front of the user reports `foreground`: only `confirmed` means it is on screen. `phone_locked`: ask the user to unlock. Otherwise observe before continuing."
             ),
             false,
             true,
@@ -226,6 +232,12 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "input": {
                     "include_image": true,
                     "include_nodes": false
+                }
+            },
+            {
+                "action": "observe",
+                "input": {
+                    "screen": "main"
                 }
             },
             {
@@ -707,7 +719,13 @@ impl<H: McpHost> McpFacade<H> {
     }
 
     /// Names the first argument that does not fit the tool's advertised schema and what it takes.
-    fn refused_arguments(&self, name: &str, arguments: &Map<String, Value>) -> (String, String) {
+    /// When each of them fits by itself, `reason` is what the decoder found missing between them.
+    fn refused_arguments(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+        reason: String,
+    ) -> (String, String) {
         let schema = self
             .tools
             .as_array()
@@ -723,12 +741,7 @@ impl<H: McpHost> McpFacade<H> {
             &Value::Object(arguments.clone()),
             "params.arguments",
         )
-        .unwrap_or_else(|| {
-            (
-                "params.arguments".to_owned(),
-                "the action or input does not match this tool's advertised schema".to_owned(),
-            )
-        })
+        .unwrap_or_else(|| ("params.arguments".to_owned(), reason))
     }
 
     async fn call_tool(&self, id: Value, params: &Map<String, Value>, legacy: bool) -> McpResponse {
@@ -812,8 +825,9 @@ impl<H: McpHost> McpFacade<H> {
         payload.insert("tool".to_owned(), Value::String(name.to_owned()));
         // The arguments must be exactly this tool's generated `{action,input}` union; decoding
         // through the Contract type applies the same schema the tool definition advertises.
-        if serde_json::from_value::<PublicPayload>(Value::Object(payload.clone())).is_err() {
-            let (field, reason) = self.refused_arguments(name, arguments);
+        if let Err(error) = serde_json::from_value::<PublicPayload>(Value::Object(payload.clone()))
+        {
+            let (field, reason) = self.refused_arguments(name, arguments, error.to_string());
             return invalid_params(id, field_detail(&field, &reason));
         }
         if !focused_input_names_observation(name, arguments) {
@@ -949,6 +963,14 @@ impl<H: McpHost> McpFacade<H> {
             serde_json::from_value::<contract::VisualObserveResult>(structured.clone())
                 .ok()
                 .map(|result| crate::visual_text::observation_text(&result))
+        } else if !is_error && operation == "visual.interact" {
+            serde_json::from_value::<contract::VisualInteractResult>(structured.clone())
+                .ok()
+                .and_then(crate::visual_text::interaction_text)
+        } else if !is_error && operation == "visual.sequence" {
+            serde_json::from_value::<contract::VisualSequenceResult>(structured.clone())
+                .ok()
+                .and_then(crate::visual_text::sequence_text)
         } else {
             serde_json::to_string(&structured).ok()
         };
@@ -1494,7 +1516,22 @@ fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
         .get("code")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if let Some(step) = text_step(code, arguments).or_else(|| next_step(code)) {
+    let named = object
+        .get("details")
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str)
+        .and_then(|reason| {
+            crate::visual::second_screen_guidance(reason)
+                .or_else(|| crate::visual::lease_guidance(reason))
+                .or_else(|| (reason == crate::filesystem::NO_EXCHANGE).then_some(KEEP_OR_REPLACE))
+        })
+        .or_else(|| second_screen_step(code, arguments))
+        .or_else(|| clipboard_step(code, arguments))
+        .or_else(|| path_step(code, arguments));
+    if let Some(step) = named
+        .or_else(|| text_step(code, arguments))
+        .or_else(|| next_step(code))
+    {
         object.insert("message".to_owned(), Value::from(step));
     }
     error
@@ -1504,18 +1541,25 @@ fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
 /// to the app the caller saw. Wake Up is the one key sent when there is no screen to observe.
 fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -> bool {
     const KEYCODE_WAKEUP: i64 = 224;
-    if tool != "visual" || arguments.get("action").and_then(Value::as_str) != Some("interact") {
+    let names = |input: &Value| {
+        let needs_observation = match input.get("operation").and_then(Value::as_str) {
+            Some("text") => input.get("node_ref").is_none(),
+            Some("key") => input.get("key_code").and_then(Value::as_i64) != Some(KEYCODE_WAKEUP),
+            _ => false,
+        };
+        !needs_observation || input.get("observation_id").is_some()
+    };
+    let Some(input) = arguments.get("input").filter(|_| tool == "visual") else {
         return true;
+    };
+    match arguments.get("action").and_then(Value::as_str) {
+        Some("interact") => names(input),
+        Some("sequence") => input
+            .get("steps")
+            .and_then(Value::as_array)
+            .is_none_or(|steps| steps.iter().all(names)),
+        _ => true,
     }
-    let Some(input) = arguments.get("input") else {
-        return true;
-    };
-    let needs_observation = match input.get("operation").and_then(Value::as_str) {
-        Some("text") => input.get("node_ref").is_none(),
-        Some("key") => input.get("key_code").and_then(Value::as_i64) != Some(KEYCODE_WAKEUP),
-        _ => false,
-    };
-    !needs_observation || input.get("observation_id").is_some()
 }
 
 /// Typing fails for reasons the code alone does not name: the target is not an editor, or no editor
@@ -1542,12 +1586,53 @@ fn text_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str>
     }
 }
 
+/// The second screen has one backend, so a missing one is named instead of the general advice.
+fn second_screen_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
+    let field = |name: &str| arguments.get("input")?.get(name)?.as_str();
+    let asked = match arguments.get("action").and_then(Value::as_str)? {
+        "second_screen" => true,
+        "observe" => field("screen") != Some("main"),
+        "launch" => field("operation") == Some("package") && field("screen") != Some("main"),
+        _ => false,
+    };
+    (asked && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
+        "The second screen is not available: DroidBridge's backend for it, Shizuku in the App ",
+        "edition, has to be running and authorized. Tell the user. To go on meanwhile on the ",
+        "screen in front of them, use screen=\"main\" with android launch and visual observe."
+    ))
+}
+
+const KEEP_OR_REPLACE: &str = concat!(
+    "Nothing was changed. Shared storage (/sdcard) only takes new files here: create the new ",
+    "version under another name, or, when the old one is no longer needed, delete it first and ",
+    "then create it again."
+);
+
+/// A path is no reference that could have expired.
+fn path_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
+    let target = arguments.get("input")?.get("target")?;
+    (code == "NOT_FOUND" && target.get("type")?.as_str()? == "path")
+        .then_some("Nothing exists at this path.")
+}
+
+/// An App in the background is shown an empty clipboard, which says nothing about what it holds.
+fn clipboard_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
+    let reading = arguments.get("action")?.as_str()? == "clipboard"
+        && arguments.get("input")?.get("operation")?.as_str()? == "read";
+    (reading && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
+        "Android showed DroidBridge nothing, which it does to every app in the background: the ",
+        "clipboard may well hold text. With Shizuku running and DroidBridge authorized in it, it ",
+        "can be read. Tell the user, or ask them for the text."
+    ))
+}
+
 fn next_step(code: &str) -> Option<&'static str> {
     Some(match code {
         "STALE_REFERENCE" => concat!(
             "The screen changed after that observation, or that observation could not address the ",
             "screen (see its interact facts). Call visual observe again and act on the new ",
-            "observation's node_ref or coordinates; the old ones will not be accepted again."
+            "observation's references. If the control only hid by itself, as a player's buttons do, ",
+            "send one visual sequence instead: the tap that brings it back, then the control by label."
         ),
         "STALE_AUTHORITY" => concat!(
             "The display or execution backend changed while this call was handled. Observe or ",
@@ -1962,7 +2047,13 @@ impl SchemaMismatch<'_> {
         if !is_object {
             return self
                 .scalar_reason(&schema, value)
-                .map(|reason| (path.to_owned(), reason));
+                .map(|reason| (path.to_owned(), reason))
+                .or_else(|| {
+                    let items = value.as_array().filter(|_| schema["items"].is_object())?;
+                    items.iter().enumerate().find_map(|(index, item)| {
+                        self.find(&schema["items"], item, &format!("{path}[{index}]"))
+                    })
+                });
         }
         let Some(fields) = value.as_object() else {
             return Some((
@@ -2154,35 +2245,86 @@ impl SchemaMismatch<'_> {
     fn takes(&self, alternatives: &[Value]) -> String {
         let shapes = alternatives
             .iter()
-            .map(|shape| {
-                let needed = required(shape);
-                let describe = |name: &str, property: &Value| match tag_values(property).as_slice()
-                {
-                    [only] => format!("{name}={only}"),
-                    _ => format!("{name} ({})", self.kind(property)),
-                };
-                let mut parts = Vec::new();
-                for wanted in [true, false] {
-                    for (name, property) in shape["properties"].as_object().into_iter().flatten() {
-                        if needed.contains(&name.as_str()) == wanted {
-                            let described = describe(name, property);
-                            parts.push(if wanted {
-                                described
-                            } else {
-                                format!("optional {described}")
-                            });
-                        }
-                    }
-                }
-                if parts.is_empty() {
-                    "no fields".to_owned()
-                } else {
-                    parts.join(", ")
-                }
-            })
+            .map(|shape| self.fields(shape, 0))
             .collect::<Vec<_>>();
         format!("takes {}", shapes.join("; or "))
     }
+
+    /// One shape's fields, the required ones first. Objects inside it are spelled out `depth` deep.
+    fn fields(&self, shape: &Value, depth: u8) -> String {
+        let needed = required(shape);
+        let describe = |name: &str, property: &Value| match tag_values(property).as_slice() {
+            [only] => format!("{name}={only}"),
+            _ => format!("{name} ({})", self.nested_kind(property, depth)),
+        };
+        let mut parts = Vec::new();
+        for wanted in [true, false] {
+            for (name, property) in shape["properties"].as_object().into_iter().flatten() {
+                if needed.contains(&name.as_str()) == wanted {
+                    let described = describe(name, property);
+                    parts.push(if wanted {
+                        described
+                    } else {
+                        format!("optional {described}")
+                    });
+                }
+            }
+        }
+        if parts.is_empty() {
+            "no fields".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+
+    fn nested_kind(&self, property: &Value, depth: u8) -> String {
+        let kind = self.kind(property);
+        if depth == 0 {
+            return kind;
+        }
+        let schema = self.resolve(property);
+        match kind.as_str() {
+            "array" if schema["items"].is_object() => {
+                format!("array of {}", self.nested_kind(&schema["items"], depth))
+            }
+            "object" => self
+                .alternatives(&schema)
+                .iter()
+                .map(|shape| match shape["properties"].as_object() {
+                    Some(_) => format!("{{{}}}", self.fields(shape, depth - 1)),
+                    None => self.kind(shape),
+                })
+                .collect::<Vec<_>>()
+                .join(" or "),
+            _ => kind,
+        }
+    }
+}
+
+/// The fields one action's `input` takes, one entry per shape, for a client that is not shown the
+/// tool schemas.
+pub(crate) fn action_input(tool: &str, action: &str) -> Result<Vec<String>, DomainError> {
+    let tools = tool_definitions()?;
+    let schema = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|definition| definition["name"] == tool)
+        .map(|definition| &definition["inputSchema"])
+        .ok_or_else(generated_contract_invalid)?;
+    let reader = SchemaMismatch {
+        definitions: &schema["$defs"],
+    };
+    let call = reader
+        .alternatives(schema)
+        .into_iter()
+        .find(|call| tag_values(&call["properties"]["action"]) == [action])
+        .ok_or_else(generated_contract_invalid)?;
+    Ok(reader
+        .alternatives(&reader.resolve(&call["properties"]["input"]))
+        .iter()
+        .map(|shape| reader.fields(shape, 2))
+        .collect())
 }
 
 fn required(schema: &Value) -> Vec<&str> {

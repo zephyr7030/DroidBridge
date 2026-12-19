@@ -1,5 +1,6 @@
 package com.droidbridge.standalone.execution.shizuku
 
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -86,8 +87,24 @@ internal object ShizukuGuardedPlanCodec {
             "package_force_stop" -> packageForceStop(objectValue, currentPackage)
             "activity_launcher_query" -> activityLauncherQuery(objectValue)
             "activity_start" -> activityStart(objectValue)
+            "clipboard_read" -> {
+                requireKeys(objectValue)
+                ShizukuGuardedPlan(
+                    "/system/bin/app_process",
+                    listOf("-Djava.class.path=${apkPath(guardPath)}", "/", ShizukuClipboardReader::class.java.name),
+                    "/",
+                    10_000,
+                    MAX_OUTPUT_BYTES,
+                )
+            }
             else -> throw IllegalArgumentException("unknown Shizuku primitive")
         }
+    }
+
+    /** Android installs the guard at `<install>/lib/<abi>/`, beside the App's `base.apk`. */
+    private fun apkPath(guardPath: String): String {
+        val install = requireNotNull(File(guardPath).parentFile?.parentFile?.parentFile) { "guard is not installed" }
+        return "${install.path.replace(File.separatorChar, '/')}/base.apk"
     }
 
     private fun processStart(value: JsonObject): ShizukuGuardedPlan {

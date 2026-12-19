@@ -229,6 +229,11 @@ class DroidBridgeService : Service() {
             return keepAliveSettings.state().getOrElse { throw IllegalStateException("IO_ERROR") }.enabled
         }
 
+        override fun getKeepAliveInEffect(): Boolean {
+            verifyCaller()
+            return shizukuController.keepAliveInEffect
+        }
+
         override fun setKeepAliveEnabled(enabled: Boolean): Boolean {
             verifyCaller()
             keepAliveSettings.update { it.copy(enabled = enabled) }

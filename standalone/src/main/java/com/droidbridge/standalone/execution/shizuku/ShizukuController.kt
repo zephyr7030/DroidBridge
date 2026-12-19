@@ -1,6 +1,7 @@
 package com.droidbridge.standalone.execution.shizuku
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Binder
@@ -81,8 +82,13 @@ internal class ShizukuController(
         application.packageName,
         guardExecutor,
     )
-    private val packageExecutor = ShizukuPackageExecutor(application.packageName, guardExecutor)
+    private val packageExecutor = ShizukuPackageExecutor(application.packageName, guardExecutor) {
+        // Also true while the screen is off, before the lock itself takes hold.
+        !application.getSystemService(PowerManager::class.java).isInteractive ||
+            application.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    }
     private val fsExecutor = ShizukuFsClientExecutor()
+    private val secondScreenExecutor = ShizukuSecondScreenExecutor(application, scope)
 
     private val binderReceived = Shizuku.OnBinderReceivedListener {
         clearIncompatibleIdentity()
@@ -97,6 +103,14 @@ internal class ShizukuController(
     private var keepAliveWanted = false
     private val keepAliveLock = Any()
 
+    /** The token of the session whose user service accepted the wish to keep the Runtime alive. */
+    @Volatile
+    private var keptBy: Binder? = null
+
+    /** Whether the connected user service will wake the Runtime; the setting alone does not say so. */
+    val keepAliveInEffect: Boolean
+        get() = synchronized(this) { session }?.token?.let { it === keptBy } == true
+
     /** Asks the shell-side user service to wake the Runtime if it dies while a connection is enabled. */
     fun setKeepAliveWanted(wanted: Boolean) {
         keepAliveWanted = wanted
@@ -110,7 +124,8 @@ internal class ShizukuController(
         val wanted = keepAliveWanted
         // A user service from an older build of the same version code has no such transactions.
         runCatching { reconcileExemptions(remote, token, wanted) }
-        runCatching { remote.setKeepAlive(token, wanted) }
+        val accepted = runCatching { remote.setKeepAlive(token, wanted) }
+        if (accepted.isSuccess) keptBy = token.takeIf { wanted }
     }
 
     /**
@@ -463,6 +478,7 @@ internal class ShizukuController(
                 AndroidPrimitive.ShizukuProcessCancel -> processExecutor.cancel(candidate, request)
                 AndroidPrimitive.ShizukuPackagePrimitive -> packageExecutor.execute(candidate, request)
                 AndroidPrimitive.ShizukuFsPrimitive -> fsExecutor.execute(candidate, request)
+                AndroidPrimitive.ShizukuSecondScreen -> secondScreenExecutor.execute(candidate, request)
                 else -> throw ShizukuExecutionException("UNSUPPORTED")
             }
         } finally {
@@ -621,6 +637,7 @@ internal class ShizukuController(
         session?.let { current ->
             runCatching { current.remote.detachClient(current.token) }
             current.lost.complete(Unit)
+            secondScreenExecutor.onSessionLost(current.generation)
         }
         if (guardExecutor.hasActiveProofs()) cleanupPending = true
         val connection = activeConnection

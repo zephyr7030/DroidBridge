@@ -9,6 +9,15 @@ pub struct DomainError {
     pub os_error: Option<i32>,
     /// The step the peer that reported this failure names, when the failure crossed a process.
     pub peer_reason: Option<String>,
+    pub transfer: Option<Transfer>,
+}
+
+/// How far a transfer had come when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub received: u64,
+    /// Known when the server announced it.
+    pub total: Option<u64>,
 }
 
 impl DomainError {
@@ -18,6 +27,7 @@ impl DomainError {
             reason,
             os_error: None,
             peer_reason: None,
+            transfer: None,
         }
     }
 
@@ -40,6 +50,7 @@ impl DomainError {
             reason,
             os_error,
             peer_reason: None,
+            transfer: None,
         }
     }
 }

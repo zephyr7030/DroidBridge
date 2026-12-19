@@ -90,7 +90,8 @@ internal class AndroidMotherToolPlatformAccess(
     }
 
     override fun readClipboardText(): String? {
-        val clip = clipboard().primaryClip ?: return null
+        // Android answers an App in the background the same way as an empty clipboard.
+        val clip = clipboard().primaryClip ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
         if (clip.itemCount == 0) return null
         return clip.getItemAt(0).text?.toString()
     }

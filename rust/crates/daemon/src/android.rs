@@ -5,10 +5,10 @@ use crate::{
     command::{PackageRootPrimitive, RootCommandGuard},
     unix_transport::{receive_json, send_json},
 };
-use contract::{AndroidIntentInput, AndroidLaunchInput, ComponentName, ErrorCode};
+use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
 use runtime::{
-    AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
+    ActivityShown, AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
     AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LocalExecutionClaim,
     PrivilegedPackageRecord, ProviderToken,
 };
@@ -413,12 +413,12 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidLaunchInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         claim.checkpoint().map_err(clean)?;
         match execution.executor.provider {
             ProviderToken::MagiskFramework => {
                 let request = match input {
-                    AndroidLaunchInput::Package { package_name } => {
+                    AndroidLaunchInput::Package { package_name, .. } => {
                         json!({"operation": "launch_package", "package_name": package_name})
                     }
                     AndroidLaunchInput::Component {
@@ -433,7 +433,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 self.helper
                     .request(HelperFamily::Launch, request)
                     .and_then(require_completed)
-                    .map(|()| None)
+                    .map(|()| ActivityShown::default())
                     .map_err(clean)
             }
             _ => Err(stale()),
@@ -445,7 +445,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         execution: &AdmittedExecution,
         input: &AndroidIntentInput,
         claim: &LocalExecutionClaim,
-    ) -> Result<Option<ComponentName>, ExecutionFailure> {
+    ) -> Result<ActivityShown, ExecutionFailure> {
         claim.checkpoint().map_err(clean)?;
         match execution.executor.provider {
             ProviderToken::MagiskFramework => {
@@ -463,7 +463,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 self.helper
                     .request(HelperFamily::Launch, request)
                     .and_then(require_completed)
-                    .map(|()| None)
+                    .map(|()| ActivityShown::default())
                     .map_err(clean)
             }
             _ => Err(stale()),

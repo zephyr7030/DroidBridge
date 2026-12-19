@@ -32,12 +32,15 @@ pub fn context_catalog(input: &ContextCatalogInput) -> Result<ContextCatalogResu
     let actions = ACTION_SPECS
         .iter()
         .filter(|spec| spec.tool == input.namespace)
-        .map(|spec| CatalogAction {
-            name: spec.action.to_owned(),
-            automation_compatible: spec.automation_compatible,
-            capability_requirement: full.then(|| spec.capability_requirement.to_owned()),
+        .map(|spec| {
+            Ok(CatalogAction {
+                name: spec.action.to_owned(),
+                automation_compatible: spec.automation_compatible,
+                input: crate::mcp::action_input(spec.tool, spec.action)?,
+                capability_requirement: full.then(|| spec.capability_requirement.to_owned()),
+            })
         })
-        .collect();
+        .collect::<Result<_, DomainError>>()?;
     Ok(ContextCatalogResult {
         current_namespace: input.namespace.clone(),
         root_tools,

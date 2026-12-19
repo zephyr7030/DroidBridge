@@ -103,6 +103,7 @@ import androidx.compose.ui.platform.LocalLocale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import com.droidbridge.ui.common.KeepCurrent
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,6 +121,13 @@ fun AutomationsRoute(
         if (bulkText != null) {
             snackbar.showSnackbar(bulkText)
             viewModel.consumeBulkResult()
+        }
+    }
+    val switchError = state.switchError?.let { errorText(it) }
+    LaunchedEffect(switchError) {
+        if (switchError != null) {
+            snackbar.showSnackbar(switchError)
+            viewModel.consumeSwitchError()
         }
     }
     val loading = stringResource(R.string.state_loading)
@@ -171,7 +179,7 @@ fun AutomationsRoute(
                         }
                     }
                     items(rows, key = AutomationRow::automationId) { row ->
-                        AutomationListItem(row, { openDetail(row.automationId) }) { enabled ->
+                        AutomationListItem(row, row.automationId in state.switching, { openDetail(row.automationId) }) { enabled ->
                             viewModel.setEnabled(row, enabled)
                         }
                     }
@@ -224,7 +232,7 @@ private fun AutomationIntro(expandedAtFirst: Boolean) {
 }
 
 @Composable
-private fun AutomationListItem(row: AutomationRow, open: () -> Unit, setEnabled: (Boolean) -> Unit) {
+private fun AutomationListItem(row: AutomationRow, switching: Boolean, open: () -> Unit, setEnabled: (Boolean) -> Unit) {
     val tag = "automations:row:${row.automationId}"
     ListItem(
         headlineContent = { Text(row.name) },
@@ -236,7 +244,12 @@ private fun AutomationListItem(row: AutomationRow, open: () -> Unit, setEnabled:
             }
         },
         trailingContent = {
-            Switch(checked = row.enabled, onCheckedChange = setEnabled, modifier = Modifier.testTag("$tag:enabled"))
+            Switch(
+                checked = row.enabled,
+                enabled = !switching,
+                onCheckedChange = setEnabled,
+                modifier = Modifier.testTag("$tag:enabled"),
+            )
         },
         modifier = Modifier.clickable(onClick = open).testTag(tag),
     )
@@ -256,10 +269,12 @@ fun AutomationDetailRoute(
     viewModel: AutomationDetailViewModel,
     edit: () -> Unit,
     openTask: (String) -> Unit,
+    /** The identities this edition runs commands as. */
+    runAs: List<PlanRunAs> = PlanRunAs.entries,
     back: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
     // Leaving is consumed once: an exiting entry can compose again and must not pop twice.
     LaunchedEffect(state.deleted, state.loadError) {
         if (state.deleted || state.loadError?.code == NOT_FOUND) {
@@ -269,10 +284,12 @@ fun AutomationDetailRoute(
     }
     val snackbar = remember { SnackbarHostState() }
     val started = stringResource(R.string.snackbar_run_started)
-    val failure = state.runError?.let { errorText(it) }
-    LaunchedEffect(state.runStarted, failure) {
+    val notStarted = stringResource(R.string.snackbar_run_not_started)
+    val failure = state.error?.let { errorText(it) }
+    LaunchedEffect(state.runStarted, state.runNotStarted, failure) {
         when {
             state.runStarted -> snackbar.showSnackbar(started)
+            state.runNotStarted -> snackbar.showSnackbar(notStarted)
             failure != null -> snackbar.showSnackbar(failure)
             else -> return@LaunchedEffect
         }
@@ -317,9 +334,11 @@ fun AutomationDetailRoute(
                                 Icon(painterResource(triggerIcon(detail.automation["trigger"] as? JsonObject)), contentDescription = null)
                             },
                             overlineContent = { Text(stringResource(R.string.automation_trigger)) },
+                            supportingContent = triggerDetail(detail.automation.getValue("trigger") as JsonObject)?.let { { Text(it) } },
                             trailingContent = {
                                 Switch(
                                     checked = detail.enabled,
+                                    enabled = !state.switching,
                                     onCheckedChange = viewModel::setEnabled,
                                     modifier = Modifier.testTag("automation_detail:enabled"),
                                 )
@@ -330,7 +349,7 @@ fun AutomationDetailRoute(
                         SectionHeader(R.string.automation_actions)
                         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             AutomationSteps.describe(detail.automation.getValue("action") as JsonObject)
-                                .forEachIndexed { index, line -> StepLineText(line, index) }
+                                .forEachIndexed { index, line -> StepLineText(line, index, runAs) }
                             if (state.plan == null) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -353,12 +372,13 @@ fun AutomationDetailRoute(
                         }
                         Button(
                             onClick = viewModel::runNow,
+                            enabled = !state.runPending,
                             modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 48.dp)
                                 .testTag("automation_detail:action_run"),
                         ) {
                             Icon(painterResource(R.drawable.ic_play), contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.action_run_now))
+                            Text(stringResource(if (state.runPending) R.string.automation_run_pending else R.string.action_run_now))
                         }
                         HorizontalDivider()
                     }
@@ -392,19 +412,34 @@ fun AutomationDetailRoute(
 }
 
 @Composable
-private fun StepLineText(line: StepLine, index: Int) {
+private fun StepLineText(line: StepLine, index: Int, runAs: List<PlanRunAs>) {
     val text = when (line) {
         is StepLine.Step -> stepText(line.step)
         is StepLine.Call -> "${line.tool}.${line.action}"
+        is StepLine.Delay -> stringResource(R.string.step_wait_millis, line.millis)
         is StepLine.If -> stringResource(R.string.step_if, conditionText(line))
         is StepLine.Otherwise -> stringResource(R.string.step_otherwise)
         is StepLine.Repeat -> pluralStringResource(R.plurals.step_repeat, line.count, line.count)
         is StepLine.SetState -> stringResource(R.string.step_set_state, line.key, line.value)
     }
-    val continues = (line as? StepLine.Step)?.step?.continueOnFailure == true
+    val notes = listOfNotNull(
+        when (line) {
+            is StepLine.Step -> stepDetail(line.step)
+            is StepLine.Call -> line.args.toString()
+            is StepLine.Repeat -> line.delayMillis.takeIf { it > 0 }?.let { stringResource(R.string.step_repeat_delay, it) }
+            else -> null
+        },
+        ((line as? StepLine.Step)?.step as? PlanStep.RunCommand)?.let { runAsProblem(it.runAs, runAs) },
+        when (line) {
+            is StepLine.Step -> line.step.continueOnFailure
+            is StepLine.Call -> line.continueOnFailure
+            else -> false
+        }.let { continues -> if (continues) stringResource(R.string.step_continue) else null },
+    )
     val icon = when (line) {
         is StepLine.Step -> line.step.kind().icon
         is StepLine.Call -> R.drawable.ic_extension
+        is StepLine.Delay -> R.drawable.ic_hourglass
         is StepLine.If, is StepLine.Otherwise -> R.drawable.ic_tune
         is StepLine.Repeat -> R.drawable.ic_repeat
         is StepLine.SetState -> R.drawable.ic_tag
@@ -421,9 +456,9 @@ private fun StepLineText(line: StepLine, index: Int) {
         )
         Column {
             Text(text, style = MaterialTheme.typography.bodyLarge)
-            if (continues) {
+            notes.forEach { note ->
                 Text(
-                    stringResource(R.string.step_continue),
+                    note,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -552,7 +587,7 @@ private fun PlanForm(plan: AutomationPlan, viewModel: AutomationEditorViewModel)
                         modifier = Modifier
                             .clickable {
                                 chooser = false
-                                viewModel.addStep(kind.blank())
+                                viewModel.addStep(kind.blank(viewModel.runAs.first()))
                             }
                             .testTag("automation_editor:add_step:${kind.name}"),
                     )
@@ -675,13 +710,13 @@ private fun TriggerForm(trigger: PlanTrigger, change: (PlanTrigger) -> Unit) {
     }
 }
 
-private enum class StepKind(@StringRes val label: Int, @DrawableRes val icon: Int, val blank: () -> PlanStep) {
+private enum class StepKind(@StringRes val label: Int, @DrawableRes val icon: Int, val blank: (PlanRunAs) -> PlanStep) {
     OpenApp(R.string.step_kind_open_app, R.drawable.ic_apps, { PlanStep.OpenApp("") }),
     Tap(R.string.step_kind_tap, R.drawable.ic_touch_app, { PlanStep.TapElement(ElementBy.Text, "") }),
     Type(R.string.step_kind_type, R.drawable.ic_keyboard, { PlanStep.TypeText("") }),
     Key(R.string.step_kind_key, R.drawable.ic_keyboard_return, { PlanStep.PressKey(PlanKey.Back) }),
     Wait(R.string.step_kind_wait, R.drawable.ic_hourglass, { PlanStep.Wait(3) }),
-    Command(R.string.step_kind_command, R.drawable.ic_terminal, { PlanStep.RunCommand("") }),
+    Command(R.string.step_kind_command, R.drawable.ic_terminal, { runAs -> PlanStep.RunCommand("", runAs) }),
     Copy(R.string.step_kind_copy, R.drawable.ic_content_copy, { PlanStep.CopyText("") }),
 }
 
@@ -766,11 +801,14 @@ private fun StepCard(index: Int, step: PlanStep, count: Int, viewModel: Automati
                     }
                     Choice(
                         label = stringResource(R.string.field_run_as),
-                        options = PlanRunAs.entries,
+                        options = viewModel.runAs,
                         selected = step.runAs,
                         optionLabel = { stringResource(runAsLabel(it)) },
                         tag = "$tag:run_as",
                     ) { set(step.copy(runAs = it)) }
+                    runAsProblem(step.runAs, viewModel.runAs)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 is PlanStep.CopyText -> TextField(step.text, stringResource(R.string.field_text), "$tag:text") {
                     set(step.copy(text = it))
@@ -1090,6 +1128,36 @@ private fun triggerText(trigger: JsonObject, locale: java.util.Locale): String =
     )
     null -> stringResource(R.string.trigger_custom)
 }
+
+/** What the trigger's own line leaves out: a start still ahead, or the whole of one no template can say. */
+@Composable
+private fun triggerDetail(trigger: JsonObject): String? {
+    val plan = AutomationPlans.decodeTrigger(trigger) ?: return trigger.toString()
+    val start = when (plan) {
+        is PlanTrigger.Daily -> plan.start
+        is PlanTrigger.Weekly -> plan.start
+        else -> null
+    }
+    return start?.takeIf { it.isAfter(LocalDate.now()) }?.let {
+        stringResource(R.string.trigger_starts, it.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)))
+    }
+}
+
+/** Who runs a step, how it finds its target and how long it waits. */
+@Composable
+private fun stepDetail(step: PlanStep): String? = when (step) {
+    is PlanStep.TapElement -> stringResource(R.string.step_find, stringResource(byLabel(step.by)), step.waitSeconds)
+    is PlanStep.TypeText -> step.target?.let {
+        stringResource(R.string.step_find, stringResource(byLabel(ElementBy.TextContains)), step.waitSeconds)
+    }
+    is PlanStep.RunCommand -> stringResource(R.string.step_run_as, stringResource(runAsLabel(step.runAs)))
+    else -> null
+}
+
+/** A command saved for an identity this edition does not have fails each time it runs. */
+@Composable
+private fun runAsProblem(saved: PlanRunAs, available: List<PlanRunAs>): String? =
+    if (saved in available) null else stringResource(R.string.run_as_not_here, stringResource(runAsLabel(saved)))
 
 @Composable
 private fun stepText(step: PlanStep): String = when (step) {

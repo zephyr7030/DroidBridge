@@ -143,9 +143,10 @@ impl IngressState {
                 port,
                 Arc::new(|| {
                     if let Ok(mut state) = ingress_slot() {
-                        if let Some(manager) = state.remote.as_mut() {
-                            manager.reconcile();
-                        }
+                        match state.remote.as_mut() {
+                            Some(manager) if !manager.is_suspended() => manager.reconcile(),
+                            _ => return,
+                        };
                         let _ = state.reconcile_listener();
                         state.reconcile_tsnet();
                     }
@@ -376,6 +377,18 @@ mod bridge {
             "the MCP host bridge requires Android",
         )
     }
+}
+
+/// Removes remote access as part of a Runtime reset, before the reset counts as done.
+pub(crate) fn clear_remote_for_reset(base: &std::path::Path) -> Result<(), DomainError> {
+    let mut state = ingress_slot()?;
+    let cleared = match state.remote.as_mut() {
+        Some(manager) if manager.store().base() == base => manager.clear(),
+        _ => RemoteAccessManager::new(RemoteStore::new(base.to_path_buf())).clear(),
+    };
+    // A partly failed clear has already stopped what it removed.
+    let _ = state.reconcile_listener();
+    cleared.map_err(|_| DomainError::new(ErrorCode::IoError, "remote access was not cleared"))
 }
 
 fn ingress_slot() -> Result<std::sync::MutexGuard<'static, IngressState>, DomainError> {

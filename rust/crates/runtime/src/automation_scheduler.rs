@@ -161,6 +161,12 @@ where
         // After a failed canonical write, each pass first proves the store takes writes again;
         // until it does the pass fails and the loop's backoff paces the next probe.
         self.core.recover_store().await?;
+        if !self.core.admission_open() {
+            // What comes due during maintenance stays due; reopening admission is a change too.
+            *armed = None;
+            changes.notified().await;
+            return Ok(());
+        }
         // Until it is whole, `runtime.ready` is retried with every pass like any other admission.
         self.publish_runtime_ready().await?;
         // Requested runs need no time wake: the request itself is the canonical change.

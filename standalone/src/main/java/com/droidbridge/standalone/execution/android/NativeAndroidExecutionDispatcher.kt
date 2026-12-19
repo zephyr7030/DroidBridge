@@ -9,7 +9,7 @@ import kotlinx.coroutines.runBlocking
 internal object NativeAndroidExecutionDispatcher {
     private val registry = AtomicReference<AndroidExecutionRegistry?>(null)
     private var taskActivitySink: ((Long) -> Unit)? = null
-    private var taskActivityEpoch: String? = null
+    private var taskActivityHost: Pair<String, Long>? = null
     private var taskActivityRevision = -1L
     private var activeTaskCount = 0L
 
@@ -29,16 +29,18 @@ internal object NativeAndroidExecutionDispatcher {
 
     @JvmStatic
     @Synchronized
-    fun taskActivityChanged(runtimeEpoch: String, activeTasks: Long, canonicalRevision: Long) {
+    fun taskActivityChanged(runtimeEpoch: String, hostGeneration: Long, activeTasks: Long, canonicalRevision: Long) {
         if (runtimeEpoch.isEmpty() || activeTasks < 0 || canonicalRevision < 0) return
-        val epochChanged = runtimeEpoch != taskActivityEpoch
-        if (epochChanged) {
-            taskActivityEpoch = runtimeEpoch
+        // A reset keeps the epoch and starts its revisions again under the next generation.
+        val host = runtimeEpoch to hostGeneration
+        val hostChanged = host != taskActivityHost
+        if (hostChanged) {
+            taskActivityHost = host
             taskActivityRevision = -1L
         }
         if (canonicalRevision <= taskActivityRevision) return
         taskActivityRevision = canonicalRevision
-        if (!epochChanged && activeTasks == activeTaskCount) return
+        if (!hostChanged && activeTasks == activeTaskCount) return
         activeTaskCount = activeTasks
         taskActivitySink?.invoke(activeTasks)
     }

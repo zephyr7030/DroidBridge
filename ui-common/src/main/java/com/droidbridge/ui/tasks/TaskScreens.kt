@@ -54,44 +54,56 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.readIfFree
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class TaskDetailUiState(
     val snapshot: TaskSnapshot? = null,
-    val loadFailed: Boolean = false,
+    /** The last read got no answer, so [snapshot] only says what was true before. */
+    val unread: Boolean = false,
     val refreshing: Boolean = false,
     val notFound: Boolean = false,
-    val mutationFailed: Boolean = false,
+    val cancelFailed: Boolean = false,
 )
 
 class TaskDetailViewModel(
     private val repository: TaskRepository,
     private val taskId: String,
 ) : ViewModel() {
+    private val requests = Mutex()
     private val mutableState = MutableStateFlow(TaskDetailUiState())
     val state: StateFlow<TaskDetailUiState> = mutableState.asStateFlow()
 
-    fun refresh() = apply { repository.get(taskId) }
+    fun refresh() = shown { settle(repository.get(taskId)) }
 
-    fun cancel() = apply { repository.cancel(taskId) }
+    /** A Task that has ended never changes again. */
+    suspend fun poll() {
+        if (state.value.snapshot?.let(TaskPresentation::ended) == true) return
+        requests.readIfFree { settle(repository.get(taskId)) }
+    }
+
+    fun cancel() = shown {
+        val cancelled = repository.cancel(taskId)
+        if (cancelled is PublicResult.Success) settle(cancelled) else mutableState.update { it.copy(cancelFailed = true) }
+    }
 
     /** Leaving is consumed once: an exiting entry can compose again and must not pop twice. */
     fun consumeNotFound() = mutableState.update { it.copy(notFound = false) }
 
-    private fun apply(read: suspend () -> PublicResult<TaskSnapshot>) {
-        mutableState.update { it.copy(refreshing = true, mutationFailed = false) }
+    private fun shown(request: suspend () -> Unit) {
+        mutableState.update { it.copy(refreshing = true, cancelFailed = false) }
         viewModelScope.launch {
-            val result = read()
-            mutableState.update { current ->
-                when (result) {
-                    is PublicResult.Success -> TaskDetailUiState(snapshot = result.value)
-                    is PublicResult.Failure -> current.copy(
-                        refreshing = false,
-                        notFound = result.error.code == NOT_FOUND,
-                        loadFailed = current.snapshot == null,
-                        mutationFailed = current.snapshot != null,
-                    )
-                }
-            }
+            requests.withLock { request() }
+            mutableState.update { it.copy(refreshing = false) }
+        }
+    }
+
+    private fun settle(result: PublicResult<TaskSnapshot>) = mutableState.update { current ->
+        when (result) {
+            is PublicResult.Success -> current.copy(snapshot = result.value, unread = false)
+            is PublicResult.Failure -> current.copy(unread = true, notFound = result.error.code == NOT_FOUND)
         }
     }
 
@@ -120,7 +132,7 @@ internal fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults
 @OptIn(ExperimentalMaterial3Api::class)
 fun TaskDetailRoute(viewModel: TaskDetailViewModel, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
     // A missing identity returns to the owning list; no placeholder Task is synthesized.
     LaunchedEffect(state.notFound) {
         if (state.notFound) {
@@ -153,18 +165,18 @@ fun TaskDetailRoute(viewModel: TaskDetailViewModel, back: () -> Unit) {
     ) { padding ->
         val snapshot = state.snapshot
         Box(Modifier.fillMaxSize().padding(padding)) {
-            when (routeContent(snapshot != null, state.loadFailed || state.notFound)) {
+            when (routeContent(snapshot != null, state.unread || state.notFound)) {
                 RouteContent.Error -> RouteError("task_detail", viewModel::refresh)
                 RouteContent.Loading -> RouteLoading("task_detail")
                 RouteContent.Empty, RouteContent.Content ->
-                    TaskDetailContent(requireNotNull(snapshot), state.mutationFailed)
+                    TaskDetailContent(requireNotNull(snapshot), state.unread || state.cancelFailed)
             }
         }
     }
 }
 
 @Composable
-private fun TaskDetailContent(snapshot: TaskSnapshot, mutationFailed: Boolean) {
+private fun TaskDetailContent(snapshot: TaskSnapshot, failed: Boolean) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             ListItem(
@@ -209,7 +221,7 @@ private fun TaskDetailContent(snapshot: TaskSnapshot, mutationFailed: Boolean) {
         items(TaskPresentation.outputRefs(snapshot.result)) { ref ->
             ListItem(headlineContent = { Text(ref) }, modifier = Modifier.testTag("task_detail:output:$ref"))
         }
-        if (mutationFailed) item { RouteError("task_detail:cancel", retry = null) }
+        if (failed) item { RouteError("task_detail:cancel", retry = null) }
     }
 }
 

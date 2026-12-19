@@ -73,9 +73,9 @@
     <div class="foot" id="foot"></div>
   </div>
   <div class="phones">
-    <div class="phone back-left"><img id="shot-settings" alt=""></div>
+    <div class="phone back-left"><img id="shot-home" alt=""></div>
     <div class="phone back-right"><img id="shot-capabilities" alt=""></div>
-    <div class="phone front"><img id="shot-home" alt=""></div>
+    <div class="phone front"><img id="shot-second-screen" alt=""></div>
   </div>
   <script id="strings" type="application/json">
   {
@@ -83,15 +83,15 @@
       "name": "卓爱桥 DroidBridge",
       "headline": "让 AI 真的<br>在你手机上操作",
       "sub": "运行在手机里的 MCP 服务器<br>不需要电脑，不需要 ADB",
-      "chips": ["远程连接 Claude、Gemini、ChatGPT", "Root 自动化：开机自启，离线定时", "本地 MCP · 开源免费"],
-      "foot": "github.com/zephyr7030/DroidBridge  ·  Android 13–17"
+      "chips": ["AI 在小窗里操作，你照常用手机", "远程连接 Claude、Gemini、ChatGPT", "Root 自动化：开机自启，离线定时"],
+      "foot": "github.com/zephyr7030/DroidBridge  ·  开源免费  ·  Android 13–17"
     },
     "en": {
       "name": "DroidBridge",
       "headline": "AI that actually<br>uses your phone",
       "sub": "An MCP server that runs on the phone<br>No PC, no ADB",
-      "chips": ["Claude, Gemini and ChatGPT, from anywhere", "Root automation: starts at boot, runs offline", "Local MCP · open source"],
-      "foot": "github.com/zephyr7030/DroidBridge  ·  Android 13–17"
+      "chips": ["Works in a small window while you use your phone", "Claude, Gemini and ChatGPT, from anywhere", "Root automation: starts at boot, runs offline"],
+      "foot": "github.com/zephyr7030/DroidBridge  ·  Open source  ·  Android 13–17"
     }
   }
   </script>
@@ -109,7 +109,7 @@
       item.textContent = chip;
       chips.appendChild(item);
     }
-    for (const name of ['settings', 'capabilities', 'home']) {
+    for (const name of ['home', 'capabilities', 'second-screen']) {
       document.getElementById('shot-' + name).src = '../screenshots/' + lang + '/' + name + '.png';
     }
   </script>

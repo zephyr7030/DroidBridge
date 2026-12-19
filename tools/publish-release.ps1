@@ -123,14 +123,16 @@ Native "create $apkTag" {
 # 7. What users and the App download is exactly what was verified.
 $check = Join-Path $dist 'published'
 if (Test-Path $check) { Remove-Item -Recurse -Force $check }
-New-Item -ItemType Directory -Force (Join-Path $check 'apk'), (Join-Path $check 'magisk') | Out-Null
-Native "download $apkTag" { gh release download $apkTag --repo $repository --dir (Join-Path $check 'apk') }
-Native "download $moduleTag" { gh release download $moduleTag --repo $repository --dir (Join-Path $check 'magisk') }
-foreach ($pair in @(@($apkDist, 'apk', $apkFiles), @($moduleDist, 'magisk', $moduleFiles))) {
-    $source, $folder, $names = $pair
+New-Item -ItemType Directory -Force $check | Out-Null
+# GitHub's own digest of each asset: a large download can stall on this network.
+foreach ($pair in @(@($apkDist, $apkTag, $apkFiles), @($moduleDist, $moduleTag, $moduleFiles))) {
+    $source, $tag, $names = $pair
+    $assets = @(gh api "repos/$repository/releases/tags/$tag" --jq '.assets[] | {name, digest}' | ConvertFrom-Json)
+    if ($assets.Count -ne @($names).Count) { Fail "$tag holds exactly the verified files" }
     foreach ($name in $names) {
-        if ((Get-FileHash (Join-Path $source $name)).Hash -ne (Get-FileHash (Join-Path $check "$folder/$name")).Hash) {
-            Fail "published $folder/$name equals the verified artifact"
+        $digest = ($assets | Where-Object name -eq $name).digest
+        if ($digest -ne "sha256:$((Get-FileHash (Join-Path $source $name)).Hash.ToLowerInvariant())") {
+            Fail "published $tag/$name equals the verified artifact"
         }
     }
 }
@@ -160,9 +162,8 @@ do {
     if (-not $served) { Start-Sleep -Seconds 20 }
 } until ($served -or (Get-Date) -gt $deadline)
 if (-not $served) { Fail 'magisk/update.json on main is this release' }
-$zip = Join-Path $check 'update-zip.zip'
-Invoke-WebRequest -UseBasicParsing -OutFile $zip ((Get-Content -Raw $update | ConvertFrom-Json).zipUrl)
-if ((Get-FileHash $zip).Hash -ne (Get-FileHash (Join-Path $moduleDist "droidbridge-magisk-$version.zip")).Hash) {
+$zipUrl = (Get-Content -Raw $update | ConvertFrom-Json).zipUrl
+if ($zipUrl -ne "https://github.com/$repository/releases/download/$moduleTag/droidbridge-magisk-$version.zip") {
     Fail 'the updateJson zipUrl serves this module'
 }
 Pass 'Magisk updateJson offers this module'

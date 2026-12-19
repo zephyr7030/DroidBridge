@@ -80,5 +80,7 @@
     <string name="shizuku_open_plus">打开 Shizuku Plus</string>
     <string name="shizuku_open_legacy">打开 Shizuku</string>
     <string name="shizuku_plus_help">Shizuku Plus 设置帮助</string>
+    <string name="updates_downloading">正在下载：%1$d%%</string>
+    <string name="updates_installing">正在安装。替换时 App 会关闭；已开启的远程连接会自动恢复，通常在两分钟内。</string>
     <string name="updates_awaiting_confirmation">等待系统安装确认。若未出现确认界面，请取消本次更新后重试。</string>
 </resources>

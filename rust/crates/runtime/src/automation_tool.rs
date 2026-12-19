@@ -413,7 +413,11 @@ fn add_millis(instant: DateTime<Utc>, millis: u64) -> Result<DateTime<Utc>, Doma
 
 /// Parses the exact two-line S-LIFE-005 RRULE value in the definition's IANA timezone.
 fn rrule_set(rrule: &str, timezone: &str) -> Result<rrule::RRuleSet, DomainError> {
-    let invalid = || DomainError::invalid("Automation RRULE is invalid");
+    let invalid = || {
+        DomainError::invalid(
+            "rrule takes two lines: DTSTART:YYYYMMDDTHHMMSS in local time, then RRULE:FREQ=…",
+        )
+    };
     let zone = chrono_tz::Tz::from_str(timezone)
         .map_err(|_| DomainError::invalid("Automation timezone is not an IANA zone"))?;
     let normalized = rrule.replace("\r\n", "\n");
@@ -441,7 +445,7 @@ fn rrule_set(rrule: &str, timezone: &str) -> Result<rrule::RRuleSet, DomainError
     }
     format!("DTSTART;TZID={}:{local}\nRRULE:{rule}", zone.name())
         .parse::<rrule::RRuleSet>()
-        .map_err(|_| invalid())
+        .map_err(|_| DomainError::invalid("the RRULE line of rrule is not a valid rule"))
 }
 
 fn rrule_occurrence_after(

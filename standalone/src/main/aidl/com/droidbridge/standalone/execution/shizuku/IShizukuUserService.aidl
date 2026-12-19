@@ -1,5 +1,6 @@
 package com.droidbridge.standalone.execution.shizuku;
 
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import com.droidbridge.standalone.execution.shizuku.IShizukuExecutionCallback;
@@ -31,5 +32,7 @@ interface IShizukuUserService {
     void setKeepAlive(IBinder token, boolean enabled) = 7;
     boolean setIdleExemption(IBinder token, boolean exempt) = 8;
     boolean setBackgroundAllowed(IBinder token, boolean allowed) = 9;
+    void secondScreen(IBinder token, in byte[] request, in ParcelFileDescriptor reply) = 10;
+    Bundle secondScreenFrame(IBinder token, long afterFrame) = 11;
     void destroy() = 16777114;
 }

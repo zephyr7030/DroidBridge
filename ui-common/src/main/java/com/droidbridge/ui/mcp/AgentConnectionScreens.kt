@@ -13,7 +13,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -26,6 +25,7 @@ import com.droidbridge.ui.product.home.ConnectedAgent
 import com.droidbridge.ui.product.home.HomeMcpRow
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.settings.BackButton
+import com.droidbridge.ui.common.KeepCurrent
 
 /**
  * The parent level of the agent connection: Local MCP and the ChatGPT tunnel are peers under this one
@@ -42,17 +42,10 @@ fun AgentConnectionRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings = state.settings
-    val mcpLabel = settings?.let { mcpStateLabel(HomeProjection.mcpRow(it)) }
-    val tunnelLabel = when {
-        settings == null -> null
-        state.tunnelFailed -> R.string.state_error
-        else -> tunnelStatusLabel(state.tunnelSettings)
-    }
-    val remoteLabel = when {
-        settings == null -> null
-        state.remoteFailed -> R.string.state_error
-        else -> remoteStateLabel(state.remoteSettings)
-    }
+    // Each way is read on its own; one that could not be read says nothing about the others.
+    val mcpLabel = if (state.unread) R.string.state_error else settings?.let { mcpStateLabel(HomeProjection.mcpRow(it)) }
+    val tunnelLabel = if (state.tunnelFailed) R.string.state_error else state.tunnelSettings?.let(::tunnelStatusLabel)
+    val remoteLabel = if (state.remoteFailed) R.string.state_error else state.remoteSettings?.let(::remoteStateLabel)
     Scaffold(
         modifier = Modifier.testTag("route:AgentConnections"),
         topBar = {
@@ -63,7 +56,7 @@ fun AgentConnectionRoute(
         },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (state.failed) {
+            if (state.unread || state.tunnelFailed || state.remoteFailed) {
                 item {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.state_error)) },
@@ -83,7 +76,7 @@ fun AgentConnectionRoute(
             }
         }
     }
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
 }
 
 /** One connection way: its own name, the state its owner reports, and its own page. */

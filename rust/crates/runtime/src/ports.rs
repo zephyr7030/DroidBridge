@@ -20,6 +20,10 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait PersistencePort: Send + Sync {
     fn load(&self) -> Result<RuntimeState, DomainError>;
+    /// The same state for a caller that changes nothing, shared where the store keeps one.
+    fn read(&self) -> Result<Arc<RuntimeState>, DomainError> {
+        self.load().map(Arc::new)
+    }
     /// The bytes `state` would occupy if committed now. Admission measures a state it pruned,
     /// because a removed record's size is only known to its encoding.
     fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError>;
@@ -178,6 +182,12 @@ pub trait ExecutionPort: Send + Sync {
         &'a self,
         execution_id: &'a UuidV4,
     ) -> PortFuture<'a, Result<ExecutionCancelOutcome, DomainError>>;
+    /// Whether a visual call is for the second screen. Only the surface that issued a reference
+    /// knows which screen it was taken from, and the executor is chosen before the surface runs.
+    /// `offered`: this phone can have one, so a call that names no screen goes there.
+    fn is_for_second_screen(&self, _call: &contract::VisualCall, _offered: bool) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Default)]

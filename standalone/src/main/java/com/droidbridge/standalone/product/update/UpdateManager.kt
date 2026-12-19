@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /** One bounded HTTPS read; implementations enforce the S-DIST-001 host policy on every hop. */
@@ -94,10 +95,14 @@ data class VerifiedDownloads(val manifest: ReleaseManifest, val apk: File)
 
 data class UpdateState(
     val check: UpdateCheck,
-    val downloading: Boolean = false,
+    /** How much of the running download has arrived. */
+    val downloadPercent: Int? = null,
     val downloadFailure: UpdateFailureInfo? = null,
     val downloads: VerifiedDownloads? = null,
 ) {
+    val downloading: Boolean
+        get() = downloadPercent != null
+
     val downloadFailed: Boolean
         get() = downloadFailure != null
 
@@ -122,8 +127,18 @@ class UpdateManager(
     )
     val state: StateFlow<UpdateState> = mutableState.asStateFlow()
 
+    /**
+     * Checks and downloads run one at a time, so a finished download always belongs to the release
+     * shown beside it. The caller's scope must outlive the page that asked.
+     */
+    private val operation = Mutex()
+
     suspend fun check() {
         val configured = config as? ReleaseConfig.Configured ?: return
+        operation.runIfFree { check(configured) }
+    }
+
+    private suspend fun check(configured: ReleaseConfig.Configured) {
         mutableState.update { it.copy(check = UpdateCheck.Checking, downloadFailure = null) }
         val result = withContext(Dispatchers.IO) {
             runCatching {
@@ -155,16 +170,18 @@ class UpdateManager(
     }
 
     /** Downloads the APK of a verified product update. */
-    suspend fun download() {
+    suspend fun download() = operation.runIfFree { downloadChecked() }
+
+    private suspend fun downloadChecked() {
         val checked = (mutableState.value.check as? UpdateCheck.Checked)?.classification
         val manifest = (checked as? ReleaseClassification.ProductUpdate)?.manifest ?: return
-        mutableState.update { it.copy(downloading = true, downloadFailure = null) }
+        mutableState.update { it.copy(downloadPercent = 0, downloadFailure = null) }
         val result = withContext(Dispatchers.IO) {
             runCatching { VerifiedDownloads(manifest, fetchVerified(manifest.version, manifest.apk)) }
         }
         mutableState.update { current ->
             current.copy(
-                downloading = false,
+                downloadPercent = null,
                 downloadFailure = result.exceptionOrNull()?.let(::failureOf),
                 downloads = result.getOrNull() ?: current.downloads,
             )
@@ -190,6 +207,8 @@ class UpdateManager(
                         digest.update(buffer, 0, read)
                         output.write(buffer, 0, read)
                         written += read
+                        val percent = (written * 100 / artifact.size).toInt()
+                        mutableState.update { if (it.downloadPercent == percent) it else it.copy(downloadPercent = percent) }
                     }
                     output.fd.sync()
                 }
@@ -209,6 +228,15 @@ class UpdateManager(
     fun refreshDownloads() {
         mutableState.update { current ->
             current.copy(downloads = current.downloads?.takeIf { it.apk.isFile })
+        }
+    }
+
+    private suspend fun Mutex.runIfFree(run: suspend () -> Unit) {
+        if (!tryLock()) return
+        try {
+            run()
+        } finally {
+            unlock()
         }
     }
 

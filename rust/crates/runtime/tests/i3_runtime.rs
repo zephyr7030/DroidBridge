@@ -752,7 +752,7 @@ async fn i3_g04_old_instance_synchronous_mutation_is_interrupted_and_never_repla
             ended_at: None,
             executor: ExecutorRecord::from(&admitted),
             route: admission.route,
-            payload: admission.payload.clone(),
+            payload: std::sync::Arc::new(admission.payload.clone()),
             result: None,
             error: None,
             reserved_bytes: 16_384,
