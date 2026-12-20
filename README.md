@@ -47,10 +47,10 @@
 
 | On a second screen | With one command |
 |:---:|:---:|
-| <img src=".github/assets/demo/second-screen.gif" alt="Gemini adds an alarm in the clock app, shown in a small floating window over the chat" width="270"> | <img src=".github/assets/demo/command.gif" alt="Gemini adds the same alarm with one command" width="270"> |
-| Asked to work by sight, Gemini sets a 7:30 alarm in the clock app while the chat stays open. | Left to choose, it sets the same alarm without opening anything. |
+| <img src=".github/assets/demo/en/second-screen.gif" alt="Gemini adds an alarm in the clock app, shown in a small floating window over the chat" width="270"> | <img src=".github/assets/demo/en/command.gif" alt="Gemini adds the same alarm with one command" width="270"> |
+| Asked to work by sight, Gemini sets a 7:30 alarm in the clock app while the chat stays open. | Asked for a command, it sets the same alarm without opening anything. |
 
-<p align="center"><sub>Gemini on the same phone, at original speed with the waiting cut out.</sub></p>
+<p align="center"><sub>Gemini on the same phone, at original speed. In the first clip the waiting between steps is cut out.</sub></p>
 
 ## How agents connect
 

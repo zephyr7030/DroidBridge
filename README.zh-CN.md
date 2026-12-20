@@ -41,7 +41,7 @@
 
 | 在第二屏幕上操作 | 一条命令做完 |
 |:---:|:---:|
-| <img src=".github/assets/demo/second-screen.gif" alt="Gemini 在小窗里操作时钟应用加闹钟，对话照常显示" width="270"> | <img src=".github/assets/demo/command.gif" alt="Gemini 用一条命令加好同一个闹钟" width="270"> |
+| <img src=".github/assets/demo/zh/second-screen.gif" alt="Gemini 在小窗里操作时钟应用加闹钟，对话照常显示" width="270"> | <img src=".github/assets/demo/zh/command.gif" alt="Gemini 用一条命令加好同一个闹钟" width="270"> |
 | 让 Gemini 用视觉操作：它在小窗里打开时钟，加好 7:30 的闹钟，对话一直在眼前。 | 让它自己选办法：不打开任何应用，闹钟直接加好。 |
 
 <p align="center"><sub>同一台手机上的 Gemini，原速播放，只剪掉了等待。</sub></p>
