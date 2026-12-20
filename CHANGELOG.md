@@ -1,5 +1,21 @@
 # Changelog / 更新日志
 
+## 0.8.0
+
+### English
+- Root edition: Cloudflare Tunnel is built in. Use your own domain; the App guides you through every field. In our test from mainland China it answered much faster than Tailscale.
+- The small window shows which agent is working, and you can rename approved agents. An unused second screen closes after 3 minutes.
+- Agents open apps by the name on your phone and see the screen at once, so they need fewer calls.
+- A missing Accessibility or Shizuku permission now opens the right page when tapped. Remote connection comes first.
+- Root edition: permission to display over other apps is granted automatically, and the download is smaller.
+
+### 中文
+- Root 版内置 Cloudflare 隧道：用自己的域名，App 会一步步告诉你每一项怎么填；在中国大陆实测比 Tailscale 快很多。
+- 小窗会显示是哪个智能体在操作，已授权的智能体可以改名；副屏闲置 3 分钟自动关闭。
+- 智能体可以直接用手机上的应用名打开应用，并立刻看到界面，调用次数更少。
+- 无障碍或 Shizuku 未就绪时，点一下就能去对应页面；远程连接排到最前。
+- Root 版自动获得悬浮窗权限，安装包也更小了。
+
 ## 0.7.0
 
 ### English

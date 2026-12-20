@@ -383,7 +383,7 @@ impl VisualPrimitivePort for FixtureVisualPort {
     fn second_screen(
         &self,
         execution: &AdmittedExecution,
-        request: &runtime::SecondScreenRequest,
+        step: &runtime::SecondScreenStep,
         _claim: &LocalExecutionClaim,
     ) -> Result<runtime::SecondScreenReply, ExecutionFailure> {
         let expected = match execution.executor.host {
@@ -392,7 +392,8 @@ impl VisualPrimitivePort for FixtureVisualPort {
         };
         assert_eq!(execution.executor.provider, expected);
         let mut state = self.state.lock().unwrap();
-        state.second_screen.push(request.clone());
+        state.second_screen.push(step.request.clone());
+        assert_eq!(step.agent.as_deref(), Some("Gemini"));
         let mut facts = serde_json::json!({
             "open": true,
             "app": "com.example.opened",
@@ -406,7 +407,7 @@ impl VisualPrimitivePort for FixtureVisualPort {
         if let Some(token) = state.second_screen_refusal {
             facts["refused"] = token.into();
         }
-        match request {
+        match &step.request {
             runtime::SecondScreenRequest::Observe { include_image, .. } => {
                 let text = state
                     .node_text
@@ -516,6 +517,7 @@ async fn submit(
     let request = serde_json::json!({
         "protocol_version": 1,
         "request_id": format!("10000000-0000-4000-8000-{id:012x}"),
+        "agent": "Gemini",
         "payload": input,
     });
     serde_json::from_slice(
@@ -1795,6 +1797,16 @@ async fn i8_vis_a_call_that_names_no_screen_works_on_the_second_one_where_there_
     let (offered, primitive) = core(CapabilityState::Available, CapabilityState::Available);
     let opened = submit(&offered, 330, launch, NOW_MS).await;
     assert_eq!(opened["result"]["app"], "com.example.opened", "{opened}");
+    let first = &opened["result"]["observation"];
+    assert_eq!(first["screen"], "second", "{opened}");
+    assert!(first.get("image_ref").is_none());
+    let tap = serde_json::json!({
+        "tool":"visual","action":"interact",
+        "input":{"operation":"tap","target":"node","node_ref":first["nodes"][0]["node_ref"]}
+    });
+    let tapped = submit(&offered, 329, tap, NOW_MS + 1).await;
+    assert_eq!(tapped["result"]["delivered"], true, "{tapped}");
+    primitive.state.lock().unwrap().second_screen.truncate(2);
     let observed = submit(&offered, 331, observe.clone(), NOW_MS + 1).await;
     assert_eq!(observed["result"]["screen"], "second", "{observed}");
     assert!(observed["result"].get("notice").is_none());
@@ -1802,6 +1814,7 @@ async fn i8_vis_a_call_that_names_no_screen_works_on_the_second_one_where_there_
         primitive.state.lock().unwrap().second_screen.as_slice(),
         [
             runtime::SecondScreenRequest::Open { borrow: false, .. },
+            runtime::SecondScreenRequest::Observe { .. },
             runtime::SecondScreenRequest::Observe { .. }
         ]
     ));

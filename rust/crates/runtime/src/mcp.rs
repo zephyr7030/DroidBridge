@@ -107,12 +107,13 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- Observe, view images or interact. observe already includes any available image.\n",
                 "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
-                "- Coordinates: current observation_id and native display pixels.\n",
+                "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
+                "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
                 "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
                 "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
-                "- When you know the next few inputs, send them together with sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
+                "- When you know the next few inputs, send them together with action sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
                 "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
-                "- You work on a second screen while the user keeps using the phone: open the app with android launch, then observe and interact. ",
+                "- You work on a second screen while the user keeps using the phone: open the app with android launch, which returns its screen, then interact. ",
                 "To see what the user has on their own screen, observe with screen=\"main\"; leave it alone otherwise. `screen` in each result says which one it shows.\n",
                 "- When the user has to do something midway, call second_screen hand_over with then=resume and a message; `handoff` says when they are done.\n",
                 "- When you are finished: second_screen close, or hand_over with then=keep to leave the app open for the user."
@@ -126,7 +127,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Android apps",
             concat!(
                 "- Inspect packages, launch apps/intents, access clipboard and notifications.\n",
-                "- launch package opens the app on the second screen, for you to work in with visual; screen=\"main\" puts it in front of the user. Component launches and intents always open in front of the user.\n",
+                "- launch package opens the app, by the name the phone shows or its package name, on the second screen and returns its screen, for you to work in with visual; screen=\"main\" puts it in front of the user. Component launches and intents always open in front of the user.\n",
                 "- What opens in front of the user reports `foreground`: only `confirmed` means it is on screen. `phone_locked`: ask the user to unlock. Otherwise observe before continuing."
             ),
             false,
@@ -533,21 +534,21 @@ impl<H: McpHost> McpFacade<H> {
                 body: None,
             };
         }
-        self.handle_protocol(request).await
+        self.handle_protocol(request, None).await
     }
 
-    /// Handles an authenticated tunnel request after the control-plane transport has admitted it.
-    pub async fn handle_tunnel(&self, request: McpRequest) -> McpResponse {
+    /// Handles a request whose transport has already admitted it as coming from `agent`.
+    pub async fn handle_tunnel(&self, request: McpRequest, agent: Option<&str>) -> McpResponse {
         if request.method != "POST" {
             return McpResponse {
                 status: 405,
                 body: None,
             };
         }
-        self.handle_protocol(request).await
+        self.handle_protocol(request, agent).await
     }
 
-    async fn handle_protocol(&self, request: McpRequest) -> McpResponse {
+    async fn handle_protocol(&self, request: McpRequest, agent: Option<&str>) -> McpResponse {
         if !content_type_is_json(&request) {
             return McpResponse {
                 status: 415,
@@ -607,7 +608,7 @@ impl<H: McpHost> McpFacade<H> {
             Some(_) => return rpc_error(200, id, INVALID_REQUEST, "Invalid Request", None),
         };
         if legacy {
-            return self.handle_legacy(id, method, &params).await;
+            return self.handle_legacy(id, method, &params, agent).await;
         }
         if let Err(response) = validate_metadata_headers(&request, &id, method, &params) {
             return response;
@@ -615,7 +616,7 @@ impl<H: McpHost> McpFacade<H> {
         match method.as_str() {
             "server/discover" => self.discover(id, &params),
             "tools/list" => self.list_tools(id, &params),
-            "tools/call" => self.call_tool(id, &params, false).await,
+            "tools/call" => self.call_tool(id, &params, false, agent).await,
             "resources/list" => self.list_resources(id, &params).await,
             "resources/read" => self.read_resource(id, &params, false).await,
             _ => rpc_error(404, id, METHOD_NOT_FOUND, "Method not found", None),
@@ -630,12 +631,13 @@ impl<H: McpHost> McpFacade<H> {
         id: Value,
         method: &str,
         params: &Map<String, Value>,
+        agent: Option<&str>,
     ) -> McpResponse {
         let response = match method {
             "initialize" => return self.initialize(id, params),
             "ping" => return rpc_result(id, json!({})),
             "tools/list" => self.list_tools(id, params),
-            "tools/call" => self.call_tool(id, params, true).await,
+            "tools/call" => self.call_tool(id, params, true, agent).await,
             "resources/list" => self.list_resources(id, params).await,
             "resources/read" => self.read_resource(id, params, true).await,
             _ => return rpc_error(200, id, METHOD_NOT_FOUND, "Method not found", None),
@@ -744,7 +746,13 @@ impl<H: McpHost> McpFacade<H> {
         .unwrap_or_else(|| ("params.arguments".to_owned(), reason))
     }
 
-    async fn call_tool(&self, id: Value, params: &Map<String, Value>, legacy: bool) -> McpResponse {
+    async fn call_tool(
+        &self,
+        id: Value,
+        params: &Map<String, Value>,
+        legacy: bool,
+        agent: Option<&str>,
+    ) -> McpResponse {
         // Only the stateless revision carries `_meta` on every request.
         let (shaped, expected) = if legacy {
             (
@@ -839,11 +847,14 @@ impl<H: McpHost> McpFacade<H> {
                 ),
             );
         }
-        let envelope = json!({
+        let mut envelope = json!({
             "protocol_version": 1,
             "request_id": request_id,
             "payload": Value::Object(payload),
         });
+        if let Some(agent) = agent {
+            envelope["agent"] = Value::from(agent);
+        }
         let Ok(encoded) = serde_json::to_vec(&envelope) else {
             return self.call_failure(
                 id,
@@ -971,6 +982,16 @@ impl<H: McpHost> McpFacade<H> {
             serde_json::from_value::<contract::VisualSequenceResult>(structured.clone())
                 .ok()
                 .and_then(crate::visual_text::sequence_text)
+        } else if !is_error
+            && matches!(
+                operation.as_str(),
+                "visual.second_screen" | "android.launch"
+            )
+            && structured.get("observation").is_some()
+        {
+            serde_json::from_value::<contract::VisualSecondScreenResult>(structured.clone())
+                .ok()
+                .and_then(crate::visual_text::second_screen_text)
         } else {
             serde_json::to_string(&structured).ok()
         };

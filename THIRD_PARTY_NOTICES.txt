@@ -25,6 +25,7 @@ Generated deterministically from tools/third-party-direct.tsv.
 [build-tool] WinFlexBison 2.5.25 | GPL-3.0-or-later (build tool; not distributed) | https://github.com/lexxmark/winflexbison/releases/tag/v2.5.25
 [go] tailscale.com v1.106.6 | BSD-3-Clause | https://github.com/tailscale/tailscale
 [native] libpcap 1.10.6 | BSD-3-Clause | https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
+[program] cloudflared 2026.12.2 | Apache-2.0 | https://github.com/cloudflare/cloudflared
 [rust] base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64
 [rust] bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes
 [rust] chrono 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono

@@ -32,8 +32,8 @@
 ## Why DroidBridge
 
 - **Any agent, from anywhere.** Claude, Gemini, Antigravity and other agents connect over built-in
-  Tailscale (no domain of your own needed) or your own HTTPS tunnel, each approved on the phone with
-  a one-time pairing code. ChatGPT connects through OpenAI's official Secure MCP Tunnel, with no open
+  Tailscale (no domain of your own needed), a Cloudflare tunnel (built into the root edition) or your
+  own HTTPS tunnel, each approved on the phone with a one-time pairing code. ChatGPT connects through OpenAI's official Secure MCP Tunnel, with no open
   port and no relay of ours in between.
 - **You keep your phone.** With Shizuku or root, an agent works on a second screen while you go on
   using your own. A small floating window shows what it is doing; stop it or take the app over any
@@ -50,7 +50,7 @@
 | <img src=".github/assets/demo/en/second-screen.gif" alt="Gemini adds an alarm in the clock app, shown in a small floating window over the chat" width="270"> | <img src=".github/assets/demo/en/command.gif" alt="Gemini adds the same alarm with one command" width="270"> |
 | Asked to work by sight, Gemini sets a 7:30 alarm in the clock app while the chat stays open. | Asked for a command, it sets the same alarm without opening anything. |
 
-<p align="center"><sub>Gemini on the same phone, at original speed. In the first clip the waiting between steps is cut out.</sub></p>
+<p align="center"><sub>Gemini on the same phone, at original speed. In the first clip the longest waits are cut short.</sub></p>
 
 ## How agents connect
 
@@ -60,7 +60,7 @@ Three ways to connect, side by side:
 |---|---|---|
 | **ChatGPT official tunnel** | ChatGPT on the web (developer mode) | OpenAI's Secure MCP Tunnel. The phone polls OpenAI over HTTPS; no port is opened and no public address is needed. |
 | **Local MCP** | Agents on the same device, or on a computer over `adb forward` | Streamable HTTP on `127.0.0.1:8765/mcp` (root edition: port 8766) with a bearer token. |
-| **Remote connection** | Claude, Gemini, Antigravity, Claude Code, Codex and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**), or your own HTTPS tunnel (such as Cloudflare Tunnel). Each agent is approved once with a one-time pairing code (OAuth 2.1) and gets its own revocable token. |
+| **Remote connection** | Claude, Gemini, Antigravity, Claude Code, Codex and other agents that connect to an HTTPS address with OAuth | Built-in Tailscale (**Public Funnel** for an automatic `https://<device>.<tailnet>.ts.net/mcp` address without a custom domain, or **Tailnet only**); in the root edition also a built-in **Cloudflare tunnel** on your own domain; or your own HTTPS tunnel. Each agent is approved once with a one-time pairing code (OAuth 2.1) and gets its own revocable token. |
 
 ## What an agent can do
 
@@ -146,7 +146,8 @@ opens the right system page, and tells you when something is already covered by 
   emulators and ChromeOS. The root edition is arm64-v8a only.
 - For ChatGPT: a plan with web developer mode (Plus or higher), a Secure MCP Tunnel and a Runtime
   API key from the OpenAI platform.
-- For Claude, Gemini and other remote agents: a free Tailscale account, or your own HTTPS tunnel.
+- For Claude, Gemini and other remote agents: a free Tailscale account; or a Cloudflare account and your own
+  domain (root edition); or your own HTTPS tunnel.
 - Optional: [Shizuku](https://shizuku.rikka.app/), [Magisk](https://github.com/topjohnwu/Magisk),
   [KernelSU](https://github.com/tiann/KernelSU) or [APatch](https://github.com/bmax121/APatch) for
   the root edition.
@@ -209,11 +210,24 @@ on **Local MCP**.
 Funnel traffic reaches the phone through Tailscale's relay servers. Where the phone cannot reach
 them quickly, for example from mainland China, where we measured 3 to 19 seconds per TLS handshake
 through the Tokyo relay, an agent may stay "connecting" for minutes or time out. In that case use
-Option B with a tunnel that is fast from your network.
+Option B or C.
 
-**Option B — Custom external tunnel (for example Cloudflare Tunnel):**
+**Option B — Cloudflare tunnel (root edition only, needs your own domain):**
 
-1. Put the phone behind your own HTTPS address on a domain you own. Point its service at
+The module carries Cloudflare's official `cloudflared`, so nothing else has to be installed.
+
+1. Open **Agent connection → Remote connection**, choose **Cloudflare Tunnel**, and tap **Open
+   Cloudflare tunnels** to create a tunnel. Copy the whole install command it shows; do not run it.
+2. Back in the app tap **Paste from clipboard**, which takes the token out of the command. Enter your
+   domain on Cloudflare and save.
+3. Add the route in Cloudflare as the page shows, then add the connector to your agent and pair it as
+   in steps 3 and 4 above.
+
+**Option C — Custom external tunnel:**
+
+1. Put the phone behind your own HTTPS address, for example with a reverse proxy or a [Cloudflare
+   Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) you run
+   yourself. Point its service at
    `http://127.0.0.1:8765` (root edition: `8766`) and leave the `Host` header unchanged.
 2. Open **Agent connection → Remote connection**, choose **Custom external tunnel**, enter your public
    HTTPS address (such as `https://phone.example.com`), and save.

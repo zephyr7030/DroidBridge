@@ -30,7 +30,9 @@ use std::{
 
 mod second_screen;
 pub(crate) use second_screen::refusal_guidance as second_screen_guidance;
-pub use second_screen::{SecondScreenPlace, SecondScreenReply, SecondScreenRequest};
+pub use second_screen::{
+    SecondScreenPlace, SecondScreenReply, SecondScreenRequest, SecondScreenStep,
+};
 
 pub const VISUAL_OBSERVATION_LIMIT: usize = 32;
 const HAND_OVER_MESSAGE_CHARS: usize = 120;
@@ -104,6 +106,8 @@ pub struct VisualExecutionEnvelope {
     pub path_source_executor: Option<ExecutorRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub second_screen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 impl VisualExecutionEnvelope {
@@ -361,7 +365,7 @@ pub trait VisualPrimitivePort: Send + Sync {
     fn second_screen(
         &self,
         _execution: &AdmittedExecution,
-        _request: &SecondScreenRequest,
+        _step: &SecondScreenStep,
         _claim: &LocalExecutionClaim,
     ) -> Result<SecondScreenReply, ExecutionFailure> {
         Err(unavailable_visual())
@@ -1002,7 +1006,7 @@ where
                 &wanted,
             )
         };
-        // The input happened whatever became of the look at it, so it is never reported as failed.
+        // The step happened whatever became of the look at it, so it is never reported as failed.
         match seen {
             Ok(observation) => result["observation"] = observation,
             Err(failure) if failure.cleanup_verified => {
@@ -2172,6 +2176,7 @@ where
 pub async fn handle_visual_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     request_id: RequestId,
+    agent: Option<String>,
     payload_sha256: String,
     call: VisualCall,
     timestamp: String,
@@ -2252,6 +2257,7 @@ where
                 hierarchy_source,
                 path_source_executor,
                 second_screen,
+                agent,
             }),
             settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
             now_ms,
@@ -2318,11 +2324,14 @@ fn interaction_route(input: &VisualInteractInput, second_screen: bool) -> Visual
     }
 }
 
-/// Whether an interaction returns the screen it leaves behind.
+/// Whether a call returns the screen it leads to.
 fn wants_screen_back(call: &VisualCall) -> bool {
     match call {
         VisualCall::Interact(input) => input.observe(),
         VisualCall::Sequence(input) => input.observe,
+        VisualCall::SecondScreen(input) => {
+            matches!(input, contract::VisualSecondScreenInput::Open { .. })
+        }
         _ => false,
     }
 }

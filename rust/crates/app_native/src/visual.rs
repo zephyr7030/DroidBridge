@@ -11,7 +11,7 @@ use runtime::{
     AdmittedExecution, AndroidFrameworkFilesystemPort, CapabilityPort, CommandProcessCause,
     ExecutionFailure, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
     FilesystemPreflightPort, FilesystemPrimitivePort, LocalExecutionClaim, ProviderToken,
-    SecondScreenReply, SecondScreenRequest, VisualDisplaySnapshot, VisualEncodedImage,
+    SecondScreenReply, SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage,
     VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource,
     decode_android_command_settlement, parse_privileged_hierarchy, resolve_filesystem_executor,
     shizuku_filesystem_preflight,
@@ -262,7 +262,7 @@ where
     fn second_screen(
         &self,
         execution: &AdmittedExecution,
-        request: &SecondScreenRequest,
+        request: &SecondScreenStep,
         claim: &LocalExecutionClaim,
     ) -> Result<SecondScreenReply, ExecutionFailure> {
         claim.checkpoint().map_err(clean_failure)?;

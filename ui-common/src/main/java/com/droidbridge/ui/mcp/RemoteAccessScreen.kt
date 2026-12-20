@@ -55,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +63,8 @@ import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.common.RowIcon
+import com.droidbridge.ui.product.mcp.CloudflareSetup
+import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_CLOUDFLARE
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_EXTERNAL
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_FAILED
 import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_TAILSCALE_FUNNEL
@@ -69,6 +72,7 @@ import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_TAILSCALE_TAILNET
 import com.droidbridge.ui.product.mcp.RemoteClient
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
+import com.droidbridge.ui.product.mcp.completedAddress
 import com.droidbridge.ui.settings.BackButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,14 +113,16 @@ class RemoteAccessViewModel(private val connection: RuntimeConnection) : ViewMod
         mutableState.update { it.copy(settings = settings ?: it.settings, unread = settings == null) }
     }
 
-    fun configure(transport: String, publicUrl: String, complete: (Boolean) -> Unit) =
-        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport) }
+    fun configure(transport: String, publicUrl: String, token: String, complete: (Boolean) -> Unit) =
+        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport, token) }
 
     fun pair(complete: (RemoteSettings?) -> Unit = {}) = mutate(complete) { connection.pairRemote() }
 
     fun setEnabled(enabled: Boolean) = mutate { connection.setRemoteEnabled(enabled) }
 
     fun revoke(clientId: String) = mutate { connection.revokeRemoteClient(clientId) }
+
+    fun rename(clientId: String, name: String) = mutate { connection.renameRemoteClient(clientId, name) }
 
     fun clear() = mutate { connection.clearRemote() }
 
@@ -158,6 +164,11 @@ private val transportOptions = listOf(
         R.string.remote_transport_tailnet_body,
     ),
     TransportOption(
+        REMOTE_TRANSPORT_CLOUDFLARE,
+        R.string.remote_transport_cloudflare,
+        R.string.remote_transport_cloudflare_body,
+    ),
+    TransportOption(
         REMOTE_TRANSPORT_EXTERNAL,
         R.string.remote_transport_external,
         R.string.remote_transport_external_body,
@@ -181,17 +192,22 @@ fun RemoteAccessRoute(
     var editing by remember { mutableStateOf(false) }
     var selectedTransport by remember { mutableStateOf<String?>(null) }
     var publicUrl by remember { mutableStateOf<String?>(null) }
+    var tunnelToken by remember { mutableStateOf("") }
     var activePairingCode by remember { mutableStateOf<String?>(null) }
     var activePairingExpiresMs by remember { mutableStateOf<Long?>(null) }
     var pairingRemainingSec by remember { mutableStateOf(0L) }
     var revoking by remember { mutableStateOf<RemoteClient?>(null) }
+    var renaming by remember { mutableStateOf<RemoteClient?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val configured = settings?.configured == true
     val showConfigForm = settings != null && (!configured || editing)
     val activeTransport = selectedTransport ?: settings?.transport ?: REMOTE_TRANSPORT_TAILSCALE_FUNNEL
-    val isTailscale = activeTransport != REMOTE_TRANSPORT_EXTERNAL
-    val shownUrl = publicUrl ?: settings?.publicOrigin.orEmpty()
+    val isCloudflare = activeTransport == REMOTE_TRANSPORT_CLOUDFLARE
+    val isTailscale = activeTransport != REMOTE_TRANSPORT_EXTERNAL && !isCloudflare
+    val tokenSaved = settings?.transport == REMOTE_TRANSPORT_CLOUDFLARE
+    val typedUrl = publicUrl ?: settings?.publicOrigin.orEmpty()
+    val shownUrl = completedAddress(typedUrl, isCloudflare)
     val pairingCodeCopiedText = stringResource(R.string.remote_pair_code_copied)
     val loginLinkCopiedText = stringResource(R.string.remote_login_copied)
     val enableLinkCopiedText = stringResource(R.string.remote_enable_link_copied)
@@ -325,7 +341,7 @@ fun RemoteAccessRoute(
                             supportingContent = {
                                 Column {
                                     Text(stringResource(transportTitle(settings.transport)))
-                                    if (settings.transport == REMOTE_TRANSPORT_EXTERNAL) {
+                                    if (settings.transport == REMOTE_TRANSPORT_EXTERNAL || settings.transport == REMOTE_TRANSPORT_CLOUDFLARE) {
                                         Text(
                                             stringResource(
                                                 R.string.remote_external_target,
@@ -361,7 +377,10 @@ fun RemoteAccessRoute(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        transportOptions.forEach { option ->
+                        val offered = transportOptions.filter {
+                            it.wire != REMOTE_TRANSPORT_CLOUDFLARE || settings?.cloudflaredAvailable == true || tokenSaved
+                        }
+                        offered.forEach { option ->
                             val selected = activeTransport == option.wire
                             Card(
                                 colors = CardDefaults.cardColors(
@@ -403,25 +422,72 @@ fun RemoteAccessRoute(
                                 }
                             }
                         }
+                        if (isCloudflare) {
+                            Text(stringResource(R.string.remote_cloudflare_step_create), style = MaterialTheme.typography.bodyMedium)
+                            ExternalLinkRow(
+                                R.string.remote_cloudflare_open,
+                                CloudflareSetup.TUNNELS_URL,
+                                "remote:cloudflare_open",
+                                context::openWebPage,
+                                context::copyText,
+                            )
+                            Text(stringResource(R.string.remote_cloudflare_step_paste), style = MaterialTheme.typography.bodyMedium)
+                            val enterToken: (String) -> Unit = { tunnelToken = CloudflareSetup.token(it) ?: it }
+                            val tokenFound = CloudflareSetup.token(tunnelToken) != null
+                            OutlinedTextField(
+                                value = tunnelToken,
+                                onValueChange = enterToken,
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (tokenSaved) R.string.remote_cloudflare_token_saved else R.string.remote_cloudflare_token,
+                                        ),
+                                    )
+                                },
+                                supportingText = if (tunnelToken.isBlank()) null else ({
+                                    Text(
+                                        stringResource(
+                                            if (tokenFound) R.string.remote_cloudflare_token_found else R.string.remote_error_invalid_token,
+                                        ),
+                                    )
+                                }),
+                                isError = tunnelToken.isNotBlank() && !tokenFound,
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth().testTag("remote:token"),
+                            )
+                            TextButton(
+                                onClick = { context.clipboardText()?.let(enterToken) },
+                                modifier = Modifier.testTag("remote:paste_token"),
+                            ) { Text(stringResource(R.string.action_paste_clipboard)) }
+                            Text(stringResource(R.string.remote_cloudflare_step_domain), style = MaterialTheme.typography.bodyMedium)
+                        }
                         if (!isTailscale) {
                             OutlinedTextField(
-                                value = shownUrl,
+                                value = typedUrl,
                                 onValueChange = { publicUrl = it },
                                 label = { Text(stringResource(R.string.remote_public_url)) },
-                                placeholder = { Text("https://phone.example.com") },
+                                placeholder = { Text(if (isCloudflare) "example.com" else "https://phone.example.com") },
+                                supportingText = if (shownUrl == typedUrl) null else ({
+                                    Text(
+                                        stringResource(R.string.remote_public_url_completed, shownUrl),
+                                        modifier = Modifier.testTag("remote:url_completed"),
+                                    )
+                                }),
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                 modifier = Modifier.fillMaxWidth().testTag("remote:url"),
                             )
                         }
-                        if (!isTailscale) {
+                        if (!isTailscale && !isCloudflare) {
                             Text(
                                 stringResource(R.string.remote_external_target, settings?.tunnelTarget ?: "http://127.0.0.1:8765"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (!isTailscale && settings?.publicOrigin != null && publicUrl != null && publicUrl != settings.publicOrigin) {
+                        if (!isTailscale && settings?.publicOrigin != null && publicUrl != null && shownUrl != settings.publicOrigin) {
                             Text(
                                 stringResource(R.string.remote_saved_url_changed),
                                 style = MaterialTheme.typography.bodySmall,
@@ -443,7 +509,8 @@ fun RemoteAccessRoute(
                                 modifier = Modifier.testTag("remote:error"),
                             )
                         }
-                        val canSave = !state.loading && (isTailscale || shownUrl.isNotBlank())
+                        val canSave = !state.loading && (isTailscale || shownUrl.isNotBlank()) &&
+                            (!isCloudflare || CloudflareSetup.token(tunnelToken) != null || tokenSaved && tunnelToken.isBlank())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
@@ -451,9 +518,11 @@ fun RemoteAccessRoute(
                                         viewModel.configure(
                                             activeTransport,
                                             if (isTailscale) "" else shownUrl,
+                                            if (isCloudflare) tunnelToken else "",
                                         ) { saved ->
                                             if (saved) {
                                                 publicUrl = null
+                                                tunnelToken = ""
                                                 selectedTransport = null
                                                 editing = false
                                             }
@@ -484,6 +553,7 @@ fun RemoteAccessRoute(
                                         editing = false
                                         selectedTransport = null
                                         publicUrl = null
+                                        tunnelToken = ""
                                     },
                                     enabled = !state.loading,
                                     modifier = Modifier.testTag("remote:cancel_edit"),
@@ -599,9 +669,16 @@ fun RemoteAccessRoute(
                 }
                 val endpoint = settings.endpoint
                 if (settings.enabled && settings.state == "running" && endpoint != null) {
-                    item { StepTitle(R.string.remote_step_add, "remote:step:add") }
+                    // The first approved agent proves that the route is there.
+                    val routeMissing = settings.transport == REMOTE_TRANSPORT_CLOUDFLARE && settings.clients.isEmpty()
+                    val firstStep = if (routeMissing) 2 else 1
+                    if (routeMissing) {
+                        item { StepTitle(R.string.remote_step_route, "remote:step:route") }
+                        item { CloudflareRoute(settings, context::openWebPage, context::copyText) }
+                    }
+                    item { StepTitle(R.string.remote_step_add, "remote:step:add", firstStep) }
                     item { AgentHints(endpoint) }
-                    item { StepTitle(R.string.remote_step_pair, "remote:step:pair") }
+                    item { StepTitle(R.string.remote_step_pair, "remote:step:pair", firstStep + 1) }
                     item {
                         PairingCode(
                             code = activePairingCode,
@@ -674,11 +751,18 @@ fun RemoteAccessRoute(
                             Text(listOfNotNull(client.redirectHost.ifEmpty { null }, authorized, lastUsed).joinToString(" · "))
                         },
                         trailingContent = {
-                            TextButton(
-                                onClick = { revoking = client },
-                                enabled = !state.loading,
-                                modifier = Modifier.testTag("remote:revoke"),
-                            ) { Text(stringResource(R.string.remote_revoke)) }
+                            Row {
+                                TextButton(
+                                    onClick = { renaming = client },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.testTag("remote:rename"),
+                                ) { Text(stringResource(R.string.remote_rename)) }
+                                TextButton(
+                                    onClick = { revoking = client },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.testTag("remote:revoke"),
+                                ) { Text(stringResource(R.string.remote_revoke)) }
+                            }
                         },
                     )
                 }
@@ -695,6 +779,34 @@ fun RemoteAccessRoute(
         }
     }
 
+    renaming?.let { client ->
+        var name by remember(client.clientId) { mutableStateOf(client.name.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(R.string.remote_rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    modifier = Modifier.testTag("remote:rename_name"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.rename(client.clientId, name)
+                        renaming = null
+                    },
+                    enabled = name.isNotBlank(),
+                    modifier = Modifier.testTag("remote:rename_save"),
+                ) { Text(stringResource(R.string.remote_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     revoking?.let { client ->
         val name = client.name ?: stringResource(R.string.remote_unnamed_client)
         AlertDialog(
@@ -811,6 +923,52 @@ private fun AgentHints(endpoint: String) {
     }
 }
 
+/** What to enter in Cloudflare's dashboard, so that the public address leads to this phone. */
+@Composable
+private fun CloudflareRoute(settings: RemoteSettings, open: (String) -> Unit, copy: (String) -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("remote:cloudflare_route")) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.remote_cloudflare_route_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ExternalLinkRow(
+                R.string.remote_cloudflare_open,
+                CloudflareSetup.TUNNELS_URL,
+                "remote:cloudflare_route_open",
+                open,
+                copy,
+            )
+        }
+        val (subdomain, domain) = CloudflareSetup.hostname(settings.publicOrigin.orEmpty())
+        // The dashboard's own fields, in its order.
+        listOf(
+            R.string.remote_cloudflare_subdomain to subdomain,
+            R.string.remote_cloudflare_domain to domain,
+            R.string.remote_cloudflare_path to "",
+            R.string.remote_cloudflare_service_url to settings.tunnelTarget.orEmpty(),
+        ).forEach { (field, value) ->
+            ListItem(
+                headlineContent = { Text(stringResource(field)) },
+                supportingContent = { Text(value.ifEmpty { stringResource(R.string.remote_cloudflare_leave_empty) }) },
+                trailingContent = if (value.isEmpty()) null else ({
+                    TextButton(onClick = { copy(value) }) { Text(stringResource(R.string.remote_copy)) }
+                }),
+            )
+        }
+        Text(
+            stringResource(R.string.remote_cloudflare_route_finish),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+}
+
 /** The one-time code the agent's authorization page asks for, or the button that issues it. */
 @Composable
 private fun PairingCode(code: String?, remainingSec: Long, loading: Boolean, pair: () -> Unit, copy: (String) -> Unit) {
@@ -850,6 +1008,7 @@ private fun PairingCode(code: String?, remainingSec: Long, loading: Boolean, pai
 private fun transportTitle(transport: String): Int = when (transport) {
     REMOTE_TRANSPORT_TAILSCALE_FUNNEL -> R.string.remote_transport_funnel
     REMOTE_TRANSPORT_TAILSCALE_TAILNET -> R.string.remote_transport_tailnet
+    REMOTE_TRANSPORT_CLOUDFLARE -> R.string.remote_transport_cloudflare
     else -> R.string.remote_transport_external
 }
 
@@ -864,6 +1023,7 @@ internal fun remoteStateLabel(settings: RemoteSettings?): Int = when (settings?.
 
 private fun errorLabel(error: String): Int = when (error) {
     "INVALID_URL" -> R.string.remote_error_invalid_url
+    "INVALID_TOKEN" -> R.string.remote_error_invalid_token
     "INVALID_PIN" -> R.string.remote_error_invalid_pin
     "PIN_REQUIRED" -> R.string.remote_error_pin_required
     "FGS_START_REJECTED" -> R.string.remote_error_fgs_rejected

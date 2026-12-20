@@ -1,3 +1,5 @@
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.gradle.api.tasks.Copy
@@ -190,6 +192,26 @@ val buildMagiskTsnet by tasks.registering(Exec::class) {
     environment("TZ", "UTC")
 }
 
+/** The official, unmodified program of the release that `gradle/cloudflared.properties` names. */
+val cloudflaredRelease = Properties().apply {
+    rootProject.file("gradle/cloudflared.properties").inputStream().use(::load)
+}
+val cloudflaredBinary = layout.buildDirectory.file("generated/cloudflared/cloudflared")
+val fetchCloudflared by tasks.registering {
+    val version = cloudflaredRelease.getProperty("version")
+    val sha256 = cloudflaredRelease.getProperty("sha256")
+    val output = cloudflaredBinary
+    inputs.property("sha256", sha256)
+    outputs.file(output)
+    doLast {
+        val bytes = URI("https://github.com/cloudflare/cloudflared/releases/download/$version/cloudflared-linux-arm64")
+            .toURL().openStream().use { it.readBytes() }
+        val found = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        check(found == sha256) { "cloudflared $version has SHA-256 $found, not $sha256" }
+        output.get().asFile.writeBytes(bytes)
+    }
+}
+
 /**
  * The module of one build identity. The debug module carries this build's debug frontend; the
  * stable module is staged without it, because the release tooling adds the frontend only once
@@ -220,7 +242,7 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
     val stampedVersionCode = productVersionCode
     val frontendPackage = if (debugModule) "com.droidbridge.root.debug" else "com.droidbridge.root"
     val stageModule = tasks.register<Sync>("stage${capitalized}MagiskModule") {
-        dependsOn(buildRust, buildMagiskTsnet)
+        dependsOn(buildRust, buildMagiskTsnet, fetchCloudflared)
         dependsOn(helperJars.values)
         from(rootProject.file("magisk")) {
             exclude("framework-src/**")
@@ -239,6 +261,9 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
             rename { "droidbridge-exec-guard" }
         }
         from(tsnetBinary) {
+            into("bin")
+        }
+        from(cloudflaredBinary) {
             into("bin")
         }
         helperJars.forEach { (api, task) ->

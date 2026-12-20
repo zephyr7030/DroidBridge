@@ -43,6 +43,14 @@ internal object NativeRuntime {
         tsnetBinary: String?,
         clientId: String,
     ): String?
+    external fun nativeRemoteRename(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        clientId: String,
+        name: String,
+    ): String?
     external fun nativeRemoteClear(
         baseDir: String,
         port: Int,

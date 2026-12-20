@@ -5,10 +5,14 @@ package com.droidbridge.secondscreen
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.LocaleManager
 import android.app.UiAutomation
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -21,6 +25,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.LocaleList
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
@@ -35,6 +40,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -81,6 +87,20 @@ object SecondScreenPolicy {
             else -> Opening.Allow(borrowed = true)
         }
     }
+
+    /** The packages of the launcher [icons], package and label each, that the phone shows under [name]. */
+    fun packagesNamed(name: String, icons: List<Pair<String, String>>): Set<String> =
+        icons.filter { (_, label) -> label.trim().equals(name.trim(), ignoreCase = true) }
+            .mapTo(mutableSetOf()) { (packageName, _) -> packageName }
+
+    /**
+     * Whether a screen the agent left open ends. [idleMs] leaves out the time the agent could only
+     * wait, for the user or for the phone's screen; [unusedMs] is all the time since its last step.
+     */
+    fun expired(idleMs: Long, unusedMs: Long): Boolean = idleMs >= IDLE_LIMIT_MS || unusedMs >= UNUSED_LIMIT_MS
+
+    private const val IDLE_LIMIT_MS = 3 * 60 * 1_000L
+    private const val UNUSED_LIMIT_MS = 30 * 60 * 1_000L
 }
 
 /**
@@ -194,9 +214,13 @@ class SecondScreenHost(base: Context) {
     private var stoppedByUser = false
     private var finishedByUser = false
 
+    /** Who took the latest step, when their approval has a name. */
+    private var agent: String? = null
+
     /** Orders the answers, which can reach the window in another order than they were given. */
     private var answers = 0L
     private var lastUseAt = SystemClock.elapsedRealtime()
+    private var idleSince = lastUseAt
 
     fun execute(request: JsonObject): SecondScreenReply {
         val operation = request.string("operation")
@@ -207,8 +231,14 @@ class SecondScreenHost(base: Context) {
             if (operation !in UNSTOPPED_OPERATIONS && (stopping || stoppedByUser && session != null)) {
                 return@synchronized facts { put("refused", "STOPPED_BY_USER") }
             }
-            if (operation != "status") lastUseAt = SystemClock.elapsedRealtime()
-            if (operation != "status" && operation !in WINDOW_OPERATIONS) session?.returned = false
+            if (operation != "status") {
+                lastUseAt = SystemClock.elapsedRealtime()
+                idleSince = lastUseAt
+            }
+            if (operation != "status" && operation !in WINDOW_OPERATIONS) {
+                session?.returned = false
+                agent = request["agent"]?.jsonPrimitive?.contentOrNull
+            }
             session?.let(::settle)
             try {
                 perform(operation, request)
@@ -278,7 +308,10 @@ class SecondScreenHost(base: Context) {
     /** Ends a screen nobody used for a while; returns whether one is still open. */
     @Synchronized
     fun reclaimIdle(): Boolean {
-        if (session != null && SystemClock.elapsedRealtime() - lastUseAt >= IDLE_LIMIT_MS) {
+        val current = session ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (!powerManager.isInteractive || userTurn(current) != null) idleSince = now
+        if (SecondScreenPolicy.expired(now - idleSince, now - lastUseAt)) {
             runCatching { close() }.onFailure { Log.w(LOG_TAG, "an idle second screen stays open", it) }
         }
         return session != null
@@ -289,9 +322,10 @@ class SecondScreenHost(base: Context) {
         runCatching { close() }.onFailure { Log.w(LOG_TAG, "second screen did not close", it) }
     }
 
-    private fun open(packageName: String, borrow: Boolean): SecondScreenReply {
-        val launcher = packageManager.getLaunchIntentForPackage(packageName)?.component
+    private fun open(asked: String, borrow: Boolean): SecondScreenReply {
+        val launcher = (packageManager.getLaunchIntentForPackage(asked) ?: launcherNamed(asked))?.component
             ?: throw SecondScreenRefusal("APP_NOT_FOUND")
+        val packageName = launcher.packageName
         if (!powerManager.isInteractive) throw SecondScreenRefusal("PHONE_SCREEN_OFF")
         val opening = SecondScreenPolicy.opening(
             packageName, borrow, tasks(), session?.displayId,
@@ -304,6 +338,32 @@ class SecondScreenHost(base: Context) {
         stoppedByUser = false
         finishedByUser = false
         return facts {}
+    }
+
+    private fun launcherNamed(name: String): Intent? {
+        val icons = packageManager
+            .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo }
+        // This process keeps the language it started with, so the phone's is asked for each time.
+        // Agents often use an app's English name whatever language the phone is in.
+        val phone = context.getSystemService(LocaleManager::class.java).systemLocales
+        for (locales in listOf(phone, LocaleList(Locale.ENGLISH))) {
+            val packages = SecondScreenPolicy.packagesNamed(name, icons.map { it.packageName to label(it, locales) })
+            if (packages.size > 1) throw SecondScreenRefusal("APP_NAME_SHARED")
+            packages.singleOrNull()?.let { return packageManager.getLaunchIntentForPackage(it) }
+        }
+        return null
+    }
+
+    private fun label(icon: ActivityInfo, locales: LocaleList): String {
+        val app = icon.applicationInfo
+        val resource = icon.labelRes.takeIf { it != 0 }
+            ?: app.labelRes.takeIf { it != 0 && icon.nonLocalizedLabel == null }
+        val translated = resource?.let {
+            val language = Configuration().apply { setLocales(locales) }
+            runCatching { packageManager.getResourcesForApplication(app, language).getString(it) }.getOrNull()
+        }
+        return translated ?: icon.loadLabel(packageManager).toString()
     }
 
     private fun start(packageName: String, component: String, borrowed: Boolean) {
@@ -779,6 +839,7 @@ class SecondScreenHost(base: Context) {
             put("density_dpi", current.densityDpi)
         })
         put("returned", current.returned)
+        agent?.let { put("agent", it) }
         val lent = userTurn(current)
         if (lent != null) {
             put("waiting", true)
@@ -840,6 +901,5 @@ class SecondScreenHost(base: Context) {
         const val NODES_TIMEOUT_MS = 3_000L
         const val COMMAND_TIMEOUT_MS = 10_000L
         const val WAKE_TIMEOUT_MS = 1_000L
-        const val IDLE_LIMIT_MS = 30 * 60 * 1_000L
     }
 }

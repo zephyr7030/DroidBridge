@@ -59,6 +59,15 @@ pub enum SecondScreenRequest {
     },
 }
 
+/// A request and the agent it is made for, whose name the user sees beside the picture.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SecondScreenStep {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(flatten)]
+    pub request: SecondScreenRequest,
+}
+
 /// Where an input was checked. The device refuses it on any other screen or task, so one that
 /// another agent or the user put in front in between is never touched.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -145,7 +154,7 @@ const REFUSALS: &[Refusal] = &[
         token: "NOT_OPEN",
         code: ErrorCode::NotFound,
         reason: "second screen is not open",
-        guidance: "No app is open on the second screen, where you work by default. Open one with android launch. To see what the user has in front of them instead, observe with screen=\"main\".",
+        guidance: "No app is open on the second screen, where you work by default; one left unused for 3 minutes closes by itself. Open one with android launch. To see what the user has in front of them instead, observe with screen=\"main\".",
     },
     Refusal {
         token: "STOPPED_BY_USER",
@@ -187,7 +196,13 @@ const REFUSALS: &[Refusal] = &[
         token: "APP_NOT_FOUND",
         code: ErrorCode::NotFound,
         reason: "app is not installed or cannot be opened",
-        guidance: "No installed app with that package_name can be opened. Find the name with android package list.",
+        guidance: "No app with that package name, or with that name under its icon, can be opened. Use the name the phone shows, in the phone's language, or find the package name with android package list.",
+    },
+    Refusal {
+        token: "APP_NAME_SHARED",
+        code: ErrorCode::InvalidArgument,
+        reason: "several apps have that name",
+        guidance: "Several apps on this phone have that name, so none was opened. Find the package name of the right one with android package list and inspect, and ask the user if it stays unclear.",
     },
     Refusal {
         token: "LAUNCH_FAILED",
@@ -253,7 +268,7 @@ pub(crate) fn refusal_guidance(reason: &str) -> Option<&'static str> {
         .map(|refusal| refusal.guidance)
 }
 
-const FINISH: &str = "Work there with visual observe and the references it returns. When the user has to do something midway, call hand_over with then=resume and a message saying what. When you are finished, use close, or hand_over with then=keep to leave the app open for them.";
+const FINISH: &str = "Work there with visual interact, on the references of the observation that came with this, or observe first if there is none. When the user has to do something midway, call hand_over with then=resume and a message saying what. When you are finished, use close, or hand_over with then=keep to leave the app open for them.";
 const WAITING: &str = "Handed over: the user has the app on the main screen and has not pressed Done yet. Call visual second_screen, operation wait, to go on waiting.";
 const WAITED: &str = "The user still has the app and has not pressed Done, and waiting is over: do not call wait again now. End your turn: tell them what to do, to press Done (操作完成) in the small window, and then to write to you here, because nothing can wake you by itself. Start with wait when they do.";
 const UNSEEN: &str = "Handed over, but the app in front hides floating windows, so the user sees neither your message nor the Done button, and waiting is no use. End your turn now: tell them what to do, that the Done button (操作完成) appears once they leave the app, for example by going to the home screen, and to write to you here after pressing it. Start with wait when they do.";
@@ -353,7 +368,14 @@ fn ask<P: VisualPrimitivePort>(
     request: &SecondScreenRequest,
 ) -> Result<(Facts, Option<Vec<u8>>), ExecutionFailure> {
     claim.checkpoint().map_err(verified_failure)?;
-    let reply = primitives.second_screen(execution, request, claim)?;
+    let step = SecondScreenStep {
+        agent: match &execution.payload {
+            ExecutionPayload::VisualCall(envelope) => envelope.agent.clone(),
+            _ => None,
+        },
+        request: request.clone(),
+    };
+    let reply = primitives.second_screen(execution, &step, claim)?;
     let facts: Facts = serde_json::from_slice(&reply.facts).map_err(|_| invalid_reply())?;
     if let Some(token) = &facts.refused {
         return Err(refusal(token));
@@ -414,7 +436,11 @@ pub(super) async fn execute_second_screen<A: ArtifactPort, P: VisualPrimitivePor
             Err(verified_failure(stale_reference()))
         }
     };
-    if result.is_ok() && !matches!(envelope.call, VisualCall::SecondScreen(_)) {
+    let works_there = match &envelope.call {
+        VisualCall::SecondScreen(input) => matches!(input, VisualSecondScreenInput::Open { .. }),
+        _ => true,
+    };
+    if result.is_ok() && works_there {
         agent_has_the_app(observations, envelope.admitted_at_ms)?;
     }
     if matches!(&result, Err(failure) if failure.error.reason == NOT_SUPPORTED) {
@@ -542,6 +568,8 @@ async fn manage<P: VisualPrimitivePort>(
             let unseen = next == LAST_STEP && facts.message_shown == Some(false);
             format!("{next}{}", if unseen { LAST_STEP_UNSEEN } else { "" })
         }),
+        observation: None,
+        observation_unavailable_reason: None,
     })
 }
 

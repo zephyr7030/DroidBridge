@@ -6,8 +6,9 @@
 //! authority and one file format.
 
 use crate::{
-    OAuthPersistence, OAuthRecords, OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle,
-    TsnetMode, TsnetPhase, clear_tsnet_state, tsnet_state_dir,
+    CloudflaredCommand, CloudflaredHandle, CloudflaredState, OAuthPersistence, OAuthRecords,
+    OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle, TsnetMode, TsnetPhase,
+    clear_tsnet_state, tsnet_state_dir,
 };
 use contract::ErrorCode;
 use domain::DomainError;
@@ -38,6 +39,7 @@ pub enum RemoteTransport {
     External,
     TailscaleFunnel,
     TailscaleTailnet,
+    Cloudflare,
 }
 
 impl RemoteTransport {
@@ -46,6 +48,7 @@ impl RemoteTransport {
             "external" => Some(Self::External),
             "tailscale_funnel" => Some(Self::TailscaleFunnel),
             "tailscale_tailnet" => Some(Self::TailscaleTailnet),
+            "cloudflare" => Some(Self::Cloudflare),
             _ => None,
         }
     }
@@ -55,12 +58,13 @@ impl RemoteTransport {
             Self::External => "external",
             Self::TailscaleFunnel => "tailscale_funnel",
             Self::TailscaleTailnet => "tailscale_tailnet",
+            Self::Cloudflare => "cloudflare",
         }
     }
 
     pub fn tsnet_mode(self) -> Option<TsnetMode> {
         match self {
-            Self::External => None,
+            Self::External | Self::Cloudflare => None,
             Self::TailscaleFunnel => Some(TsnetMode::Funnel),
             Self::TailscaleTailnet => Some(TsnetMode::Tailnet),
         }
@@ -79,6 +83,9 @@ pub struct RemoteSettings {
     #[serde(default)]
     pub transport: RemoteTransport,
     pub public_origin: String,
+    /// The Cloudflare tunnel's token; set exactly while that is the transport, and never shown again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tunnel_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pin_salt: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -98,6 +105,7 @@ impl RemoteSettings {
             enabled: false,
             transport,
             public_origin,
+            tunnel_token: String::new(),
             pin_salt: String::new(),
             pin_hash: String::new(),
             records: OAuthRecords::default(),
@@ -121,7 +129,9 @@ impl RemoteSettings {
             crate::normalize_public_origin(&self.public_origin).as_ref()
                 == Some(&self.public_origin)
         };
-        self.schema_version == SCHEMA_VERSION && origin_ok
+        let token_ok =
+            (self.transport == RemoteTransport::Cloudflare) != self.tunnel_token.is_empty();
+        self.schema_version == SCHEMA_VERSION && origin_ok && token_ok
     }
 }
 
@@ -272,7 +282,11 @@ pub struct RemoteAccessManager {
     tsnet: Option<TsnetHandle>,
     /// Helpers in a row that ended before they reached the tailnet.
     tsnet_failures: u32,
-    tsnet_start_error: Option<String>,
+    cloudflared_command: Option<CloudflaredCommand>,
+    cloudflared: Option<CloudflaredHandle>,
+    /// Runs in a row that ended early.
+    cloudflared_failures: u32,
+    transport_error: Option<String>,
     /// The host stopped serving; a helper that ends or reports only now starts nothing again.
     suspended: bool,
 }
@@ -287,7 +301,10 @@ impl RemoteAccessManager {
             tsnet_dns: Vec::new(),
             tsnet: None,
             tsnet_failures: 0,
-            tsnet_start_error: None,
+            cloudflared_command: None,
+            cloudflared: None,
+            cloudflared_failures: 0,
+            transport_error: None,
             suspended: false,
         }
     }
@@ -302,6 +319,11 @@ impl RemoteAccessManager {
 
     pub fn set_tsnet_binary(&mut self, binary: Option<PathBuf>) {
         self.tsnet_binary = binary;
+    }
+
+    /// The host that has `cloudflared` says how to run it; one that has not offers no such transport.
+    pub fn set_cloudflared(&mut self, command: Option<CloudflaredCommand>) {
+        self.cloudflared_command = command;
     }
 
     pub fn update_tsnet_dns(&mut self, servers: Vec<String>) {
@@ -349,28 +371,79 @@ impl RemoteAccessManager {
         self.active_server()
     }
 
-    /// Starts, keeps, or stops the embedded `tsnet` helper to match the committed `remote.json`.
-    /// `on_change` runs when the helper's origin was committed or a helper that ended by itself is due
+    /// Starts, keeps, or stops the program that carries the committed transport. `on_change` runs
+    /// when the Tailscale helper's origin was committed or a program that ended by itself is due
     /// again; the caller reconciles everything it serves.
-    pub fn reconcile_tsnet(&mut self, port: u16, on_change: Arc<dyn Fn() + Send + Sync>) {
+    pub fn reconcile_transport(&mut self, port: u16, on_change: Arc<dyn Fn() + Send + Sync>) {
         self.suspended = false;
-        let desired = self
+        let settings = self
             .store
             .read()
             .ok()
             .flatten()
-            .filter(|settings| settings.enabled)
+            .filter(|settings| settings.enabled);
+        let mode = settings
+            .as_ref()
             .and_then(|settings| settings.transport.tsnet_mode());
-        let Some(mode) = desired else {
+        let token = settings
+            .map(|settings| settings.tunnel_token)
+            .filter(|token| !token.is_empty());
+        if mode.is_none() {
             self.tsnet = None;
-            self.tsnet_start_error = None;
+        }
+        if token.is_none() {
+            self.cloudflared = None;
+        }
+        match (mode, token) {
+            (Some(mode), _) => self.reconcile_tsnet(mode, port, on_change),
+            (None, Some(token)) => self.reconcile_cloudflared(&token, on_change),
+            (None, None) => self.transport_error = None,
+        }
+    }
+
+    fn reconcile_cloudflared(&mut self, token: &str, on_change: Arc<dyn Fn() + Send + Sync>) {
+        if self
+            .cloudflared
+            .as_ref()
+            .is_some_and(|handle| handle.token() == token && handle.ended_after().is_none())
+        {
             return;
+        }
+        let ended = self.cloudflared.take().and_then(|it| it.ended_after());
+        self.cloudflared_failures = match ended {
+            Some(ran) if ran < MAX_RETRY_DELAY => self.cloudflared_failures.saturating_add(1),
+            _ => 0,
         };
+        let retry = retry_delay(self.cloudflared_failures);
+        let on_exit = Box::new(move || {
+            std::thread::sleep(retry);
+            on_change();
+        });
+        let started = match &self.cloudflared_command {
+            Some(command) => CloudflaredHandle::start(Arc::clone(command), token, on_exit)
+                .map_err(|error| format!("cannot start cloudflared: {error}")),
+            None => Err("cloudflared is not installed".to_owned()),
+        };
+        match started {
+            Ok(handle) => {
+                self.cloudflared = Some(handle);
+                self.transport_error = None;
+            }
+            Err(error) => self.transport_error = Some(error),
+        }
+    }
+
+    fn reconcile_tsnet(
+        &mut self,
+        mode: TsnetMode,
+        port: u16,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) {
         let target = format!("http://127.0.0.1:{port}");
         if self.tsnet.as_ref().is_some_and(|handle| {
             handle.mode() == mode && handle.target() == target && !handle.is_failed()
         }) {
-            self.tsnet_start_error = None;
+            self.transport_error = None;
             return;
         }
         self.tsnet_failures = match self.tsnet.take() {
@@ -380,7 +453,7 @@ impl RemoteAccessManager {
             _ => 0,
         };
         let Some(binary) = self.tsnet_binary.clone() else {
-            self.tsnet_start_error = Some("embedded Tailscale helper is not installed".to_owned());
+            self.transport_error = Some("embedded Tailscale helper is not installed".to_owned());
             return;
         };
         let state_dir = tsnet_state_dir(self.store.base());
@@ -392,7 +465,7 @@ impl RemoteAccessManager {
                 on_change();
             })
         };
-        let retry = tsnet_retry_delay(self.tsnet_failures);
+        let retry = retry_delay(self.tsnet_failures);
         let on_exit = Box::new(move || {
             std::thread::sleep(retry);
             on_change();
@@ -408,10 +481,10 @@ impl RemoteAccessManager {
         ) {
             Ok(handle) => {
                 self.tsnet = Some(handle);
-                self.tsnet_start_error = None;
+                self.transport_error = None;
             }
             Err(error) => {
-                self.tsnet_start_error = Some(error);
+                self.transport_error = Some(error);
             }
         }
     }
@@ -420,7 +493,8 @@ impl RemoteAccessManager {
     pub fn suspend(&mut self) {
         self.suspended = true;
         self.tsnet = None;
-        self.tsnet_start_error = None;
+        self.cloudflared = None;
+        self.transport_error = None;
         self.running = None;
         self.failed = false;
     }
@@ -437,17 +511,31 @@ impl RemoteAccessManager {
             .is_some_and(|settings| settings.enabled)
     }
 
-    /// Commits the transport and address (required for `External`); a first configuration turns
-    /// remote access on. Pairing codes are issued on demand while running.
+    /// Commits the transport and the address, which the user has to name unless Tailscale does; a
+    /// first configuration turns remote access on. Cloudflare needs its tunnel's token, or keeps the
+    /// saved one when `token` is empty. Pairing codes are issued on demand while running.
     pub fn configure(
         &mut self,
         transport: RemoteTransport,
         public_url: &str,
+        token: &str,
     ) -> Result<RemoteSettings, &'static str> {
-        let external_origin = if transport == RemoteTransport::External {
-            Some(crate::normalize_public_origin(public_url).ok_or("INVALID_URL")?)
-        } else {
+        let external_origin = if transport.is_tailscale() {
             None
+        } else {
+            Some(crate::normalize_public_origin(public_url).ok_or("INVALID_URL")?)
+        };
+        let tunnel_token = if transport != RemoteTransport::Cloudflare {
+            String::new()
+        } else if token.trim().is_empty() {
+            self.store
+                .read()
+                .map_err(|_| "IO_ERROR")?
+                .map(|settings| settings.tunnel_token)
+                .filter(|token| !token.is_empty())
+                .ok_or("INVALID_TOKEN")?
+        } else {
+            crate::tunnel_token(token).ok_or("INVALID_TOKEN")?
         };
         let next = |current: Option<RemoteSettings>| match current {
             Some(mut current) => {
@@ -466,6 +554,7 @@ impl RemoteAccessManager {
                     current.records = OAuthRecords::default();
                 }
                 current.transport = transport;
+                current.tunnel_token = tunnel_token;
                 current.pin_salt.clear();
                 current.pin_hash.clear();
                 current
@@ -474,12 +563,13 @@ impl RemoteAccessManager {
                 let mut created =
                     RemoteSettings::with_transport(transport, external_origin.unwrap_or_default());
                 created.enabled = true;
+                created.tunnel_token = tunnel_token;
                 created
             }
         };
         if !transport.is_tailscale() {
             self.tsnet = None;
-            self.tsnet_start_error = None;
+            self.transport_error = None;
         }
         let settings = self
             .store
@@ -520,7 +610,8 @@ impl RemoteAccessManager {
             .ok_or("NOT_CONFIGURED")?;
         if !enabled {
             self.tsnet = None;
-            self.tsnet_start_error = None;
+            self.cloudflared = None;
+            self.transport_error = None;
         }
         self.reconcile();
         Ok(settings)
@@ -543,9 +634,37 @@ impl RemoteAccessManager {
         self.store.read().map_err(|_| "IO_ERROR")
     }
 
+    /// Gives one approved client the name the owner wants to see.
+    pub fn rename(
+        &mut self,
+        client_id: &str,
+        name: &str,
+    ) -> Result<Option<RemoteSettings>, &'static str> {
+        let mut renamed = false;
+        if let Some((server, _)) = &self.running {
+            renamed = server
+                .rename_client(client_id, name)
+                .map_err(|_| "IO_ERROR")?;
+        } else {
+            self.store
+                .update(|settings| {
+                    renamed = settings.as_mut().is_some_and(|settings| {
+                        crate::rename_client(&mut settings.records, client_id, name)
+                    });
+                    renamed
+                })
+                .map_err(|_| "IO_ERROR")?;
+        }
+        if !renamed {
+            return Err("INVALID_NAME");
+        }
+        self.store.read().map_err(|_| "IO_ERROR")
+    }
+
     pub fn clear(&mut self) -> Result<(), &'static str> {
         self.tsnet = None;
-        self.tsnet_start_error = None;
+        self.cloudflared = None;
+        self.transport_error = None;
         let cleared = self.store.clear();
         // The running server answers only for what is still stored, whichever removal failed.
         self.reconcile();
@@ -577,6 +696,7 @@ impl RemoteAccessManager {
                 "enabled": false,
                 "transport": RemoteTransport::TailscaleFunnel.as_wire(),
                 "tsnet_available": tsnet_available,
+                "cloudflared_available": self.cloudflared_command.is_some(),
                 "state": "off",
                 "tunnel_target": format!("http://127.0.0.1:{port}"),
                 "clients": [],
@@ -587,8 +707,16 @@ impl RemoteAccessManager {
             .as_ref()
             .filter(|(_, config)| *config == settings.config());
         let tsnet_status = self.tsnet.as_ref().map(TsnetHandle::status);
+        let cloudflared = self.cloudflared.as_ref().map(CloudflaredHandle::state);
+        let served = listener_running && running.is_some();
         let state = if !settings.enabled {
             "off"
+        } else if settings.transport == RemoteTransport::Cloudflare {
+            match &cloudflared {
+                Some(CloudflaredState::Connected) if served => "running",
+                Some(CloudflaredState::Connecting) if !self.failed => "starting",
+                _ => "failed",
+            }
         } else if settings.transport.is_tailscale() {
             match &tsnet_status {
                 Some(status) => match status.phase {
@@ -596,7 +724,7 @@ impl RemoteAccessManager {
                     TsnetPhase::NeedsLogin => "needs_login",
                     TsnetPhase::FunnelUnavailable => "funnel_unavailable",
                     TsnetPhase::Running => {
-                        if listener_running && running.is_some() {
+                        if served {
                             "running"
                         } else if self.failed {
                             "failed"
@@ -608,7 +736,7 @@ impl RemoteAccessManager {
                 },
                 None => "failed",
             }
-        } else if self.failed || !listener_running || running.is_none() {
+        } else if self.failed || !served {
             "failed"
         } else {
             "running"
@@ -623,6 +751,7 @@ impl RemoteAccessManager {
             "enabled": settings.enabled,
             "transport": settings.transport.as_wire(),
             "tsnet_available": tsnet_available,
+            "cloudflared_available": self.cloudflared_command.is_some(),
             "state": state,
             "tunnel_target": format!("http://127.0.0.1:{port}"),
             "clients": clients,
@@ -643,7 +772,11 @@ impl RemoteAccessManager {
         if let Some(detail) = tsnet_status
             .as_ref()
             .and_then(|s| s.detail.as_ref())
-            .or(self.tsnet_start_error.as_ref())
+            .or(match &cloudflared {
+                Some(CloudflaredState::Failed(reason)) => Some(reason),
+                _ => None,
+            })
+            .or(self.transport_error.as_ref())
         {
             reply["tsnet_detail"] = Value::from(detail.clone());
         }
@@ -667,10 +800,12 @@ impl RemoteAccessManager {
     }
 }
 
-/// The pause before a helper that ended by itself is started again: 5 s, doubling to 5 min while it
-/// keeps ending before it reached the tailnet.
-fn tsnet_retry_delay(failures: u32) -> Duration {
-    Duration::from_secs((5 << failures.min(6)).min(300))
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
+
+/// The pause before a program that ended by itself is started again: 5 s, doubling to 5 min while it
+/// keeps ending early.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs(5 << failures.min(6)).min(MAX_RETRY_DELAY)
 }
 
 fn read_bounded<T: for<'de> Deserialize<'de>>(
@@ -894,7 +1029,7 @@ mod tests {
         let (store, base) = temp_store("clear");
         let mut manager = RemoteAccessManager::new(store);
         manager
-            .configure(RemoteTransport::External, "https://pad.example.xyz")
+            .configure(RemoteTransport::External, "https://pad.example.xyz", "")
             .unwrap();
         assert!(manager.reconcile().is_some());
         // A file where the Tailscale state directory belongs cannot be removed as a directory.
@@ -910,11 +1045,11 @@ mod tests {
         let (store, base) = temp_store("manager");
         let mut manager = RemoteAccessManager::new(store.clone());
         assert_eq!(
-            manager.configure(RemoteTransport::External, "not-a-url"),
+            manager.configure(RemoteTransport::External, "not-a-url", ""),
             Err("INVALID_URL")
         );
         let configured = manager
-            .configure(RemoteTransport::TailscaleFunnel, "")
+            .configure(RemoteTransport::TailscaleFunnel, "", "")
             .unwrap();
         assert!(configured.enabled);
         assert_eq!(configured.transport, RemoteTransport::TailscaleFunnel);
@@ -935,7 +1070,7 @@ mod tests {
 
         // Switching to External requires a valid URL and revokes previous Tailscale approvals.
         let external = manager
-            .configure(RemoteTransport::External, "https://phone.example.com/")
+            .configure(RemoteTransport::External, "https://phone.example.com/", "")
             .unwrap();
         assert_eq!(external.transport, RemoteTransport::External);
         assert_eq!(external.public_origin, "https://phone.example.com");
@@ -951,6 +1086,46 @@ mod tests {
         manager.clear().unwrap();
         assert!(!tsnet_dir.exists());
         assert!(!manager.is_enabled());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_cloudflare_tunnel_needs_an_address_and_a_token_that_is_never_shown() {
+        const TOKEN: &str = "eyJhIjoiYWNjb3VudCIsInQiOiJ0dW5uZWwiLCJzIjoiYzJWamNtVjAifQ==";
+        let (store, base) = temp_store("cloudflare");
+        let mut manager = RemoteAccessManager::new(store.clone());
+        let mut configure =
+            |url: &str, token: &str| manager.configure(RemoteTransport::Cloudflare, url, token);
+        assert_eq!(configure("", TOKEN), Err("INVALID_URL"));
+        assert_eq!(
+            configure("https://pad.example.xyz", ""),
+            Err("INVALID_TOKEN")
+        );
+        assert_eq!(
+            configure("https://pad.example.xyz", "not a token"),
+            Err("INVALID_TOKEN")
+        );
+        configure("https://pad.example.xyz", TOKEN).unwrap();
+        // Changing only the address keeps the saved token.
+        let saved = configure("https://phone.example.com", "").unwrap();
+        assert_eq!(saved.tunnel_token, TOKEN);
+        let shown = manager.status_json(Some(saved), true, 8766);
+        assert!(!shown.to_string().contains(TOKEN));
+        assert_eq!(shown["cloudflared_available"], false);
+        // Without the program nothing is served, and the user is told why.
+        manager.reconcile_transport(8766, std::sync::Arc::new(|| {}));
+        let shown = manager.settings_json(true, 8766);
+        assert_eq!(shown["state"], "failed");
+        assert_eq!(shown["tsnet_detail"], "cloudflared is not installed");
+
+        manager
+            .configure(RemoteTransport::External, "https://phone.example.com", "")
+            .unwrap();
+        assert!(
+            !fs::read_to_string(base.join("remote.json"))
+                .unwrap()
+                .contains(TOKEN)
+        );
         fs::remove_dir_all(base).unwrap();
     }
 }

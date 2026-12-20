@@ -199,6 +199,11 @@ class DroidBridgeService : Service() {
             return this@DroidBridgeService.remoteSettings.revoke(requireNotNull(clientId))
         }
 
+        override fun renameRemoteClient(clientId: String?, name: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.remoteSettings.rename(requireNotNull(clientId), requireNotNull(name))
+        }
+
         override fun clearRemote(): String {
             verifyCaller()
             return this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)

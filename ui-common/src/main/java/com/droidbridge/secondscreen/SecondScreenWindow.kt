@@ -142,7 +142,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
     sealed interface State {
         /** [returned]: the user gave the app back, and no agent has used it since. */
-        data class Working(val returned: Boolean) : State
+        data class Working(val returned: Boolean, val agent: String?) : State
 
         /** [closes]: their Done closes the app instead of giving it back. */
         data class UserTurn(val message: String?, val closes: Boolean) : State
@@ -156,7 +156,10 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
                     facts["message"]?.jsonPrimitive?.contentOrNull?.trim()?.trimEnd(*SENTENCE_END)?.ifEmpty { null },
                     closes = facts.flag("closes"),
                 )
-                "app" in facts -> Working(returned = facts.flag("returned"))
+                "app" in facts -> Working(
+                    returned = facts.flag("returned"),
+                    agent = facts["agent"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { null },
+                )
                 else -> Empty
             }
 
@@ -306,8 +309,15 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             setBackgroundColor(SHADE)
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
+        private val worker = text(WORKER_SP).apply {
+            gravity = Gravity.CENTER
+            setSingleLine()
+            setBackgroundColor(SHADE)
+            setPadding(dp(WORKER_SIDE_DP), dp(3), dp(WORKER_SIDE_DP), dp(3))
+        }
         private val live = FrameLayout(windowContext).apply {
             addView(picture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            addView(worker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(
                 LinearLayout(windowContext).apply {
                     orientation = LinearLayout.VERTICAL
@@ -424,7 +434,11 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             state = next
             var entering = false
             when (next) {
-                is State.Working -> returnedNote.visibility = if (next.returned) VISIBLE else GONE
+                is State.Working -> {
+                    returnedNote.visibility = if (next.returned) VISIBLE else GONE
+                    worker.visibility = if (next.returned) GONE else VISIBLE
+                    nameWorker()
+                }
                 is State.UserTurn -> {
                     val message = next.message ?: string(R.string.second_screen_turn_default)
                     val told = string(R.string.second_screen_done) in message
@@ -543,6 +557,16 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             val width = (short * if (large) LARGE_PART else SMALL_PART).roundToInt()
             // What is on the picture wraps to it instead of widening it.
             live.layoutParams = LayoutParams(width, width * long / short)
+            nameWorker()
+        }
+
+        /** A long name is cut short, so that the line still says what it is about. */
+        private fun nameWorker() {
+            val name = (state as? State.Working)?.agent ?: string(R.string.second_screen_agent)
+            val room = live.layoutParams.width - 2 * dp(WORKER_SIDE_DP) -
+                worker.paint.measureText(string(R.string.second_screen_working, ""))
+            val shown = TextUtils.ellipsize(name, worker.paint, room, TextUtils.TruncateAt.END)
+            worker.text = string(R.string.second_screen_working, shown)
         }
 
         private fun update() {
@@ -720,6 +744,8 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         const val AT_EDGE_DP = 12
         const val TOP_DP = 96
         const val NOTE_SP = 13f
+        const val WORKER_SP = 11f
+        const val WORKER_SIDE_DP = 10
         const val REQUEST_SP = 15f
         const val REQUEST_LINES = 6
         const val SMALL_PART = 0.38f

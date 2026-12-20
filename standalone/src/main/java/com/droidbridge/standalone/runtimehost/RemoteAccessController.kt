@@ -31,6 +31,14 @@ internal interface RemoteAccessPort {
         tsnetBinary: String?,
         clientId: String,
     ): String?
+    fun rename(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        clientId: String,
+        name: String,
+    ): String?
     fun clear(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String?
     fun restore(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): Boolean
     fun suspend(): Boolean
@@ -76,6 +84,15 @@ internal object NativeRemoteAccessPort : RemoteAccessPort {
         tsnetBinary: String?,
         clientId: String,
     ): String? = NativeRuntime.nativeRemoteRevoke(baseDir, port, productVersion, tsnetBinary, clientId)
+
+    override fun rename(
+        baseDir: String,
+        port: Int,
+        productVersion: String,
+        tsnetBinary: String?,
+        clientId: String,
+        name: String,
+    ): String? = NativeRuntime.nativeRemoteRename(baseDir, port, productVersion, tsnetBinary, clientId, name)
 
     override fun clear(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String? =
         NativeRuntime.nativeRemoteClear(baseDir, port, productVersion, tsnetBinary)
@@ -162,6 +179,11 @@ internal class RemoteAccessController(
     fun revoke(clientId: String): String = synchronized(lock) {
         if (!ensureDirectory()) return IO_ERROR
         native.revoke(baseDir, port, productVersion, tsnetBinary, clientId) ?: IO_ERROR
+    }
+
+    fun rename(clientId: String, name: String): String = synchronized(lock) {
+        if (!ensureDirectory()) return IO_ERROR
+        native.rename(baseDir, port, productVersion, tsnetBinary, clientId, name) ?: IO_ERROR
     }
 
     fun clear(foreground: (Boolean) -> Unit): String = synchronized(lock) {

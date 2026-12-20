@@ -358,13 +358,16 @@ async fn respond_remote<H: McpHost>(
                 .body(Full::new(Bytes::from(reply.body)))
                 .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
         }
-        RemoteOutcome::ServeMcp => {
+        RemoteOutcome::ServeMcp { agent } => {
             let response = facade
-                .handle_tunnel(McpRequest {
-                    method,
-                    headers,
-                    body,
-                })
+                .handle_tunnel(
+                    McpRequest {
+                        method,
+                        headers,
+                        body,
+                    },
+                    agent.as_deref(),
+                )
                 .await;
             facade_response(response)
         }
@@ -413,11 +416,15 @@ mod tests {
         fn submit<'a>(&'a self, envelope: Vec<u8>) -> PortFuture<'a, Result<Vec<u8>, DomainError>> {
             Box::pin(async move {
                 let request: Value = serde_json::from_slice(&envelope).unwrap();
+                let mut result = json!({"tasks": []});
+                if let Some(agent) = request.get("agent") {
+                    result["agent"] = agent.clone();
+                }
                 Ok(serde_json::to_vec(&json!({
                     "protocol_version": 1,
                     "request_id": request["request_id"],
                     "outcome": "success",
-                    "result": {"tasks": []},
+                    "result": result,
                 }))
                 .unwrap())
             })
@@ -675,7 +682,12 @@ mod tests {
         assert!(served.is_idle());
 
         let records = crate::OAuthRecords {
-            clients: Vec::new(),
+            clients: vec![crate::OAuthClient {
+                client_id: "client".to_owned(),
+                client_name: None,
+                redirect_uris: vec!["https://agent.example/callback".to_owned()],
+                registered_ms: 1,
+            }],
             grants: vec![crate::OAuthGrant {
                 grant_id: "grant".to_owned(),
                 client_id: "client".to_owned(),
@@ -721,12 +733,17 @@ mod tests {
             ),
         );
         assert!(admitted.starts_with("HTTP/1.1 200 OK\r\n"), "{admitted}");
+        assert!(
+            admitted.contains(r#""agent":"agent.example""#),
+            "{admitted}"
+        );
 
         // Turning Local MCP on dynamically keeps the same listener and admits loopback calls.
         served.set_token(Some(TOKEN.to_owned())).unwrap();
         assert_eq!(served.local_state(), "running");
         let own = exchange(port, "/mcp", TOKEN, "tools/call", &call);
         assert!(own.starts_with("HTTP/1.1 200 OK\r\n"), "{own}");
+        assert!(!own.contains(r#""agent""#), "{own}");
         served.stop();
     }
 

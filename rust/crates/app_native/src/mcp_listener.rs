@@ -134,12 +134,12 @@ impl IngressState {
         Ok(())
     }
 
-    fn reconcile_tsnet(&mut self) {
+    fn reconcile_transport(&mut self) {
         let Some(port) = self.port else {
             return;
         };
         if let Some(manager) = self.remote.as_mut() {
-            manager.reconcile_tsnet(
+            manager.reconcile_transport(
                 port,
                 Arc::new(|| {
                     if let Ok(mut state) = ingress_slot() {
@@ -148,7 +148,7 @@ impl IngressState {
                             _ => return,
                         };
                         let _ = state.reconcile_listener();
-                        state.reconcile_tsnet();
+                        state.reconcile_transport();
                     }
                 }),
             );
@@ -600,11 +600,11 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                 (Some(transport), Ok((port, mut state))) => {
                     let configured = state
                         .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
-                        .configure(transport, &public_url);
+                        .configure(transport, &public_url, "");
                     match configured {
                         Ok(settings) => {
                             let _ = state.reconcile_listener();
-                            state.reconcile_tsnet();
+                            state.reconcile_transport();
                             let listener_running = state.listener_running();
                             state
                                 .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
@@ -690,7 +690,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     match updated {
                         Ok(settings) => {
                             let _ = state.reconcile_listener();
-                            state.reconcile_tsnet();
+                            state.reconcile_transport();
                             let listener_running = state.listener_running();
                             state
                                 .ensure_remote(&base_dir, port, &product_version, tsnet_binary)
@@ -733,6 +733,47 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     let manager =
                         state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
                     match manager.revoke(&client_id) {
+                        Ok(settings) => manager
+                            .status_json(settings, listener_running, port)
+                            .to_string(),
+                        Err(code) => remote_error_json(code),
+                    }
+                }
+                Err(_) => remote_error_json("IO_ERROR"),
+            };
+            Ok(owned.new_string(reply)?.into_raw())
+        })
+        .into_outcome()
+    {
+        Outcome::Ok(value) => value,
+        Outcome::Err(_) | Outcome::Panic(_) => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeRemoteRename(
+    mut env: EnvUnowned,
+    _class: JClass,
+    base_dir: JString,
+    port: jint,
+    product_version: JString,
+    tsnet_binary: JString,
+    client_id: JString,
+    name: JString,
+) -> jstring {
+    match env
+        .with_env(|owned| -> jni::errors::Result<jstring> {
+            let base_dir = base_dir.mutf8_chars(owned)?.to_str().into_owned();
+            let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
+            let tsnet_binary = optional_path(owned, tsnet_binary)?;
+            let client_id = client_id.mutf8_chars(owned)?.to_str().into_owned();
+            let name = name.mutf8_chars(owned)?.to_str().into_owned();
+            let reply = match validate_port(port).and_then(|port| Ok((port, ingress_slot()?))) {
+                Ok((port, mut state)) => {
+                    let listener_running = state.listener_running();
+                    let manager =
+                        state.ensure_remote(&base_dir, port, &product_version, tsnet_binary);
+                    match manager.rename(&client_id, &name) {
                         Ok(settings) => manager
                             .status_json(settings, listener_running, port)
                             .to_string(),
@@ -818,11 +859,11 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     };
                     if enabled {
                         let ok = state.reconcile_listener().is_ok() && state.listener_running();
-                        state.reconcile_tsnet();
+                        state.reconcile_transport();
                         ok
                     } else {
                         let _ = state.reconcile_listener();
-                        state.reconcile_tsnet();
+                        state.reconcile_transport();
                         false
                     }
                 }

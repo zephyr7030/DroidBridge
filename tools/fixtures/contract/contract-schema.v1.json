@@ -102,7 +102,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -110,6 +110,7 @@
                   "const": "package"
                 },
                 "package_name": {
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
                   "type": "string"
                 },
                 "screen": {
@@ -1553,6 +1554,10 @@
       "title": "PublicRequest",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "The name the user approved the calling agent under, set by whoever checked its credentials.",
+          "type": "string"
+        },
         "payload": {
           "$ref": "#/$defs/PublicPayload"
         },
@@ -1677,7 +1682,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -1685,6 +1690,7 @@
                   "const": "package"
                 },
                 "package_name": {
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
                   "type": "string"
                 },
                 "screen": {
@@ -4801,7 +4807,7 @@
           "description": "The second screen runs an app where the user does not see it on the phone's own screen, so you can work while they keep using the phone. They watch it in a small floating window and can stop it at any time.",
           "oneOf": [
             {
-              "description": "Open an app on the second screen, creating the screen when needed. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.",
+              "description": "Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.",
               "type": "object",
               "properties": {
                 "borrow": {
@@ -4814,7 +4820,7 @@
                   "const": "open"
                 },
                 "package_name": {
-                  "description": "The exact name from `android.package` list; names differ between phones, so do not guess.",
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 }
               },
@@ -5881,7 +5887,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -5889,6 +5895,7 @@
                   "const": "package"
                 },
                 "package_name": {
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
                   "type": "string"
                 },
                 "screen": {
@@ -7481,7 +7488,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -7489,6 +7496,7 @@
                   "const": "package"
                 },
                 "package_name": {
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
                   "type": "string"
                 },
                 "screen": {
@@ -8834,7 +8842,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -8842,6 +8850,7 @@
                   "const": "package"
                 },
                 "package_name": {
+                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
                   "type": "string"
                 },
                 "screen": {
@@ -14299,6 +14308,24 @@
             "null"
           ]
         },
+        "observation": {
+          "description": "After `open`: what the app shows, with references to act on. It brings no screenshot; observe with `include_image` when the controls do not tell enough.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VisualObserveResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observation_unavailable_reason": {
+          "description": "Why `observation` is missing. The app is open; observe it instead of opening it again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "open": {
           "type": "boolean"
         },
@@ -14353,6 +14380,24 @@
             "rotation"
           ]
         },
+        "ForegroundFact": {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "package": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "HandOverLease": {
           "type": "string",
           "enum": [
@@ -14371,9 +14416,284 @@
             "kept"
           ]
         },
+        "ImageFormat": {
+          "type": "string",
+          "enum": [
+            "heic",
+            "jpeg",
+            "png"
+          ]
+        },
+        "NodeBounds": {
+          "type": "object",
+          "properties": {
+            "bottom": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "left": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "right": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "top": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "left",
+            "top",
+            "right",
+            "bottom"
+          ]
+        },
         "True": {
           "type": "boolean",
           "const": true
+        },
+        "UuidV4": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "VisualInteractFact": {
+          "description": "What the caller may address in this observation before it expires. Coordinate and node targets are\nboth bound to the observed scene. As everywhere else in this result, an absent reason means the\ncapability is available.",
+          "type": "object",
+          "properties": {
+            "coordinate": {
+              "type": "boolean"
+            },
+            "node_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ttl_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "coordinate",
+            "ttl_ms"
+          ]
+        },
+        "VisualNode": {
+          "type": "object",
+          "properties": {
+            "bounds": {
+              "$ref": "#/$defs/NodeBounds"
+            },
+            "checkable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "checked": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "class_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clickable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content_description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "editable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "focusable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "focused": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "long_clickable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "node_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "package_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "resource_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scrollable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "selected": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bounds"
+          ]
+        },
+        "VisualObserveResult": {
+          "type": "object",
+          "properties": {
+            "display": {
+              "$ref": "#/$defs/DisplayGeometry"
+            },
+            "foreground": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ForegroundFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "image_format": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageFormat"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "image_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "interact": {
+              "$ref": "#/$defs/VisualInteractFact"
+            },
+            "nodes": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/VisualNode"
+              }
+            },
+            "nodes_truncated": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nodes_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notice": {
+              "description": "Something to tell the user about the screen in use.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "observation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "observed_at": {
+              "type": "string"
+            },
+            "screen": {
+              "description": "The screen this shows and its references act on.",
+              "$ref": "#/$defs/VisualScreen"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "observation_id",
+            "observed_at",
+            "screen",
+            "display",
+            "interact"
+          ]
+        },
+        "VisualScreen": {
+          "type": "string",
+          "enum": [
+            "main",
+            "second"
+          ]
         }
       }
     },

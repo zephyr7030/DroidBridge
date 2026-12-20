@@ -35,6 +35,14 @@ class I8_SecondScreenPolicyTest {
     }
 
     @Test
+    fun an_app_is_found_by_the_name_under_its_icon() {
+        val icons = listOf("a.clock" to "时钟", "b.notes" to "Notes ", "c.notes" to "notes", "b.notes" to "Notes")
+        assertEquals(setOf("a.clock"), SecondScreenPolicy.packagesNamed("时钟", icons))
+        assertEquals(setOf("b.notes", "c.notes"), SecondScreenPolicy.packagesNamed("notes", icons))
+        assertEquals(emptySet<String>(), SecondScreenPolicy.packagesNamed("clock", icons))
+    }
+
+    @Test
     fun an_app_in_front_of_the_user_is_never_taken() {
         val inUse = listOf(task(APP, 0, visible = true))
         assertEquals(Opening.Refuse("APP_IN_USE"), opening(inUse))
@@ -46,6 +54,15 @@ class I8_SecondScreenPolicyTest {
         val background = listOf(task(APP, 0, visible = false))
         assertEquals(Opening.Refuse("APP_RUNNING"), opening(background))
         assertEquals(Opening.Allow(borrowed = true), opening(background, borrow = true))
+    }
+
+    @Test
+    fun a_screen_left_open_ends_soon_unless_the_agent_can_only_wait() {
+        val minute = 60_000L
+        assertTrue(!SecondScreenPolicy.expired(idleMs = 2 * minute, unusedMs = 2 * minute))
+        assertTrue(SecondScreenPolicy.expired(idleMs = 3 * minute, unusedMs = 3 * minute))
+        assertTrue(!SecondScreenPolicy.expired(idleMs = 0, unusedMs = 29 * minute))
+        assertTrue(SecondScreenPolicy.expired(idleMs = 0, unusedMs = 30 * minute))
     }
 
     @Test
@@ -117,8 +134,8 @@ class I8_SecondScreenPolicyTest {
         fun state(facts: String) = State.of(Json.parseToJsonElement(facts).jsonObject)
         assertEquals(null, state("""{"open":false,"stopped_by_user":true}"""))
         assertEquals(State.Empty, state("""{"open":true}"""))
-        assertEquals(State.Working(returned = false), state("""{"open":true,"app":"a","returned":false}"""))
-        assertEquals(State.Working(returned = true), state("""{"open":true,"app":"a","returned":true}"""))
+        assertEquals(State.Working(returned = false, agent = "Gemini"), state("""{"open":true,"app":"a","returned":false,"agent":"Gemini"}"""))
+        assertEquals(State.Working(returned = true, agent = null), state("""{"open":true,"app":"a","returned":true}"""))
         assertEquals(State.UserTurn("请输入密码", closes = false), state("""{"open":true,"waiting":true,"message":"请输入密码。"}"""))
         assertEquals(State.UserTurn(null, closes = true), state("""{"open":true,"waiting":true,"closes":true}"""))
     }

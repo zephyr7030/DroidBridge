@@ -12,7 +12,7 @@ use domain::{DomainError, Preflight};
 use runtime::{
     AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, FilesystemCandidate,
     FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, SecondScreenReply,
-    SecondScreenRequest, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
+    SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
     VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, input_text_delivers,
     meta_modifier_keys, parse_privileged_hierarchy, resolve_filesystem_executor,
 };
@@ -160,7 +160,7 @@ where
     fn second_screen(
         &self,
         execution: &AdmittedExecution,
-        request: &SecondScreenRequest,
+        request: &SecondScreenStep,
         claim: &LocalExecutionClaim,
     ) -> Result<SecondScreenReply, ExecutionFailure> {
         claim.checkpoint().map_err(clean_failure)?;

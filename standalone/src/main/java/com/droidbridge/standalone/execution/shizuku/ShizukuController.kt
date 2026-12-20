@@ -192,6 +192,8 @@ internal class ShizukuController(
             return true
         }
         return runCatching {
+            // Refused with "don't ask again": Shizuku shows no request, only its own App can allow it.
+            if (Shizuku.shouldShowRequestPermissionRationale()) return false
             Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
             true
         }.getOrDefault(false)

@@ -842,6 +842,10 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "input.steps[1].lable: unknown field",
         ),
         (
+            json!({"operation": "tap", "label": "OK", "node_ref": "1"}),
+            "step 2: give label or node_ref, not both",
+        ),
+        (
             json!({"operation": "swipe", "label": "OK"}),
             "step 2: unknown variant `swipe`",
         ),

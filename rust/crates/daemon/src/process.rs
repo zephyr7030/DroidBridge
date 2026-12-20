@@ -117,12 +117,14 @@ impl Daemon {
             runtime::MCP_ROOT_STABLE_PORT
         };
         let tsnet_binary = module_root.join("bin").join("droidbridge-tsnet");
+        let cloudflared = crate::cloudflared::command(module_root.join("bin").join("cloudflared"));
         Ok(Self {
             identity,
             module_root,
             ingress: Mutex::new(
                 DaemonIngress::new(SettingsStore::new(base.clone()), port)
-                    .with_tsnet_binary(tsnet_binary),
+                    .with_tsnet_binary(tsnet_binary)
+                    .with_cloudflared(cloudflared),
             ),
             base,
             sdk_int,
@@ -292,7 +294,10 @@ impl Daemon {
             "remote_configure" => {
                 let transport = text("transport").unwrap_or("external");
                 let public_url = text("public_url").unwrap_or("");
-                Ok(self.ingress().remote_configure(transport, public_url))
+                let token = text("token").unwrap_or("");
+                Ok(self
+                    .ingress()
+                    .remote_configure(transport, public_url, token))
             }
             "remote_pair" => Ok(self.ingress().remote_pair()),
             "remote_set_enabled" => flag("enabled")
@@ -300,6 +305,10 @@ impl Daemon {
                 .ok_or_else(invalid_payload),
             "remote_revoke" => text("client_id")
                 .map(|client_id| self.ingress().remote_revoke(client_id))
+                .ok_or_else(invalid_payload),
+            "remote_rename" => text("client_id")
+                .zip(text("name"))
+                .map(|(client_id, name)| self.ingress().remote_rename(client_id, name))
                 .ok_or_else(invalid_payload),
             "remote_clear" => Ok(self.ingress().remote_clear()),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),

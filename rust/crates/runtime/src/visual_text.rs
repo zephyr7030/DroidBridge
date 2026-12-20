@@ -2,7 +2,8 @@
 //! object, which carries false flags, package names and full class names for every node.
 
 use contract::{
-    VisualInteractResult, VisualNode, VisualObserveResult, VisualScreen, VisualSequenceResult,
+    VisualInteractResult, VisualNode, VisualObserveResult, VisualScreen, VisualSecondScreenResult,
+    VisualSequenceResult,
 };
 use std::fmt::Write;
 
@@ -13,6 +14,11 @@ pub(crate) fn interaction_text(mut result: VisualInteractResult) -> Option<Strin
 }
 
 pub(crate) fn sequence_text(mut result: VisualSequenceResult) -> Option<String> {
+    let observation = result.observation.take();
+    with_observation(&result, observation)
+}
+
+pub(crate) fn second_screen_text(mut result: VisualSecondScreenResult) -> Option<String> {
     let observation = result.observation.take();
     with_observation(&result, observation)
 }

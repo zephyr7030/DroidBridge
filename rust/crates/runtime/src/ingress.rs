@@ -110,6 +110,7 @@ where
             crate::handle_visual_public(
                 core,
                 request_id.clone(),
+                request.agent,
                 payload_sha256,
                 call,
                 ended_at,
@@ -126,6 +127,7 @@ where
             crate::handle_android_public(
                 core,
                 request_id.clone(),
+                request.agent,
                 payload_sha256,
                 call,
                 ended_at,

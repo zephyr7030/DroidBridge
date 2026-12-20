@@ -40,8 +40,10 @@ import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.home.HomeUiState
 import com.droidbridge.ui.home.agentSummary
 import com.droidbridge.ui.home.strandedClearError
+import com.droidbridge.ui.product.mcp.CloudflareSetup
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
+import com.droidbridge.ui.product.mcp.completedAddress
 import com.droidbridge.ui.product.tasks.TaskSummary
 
 class I11_ProductDataTest {
@@ -191,6 +193,31 @@ class I11_ProductDataTest {
             CapabilityRow(CapabilityRowKey.BackgroundKeeper, CapabilityRowState.KeptByModule),
         )
         assertEquals(listOf(outdated), rows.pending())
+    }
+
+    @Test
+    fun cloudflareSetupTakesWhatTheUserHasAtHand() {
+        val token = "eyJhIjoiYSIsInQiOiJ0IiwicyI6ImMyVmpjbVYwIn0="
+        for (pasted in listOf(
+            token,
+            "sudo cloudflared service install $token\n",
+            "cloudflared tunnel --no-autoupdate run --token=$token",
+            "docker run cloudflare/cloudflared:latest tunnel run --token \"$token\"",
+        )) {
+            assertEquals(token, CloudflareSetup.token(pasted))
+        }
+        assertEquals(null, CloudflareSetup.token("55717e14-d029-4789-a015-03a17a327b3f"))
+
+        assertEquals("https://phone.example.com", completedAddress(" example.com/ ", cloudflare = true))
+        assertEquals("https://phone.example.com.cn", completedAddress("example.com.cn", cloudflare = true))
+        assertEquals("https://pad.example.com", completedAddress("pad.example.com", cloudflare = true))
+        assertEquals("https://example.com", completedAddress("https://example.com", cloudflare = true))
+        assertEquals("https://example.com", completedAddress("example.com", cloudflare = false))
+        assertEquals("", completedAddress("  ", cloudflare = true))
+
+        assertEquals("phone" to "example.com", CloudflareSetup.hostname("https://phone.example.com"))
+        assertEquals("phone" to "example.com.cn", CloudflareSetup.hostname("https://phone.example.com.cn"))
+        assertEquals("" to "example.com.cn", CloudflareSetup.hostname("https://example.com.cn"))
     }
 
     @Test

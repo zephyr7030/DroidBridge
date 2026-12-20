@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 pub struct PublicRequest {
     pub protocol_version: ProtocolVersion,
     pub request_id: RequestId,
+    /// The name the user approved the calling agent under, set by whoever checked its credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub payload: PublicPayload,
 }
 

@@ -23,6 +23,7 @@ interface IDroidBridgeRuntime {
     String pairRemote();
     String setRemoteEnabled(boolean enabled);
     String revokeRemoteClient(String clientId);
+    String renameRemoteClient(String clientId, String name);
     String clearRemote();
     String getMaintenanceState();
     String getDiagnosticsSnapshot();

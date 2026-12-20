@@ -125,13 +125,13 @@ class DaemonConnection(
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     override suspend fun remoteSettings(): String = request("remote_settings").toString()
 
-    /** Saves the transport and public address (for external). */
-    override suspend fun configureRemote(publicUrl: String, transport: String): String =
+    override suspend fun configureRemote(publicUrl: String, transport: String, token: String): String =
         request(
             "remote_configure",
             buildJsonObject {
                 put("transport", transport)
                 put("public_url", publicUrl)
+                put("token", token)
             },
         ).toString()
 
@@ -142,6 +142,15 @@ class DaemonConnection(
 
     override suspend fun revokeRemoteClient(clientId: String): String =
         request("remote_revoke", buildJsonObject { put("client_id", clientId) }).toString()
+
+    override suspend fun renameRemoteClient(clientId: String, name: String): String =
+        request(
+            "remote_rename",
+            buildJsonObject {
+                put("client_id", clientId)
+                put("name", name)
+            },
+        ).toString()
 
     override suspend fun clearRemote(): String = request("remote_clear").toString()
 

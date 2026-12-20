@@ -85,7 +85,7 @@ Native 'App arm64-v8a native payload' { java tools/ReleaseTool.java verify-apk-n
 Native 'App x86_64 native payload' { java tools/ReleaseTool.java verify-apk-native $standaloneX86_64Apk app-x86_64 }
 Native 'root frontend native payload' { java tools/ReleaseTool.java verify-apk-native $frontendApk root }
 $staging = 'root-frontend/build/generated/magiskModule/stable'
-foreach ($binary in 'bin/droidbridged', 'bin/droidbridge-supervisor', 'bin/droidbridge-exec-guard', 'bin/droidbridge-tsnet', 'module.prop', 'frontend.package') {
+foreach ($binary in 'bin/droidbridged', 'bin/droidbridge-supervisor', 'bin/droidbridge-exec-guard', 'bin/droidbridge-tsnet', 'bin/cloudflared', 'module.prop', 'frontend.package') {
     if (-not (Test-Path (Join-Path $staging $binary))) { Fail "module staging contains $binary" }
 }
 if (Test-Path (Join-Path $staging 'frontend.apk')) { Fail 'stable staging carries no frontend before it is signed' }

@@ -3,7 +3,7 @@
 
 use contract::ErrorCode;
 use domain::DomainError;
-use runtime::{SecondScreenReply, SecondScreenRequest};
+use runtime::{SecondScreenReply, SecondScreenStep};
 use std::{
     io::{Read, Write},
     os::fd::AsRawFd,
@@ -43,7 +43,7 @@ impl SecondScreenProcess {
 
     pub(crate) fn call(
         &self,
-        request: &SecondScreenRequest,
+        request: &SecondScreenStep,
     ) -> Result<SecondScreenReply, DomainError> {
         let request = serde_json::to_vec(request).map_err(|_| {
             DomainError::new(

@@ -1149,10 +1149,10 @@ string_enum!(HandOverLease{Paused=>"paused",Resumed=>"resumed",Ended=>"ended",No
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum VisualSecondScreenInput {
-    /// Open an app on the second screen, creating the screen when needed. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.
+    /// Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.
     #[serde(rename = "open")]
     Open {
-        /// The exact name from `android.package` list; names differ between phones, so do not guess.
+        /// The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one.
         package_name: String,
         /// Set true for an app that is already open in the background on the main screen: you continue from the user's own page, and it goes back when you close. An app you handed over comes back by itself when the user presses Done; set this to take it back if they only tell you they are done.
         #[serde(default)]
@@ -1205,6 +1205,12 @@ pub struct VisualSecondScreenResult {
     /// What to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// After `open`: what the app shows, with references to act on. It brings no screenshot; observe with `include_image` when the controls do not tell enough.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<VisualObserveResult>,
+    /// Why `observation` is missing. The app is open; observe it instead of opening it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_unavailable_reason: Option<String>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
@@ -1933,6 +1939,9 @@ fn sequence_steps<'de, D: Deserializer<'de>>(
             return Err("lease_id and observe belong to the sequence".to_owned());
         }
         if step.contains_key("label") {
+            if step.contains_key("node_ref") {
+                return Err("give label or node_ref, not both".to_owned());
+            }
             let step: VisualLabelStep =
                 serde_json::from_value(Value::Object(step)).map_err(|error| error.to_string())?;
             if step.label.trim().is_empty() || step.label.len() > 1024 {
@@ -2026,9 +2035,10 @@ pub enum AndroidPackageInput {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum AndroidLaunchInput {
-    /// Open an app. It opens on the second screen, where you work without taking the user's screen; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.
+    /// Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.
     #[serde(rename = "package")]
     Package {
+        /// The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.
         package_name: String,
         /// Set `main` when the user wants the app in front of them. In an automation, apps always open on the main screen.
         #[serde(default, skip_serializing_if = "Option::is_none")]

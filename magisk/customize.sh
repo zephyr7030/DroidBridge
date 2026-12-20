@@ -19,6 +19,7 @@ set_perm "$MODPATH/bin/droidbridge-supervisor" 0 0 0755
 set_perm "$MODPATH/bin/droidbridged" 0 0 0755
 set_perm "$MODPATH/bin/droidbridge-exec-guard" 0 0 0755
 set_perm "$MODPATH/bin/droidbridge-tsnet" 0 0 0755
+set_perm "$MODPATH/bin/cloudflared" 0 0 0755
 set_perm_recursive "$MODPATH/framework" 0 0 0755 0644
 
 # The module and its frontend are one product: the frontend is installed with the module, or at the
@@ -26,7 +27,7 @@ set_perm_recursive "$MODPATH/framework" 0 0 0755 0644
 if [ -f "$MODPATH/frontend.apk" ]; then
     ui_print "- Installing the DroidBridge Root app"
     if [ "$BOOTMODE" = "true" ] && sh "$MODPATH/frontend.sh"; then
-        ui_print "- The app is installed"
+        ui_print "- The app is installed, and may show its window over other apps unless you turned that off"
     else
         ui_print "- The app will be installed after the next boot"
     fi

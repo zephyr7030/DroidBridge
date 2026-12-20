@@ -64,6 +64,18 @@ class RemoteAccessControllerTest {
             return statusReply()
         }
 
+        override fun rename(
+            baseDir: String,
+            port: Int,
+            productVersion: String,
+            tsnetBinary: String?,
+            clientId: String,
+            name: String,
+        ): String {
+            events += "rename:$clientId"
+            return statusReply()
+        }
+
         override fun clear(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String {
             events += "clear"
             clearError?.let { return """{"schema_version":1,"error":"$it"}""" }

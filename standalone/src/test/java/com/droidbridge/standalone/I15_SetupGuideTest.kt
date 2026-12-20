@@ -145,6 +145,23 @@ class I15_SetupGuideTest {
     }
 
     @Test
+    fun a_shizuku_that_keeps_connecting_leaves_both_switches_within_reach() {
+        val rows = CapabilityRows.project(
+            snapshot(
+                mapOf(
+                    "shizuku.shell" to AvailabilityFact(AvailabilityState.Unknown, "CONNECTING"),
+                    "visual.accessibility" to AvailabilityFact(AvailabilityState.Unavailable, "SERVICE_DISABLED"),
+                ),
+            ),
+            notificationListenerGranted = true,
+            overlayGranted = true,
+        ).associateBy { it.key }
+        assertEquals(CapabilityRowState.Connecting, rows.getValue(CapabilityRowKey.Shizuku).state)
+        assertEquals(CapabilityAction.OpenShizuku, rows.getValue(CapabilityRowKey.Shizuku).action)
+        assertEquals(CapabilityAction.OpenSettings, rows.getValue(CapabilityRowKey.Accessibility).action)
+    }
+
+    @Test
     fun a_chosen_route_asks_for_its_own_backend_before_anything_else() {
         val background = BackgroundRows.project(openFacts, BackgroundKeeper.None)
         val access = listOf(

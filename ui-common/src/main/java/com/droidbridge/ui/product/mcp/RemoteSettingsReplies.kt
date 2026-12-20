@@ -13,6 +13,7 @@ import kotlinx.serialization.json.longOrNull
 const val REMOTE_TRANSPORT_EXTERNAL = "external"
 const val REMOTE_TRANSPORT_TAILSCALE_FUNNEL = "tailscale_funnel"
 const val REMOTE_TRANSPORT_TAILSCALE_TAILNET = "tailscale_tailnet"
+const val REMOTE_TRANSPORT_CLOUDFLARE = "cloudflare"
 
 /** The runtime host's remote access settings as the shared UI shows them. */
 data class RemoteSettings(
@@ -21,6 +22,7 @@ data class RemoteSettings(
     val state: String,
     val transport: String = REMOTE_TRANSPORT_TAILSCALE_FUNNEL,
     val tsnetAvailable: Boolean = false,
+    val cloudflaredAvailable: Boolean = false,
     val authUrl: String? = null,
     val enableUrl: String? = null,
     val tsnetDetail: String? = null,
@@ -58,6 +60,7 @@ object RemoteReplies {
                 state = value.text("state")!!,
                 transport = value.text("transport") ?: REMOTE_TRANSPORT_EXTERNAL,
                 tsnetAvailable = value.flag("tsnet_available") ?: false,
+                cloudflaredAvailable = value.flag("cloudflared_available") ?: false,
                 authUrl = value.text("auth_url"),
                 enableUrl = value.text("enable_url"),
                 tsnetDetail = value.text("tsnet_detail"),
@@ -84,6 +87,37 @@ object RemoteReplies {
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.flag(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.number(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+}
+
+object CloudflareSetup {
+    const val TUNNELS_URL = "https://dash.cloudflare.com/?to=/:account/tunnels"
+
+    /** Base64 of the JSON object that a tunnel token is. */
+    private val token = Regex("eyJ[A-Za-z0-9+/]+={0,2}")
+
+    /** The token in what the user copied, usually the whole install command of the dashboard. */
+    fun token(pasted: String): String? = token.find(pasted)?.value
+
+    /** A domain as it is bought: `example.com`, or `example.com.cn` under a shared ending. */
+    private val boughtDomain = Regex("""[^.]+\.([^.]+|(ac|co|com|edu|gov|net|org)\.[a-z]{2})""")
+
+    fun isBoughtDomain(name: String): Boolean = boughtDomain.matches(name)
+
+    /** The subdomain and the domain of a public address, as the dashboard asks for them. */
+    fun hostname(publicOrigin: String): Pair<String, String> {
+        val host = publicOrigin.substringAfter("://")
+        return if (isBoughtDomain(host)) "" to host else host.substringBefore('.') to host.substringAfter('.')
+    }
+}
+
+/**
+ * The public address for what the user typed. A name gets `https://`; for Cloudflare a bare domain
+ * such as `example.com` also gets a subdomain of its own. An address typed in full stays as it is.
+ */
+fun completedAddress(typed: String, cloudflare: Boolean): String {
+    val address = typed.trim().trimEnd('/')
+    if (address.isEmpty() || "://" in address) return address
+    return "https://" + if (cloudflare && CloudflareSetup.isBoughtDomain(address)) "phone.$address" else address
 }
 
 object RemotePinGenerator {

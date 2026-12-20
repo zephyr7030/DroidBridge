@@ -131,8 +131,10 @@ pub struct HttpReply {
 #[derive(Debug, Eq, PartialEq)]
 pub enum RemoteOutcome {
     Reply(HttpReply),
-    /// The call carried a valid access token; the MCP facade serves it.
-    ServeMcp,
+    /// The call carried the valid access token of `agent`; the MCP facade serves it.
+    ServeMcp {
+        agent: Option<String>,
+    },
 }
 
 pub struct OAuthServer {
@@ -310,6 +312,18 @@ impl OAuthServer {
         Ok(true)
     }
 
+    /// Keeps `name`, which is not blank, as the owner's name for the client.
+    pub fn rename_client(&self, client_id: &str, name: &str) -> Result<bool, DomainError> {
+        let mut inner = self.lock();
+        let mut records = inner.records.clone();
+        if !rename_client(&mut records, client_id, name) {
+            return Ok(false);
+        }
+        self.persistence.commit(&records)?;
+        inner.records = records;
+        Ok(true)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -381,7 +395,14 @@ impl OAuthServer {
         }
         let grant_id = inner.records.grants[index].grant_id.clone();
         inner.last_used.insert(grant_id, now);
-        RemoteOutcome::ServeMcp
+        let client_id = &inner.records.grants[index].client_id;
+        let agent = inner
+            .records
+            .clients
+            .iter()
+            .find(|client| &client.client_id == client_id)
+            .and_then(|client| client.client_name.clone().or_else(|| redirect_host(client)));
+        RemoteOutcome::ServeMcp { agent }
     }
 
     fn register(&self, body: &[u8], now: u64) -> HttpReply {
@@ -439,8 +460,7 @@ impl OAuthServer {
         let client_name = metadata
             .get("client_name")
             .and_then(Value::as_str)
-            .map(|name| name.chars().take(MAX_CLIENT_NAME_CHARS).collect::<String>())
-            .filter(|name| !name.trim().is_empty());
+            .and_then(kept_name);
         let client = OAuthClient {
             client_id: random_token(),
             client_name,
@@ -952,6 +972,11 @@ impl OAuthServer {
     }
 }
 
+fn redirect_host(client: &OAuthClient) -> Option<String> {
+    let uri = Url::parse(client.redirect_uris.first()?).ok()?;
+    uri.host_str().map(str::to_owned)
+}
+
 /// The approved clients in `records`, newest approval first. `last_used` holds when each grant
 /// last called, as far as the running server has seen.
 pub fn client_summaries(
@@ -969,12 +994,7 @@ pub fn client_summaries(
             RemoteClientSummary {
                 client_id: client.client_id.clone(),
                 client_name: client.client_name.clone(),
-                redirect_host: client
-                    .redirect_uris
-                    .first()
-                    .and_then(|uri| Url::parse(uri).ok())
-                    .and_then(|uri| uri.host_str().map(str::to_owned))
-                    .unwrap_or_default(),
+                redirect_host: redirect_host(client).unwrap_or_default(),
                 authorized_ms: grants
                     .clone()
                     .map(|grant| grant.created_ms)
@@ -988,6 +1008,24 @@ pub fn client_summaries(
         .collect::<Vec<_>>();
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.authorized_ms));
     summaries
+}
+
+fn kept_name(text: &str) -> Option<String> {
+    let name: String = text.trim().chars().take(MAX_CLIENT_NAME_CHARS).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Gives a client another name; whether it was there and the name is not blank is returned.
+pub fn rename_client(records: &mut OAuthRecords, client_id: &str, name: &str) -> bool {
+    let Some(name) = kept_name(name) else {
+        return false;
+    };
+    records
+        .clients
+        .iter_mut()
+        .find(|client| client.client_id == client_id)
+        .map(|client| client.client_name = Some(name))
+        .is_some()
 }
 
 /// Removes a client and every grant issued to it; whether it was there is returned.
@@ -1345,7 +1383,7 @@ mod tests {
     fn reply(outcome: RemoteOutcome) -> HttpReply {
         match outcome {
             RemoteOutcome::Reply(reply) => reply,
-            RemoteOutcome::ServeMcp => panic!("expected a reply"),
+            RemoteOutcome::ServeMcp { .. } => panic!("expected a reply"),
         }
     }
 
@@ -1556,7 +1594,12 @@ mod tests {
         assert_eq!(exchange(&server, &client_id, &code, VERIFIER).status, 400);
         let access = tokens["access_token"].as_str().unwrap();
         let refresh = tokens["refresh_token"].as_str().unwrap();
-        assert_eq!(bearer(&server, access), RemoteOutcome::ServeMcp);
+        assert_eq!(
+            bearer(&server, access),
+            RemoteOutcome::ServeMcp {
+                agent: Some("Gemini <b>".to_owned()),
+            }
+        );
         let stored = memory.committed.lock().unwrap().last().unwrap().clone();
         assert_eq!(stored.clients.len(), 1);
         assert!(!serde_json::to_string(&stored).unwrap().contains(access));
@@ -1565,6 +1608,18 @@ mod tests {
             Some("Gemini <b>")
         );
         assert!(server.clients()[0].last_used_ms.is_some());
+
+        assert!(!server.rename_client(&client_id, "  ").unwrap());
+        assert!(!server.rename_client("other", "Gemini").unwrap());
+        assert!(server.rename_client(&client_id, " Gemini ").unwrap());
+        assert_eq!(
+            bearer(&server, access),
+            RemoteOutcome::ServeMcp {
+                agent: Some("Gemini".to_owned()),
+            }
+        );
+        let stored = memory.committed.lock().unwrap().last().unwrap().clone();
+        assert_eq!(stored.clients[0].client_name.as_deref(), Some("Gemini"));
 
         let refreshed = json_body(&reply(call(
             &server,
@@ -1575,7 +1630,10 @@ mod tests {
         )));
         let next_access = refreshed["access_token"].as_str().unwrap();
         assert_eq!(reply(bearer(&server, access)).status, 401);
-        assert_eq!(bearer(&server, next_access), RemoteOutcome::ServeMcp);
+        assert!(matches!(
+            bearer(&server, next_access),
+            RemoteOutcome::ServeMcp { .. }
+        ));
 
         let reused = server.token(
             format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}")
@@ -1686,7 +1744,10 @@ mod tests {
         assert_ne!(third["access_token"], second["access_token"]);
         assert_eq!(refresh(&second, later).status, 400);
         let access = third["access_token"].as_str().unwrap();
-        assert_eq!(bearer(&server, access), RemoteOutcome::ServeMcp);
+        assert!(matches!(
+            bearer(&server, access),
+            RemoteOutcome::ServeMcp { .. }
+        ));
 
         // Once the replacement is in use, the replaced token is a copy and ends the approval.
         let after = later + 2 * REFRESH_REPLAY_MS;

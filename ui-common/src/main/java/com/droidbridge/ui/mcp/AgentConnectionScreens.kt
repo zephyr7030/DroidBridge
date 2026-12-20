@@ -69,11 +69,11 @@ fun AgentConnectionRoute(
                     )
                 }
             }
-            item { WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp) }
-            item { WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel) }
             if (openRemote != null) {
                 item { WayRow(R.string.agent_remote_access, R.drawable.ic_language, remoteLabel, "agent:remote", openRemote) }
             }
+            item { WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel) }
+            item { WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp) }
         }
     }
     KeepCurrent { viewModel.poll() }

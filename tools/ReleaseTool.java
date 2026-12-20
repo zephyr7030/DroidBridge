@@ -27,7 +27,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -312,16 +311,7 @@ public final class ReleaseTool {
                 }
                 ZipEntry zipEntry = new ZipEntry(entry.getKey());
                 zipEntry.setTimeLocal(LocalDateTime.of(1980, 1, 1, 0, 0, 0));
-                if (isStored(entry.getKey())) {
-                    CRC32 crc = new CRC32();
-                    crc.update(bytes);
-                    zipEntry.setMethod(ZipEntry.STORED);
-                    zipEntry.setSize(bytes.length);
-                    zipEntry.setCompressedSize(bytes.length);
-                    zipEntry.setCrc(crc.getValue());
-                } else {
-                    zipEntry.setMethod(ZipEntry.DEFLATED);
-                }
+                zipEntry.setMethod(ZipEntry.DEFLATED);
                 zip.putNextEntry(zipEntry);
                 zip.write(bytes);
                 zip.closeEntry();
@@ -336,10 +326,6 @@ public final class ReleaseTool {
     }
 
     /** Native executables and dex jars are already dense; text and notices are deflated. */
-    private static boolean isStored(String name) {
-        return name.startsWith("bin/") || name.endsWith(".jar");
-    }
-
     // ---- manifest -------------------------------------------------------------------------------
 
     private static void writeManifest(String version, String publishedAt, Path dist) throws Exception {
@@ -624,7 +610,7 @@ public final class ReleaseTool {
         verifySums(dist, releaseFiles(version, "magisk"));
         try (ZipFile zip = new ZipFile(dist.resolve(moduleName(version)).toFile())) {
             for (String binary : List.of("bin/droidbridged", "bin/droidbridge-supervisor", "bin/droidbridge-exec-guard",
-                    "bin/droidbridge-tsnet", "customize.sh", "service.sh", "uninstall.sh", "frontend.sh", "frontend.apk")) {
+                    "bin/droidbridge-tsnet", "bin/cloudflared", "customize.sh", "service.sh", "uninstall.sh", "frontend.sh", "frontend.apk")) {
                 check(zip.getEntry(binary) != null, "module carries " + binary);
             }
             check(moduleProp(config, version).equals(entryText(zip, "module.prop")), "module.prop names this release and its updateJson");

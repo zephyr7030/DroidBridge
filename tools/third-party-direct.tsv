@@ -54,3 +54,4 @@ rust	http-body-util	0.1.5	MIT	https://github.com/hyperium/http-body
 rust	bytes	1.12.1	MIT	https://github.com/tokio-rs/bytes
 rust	etherparse	0.21.0	MIT OR Apache-2.0	https://github.com/JulianSchmid/etherparse
 go	tailscale.com	v1.106.6	BSD-3-Clause	https://github.com/tailscale/tailscale
+program	cloudflared	2026.12.2	Apache-2.0	https://github.com/cloudflare/cloudflared

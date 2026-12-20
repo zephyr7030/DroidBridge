@@ -450,6 +450,7 @@ where
 pub async fn handle_android_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     request_id: RequestId,
+    agent: Option<String>,
     payload_sha256: String,
     call: AndroidCall,
     timestamp: String,
@@ -473,6 +474,7 @@ where
                 return crate::handle_visual_public(
                     core,
                     request_id,
+                    agent,
                     payload_sha256,
                     VisualCall::SecondScreen(VisualSecondScreenInput::Open {
                         package_name,

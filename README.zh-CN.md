@@ -31,8 +31,8 @@
 
 ## 为什么选卓爱桥
 
-- **任何智能体，在哪都能连。** Claude、Gemini、Antigravity 等智能体通过内置 Tailscale（无需自有域名）
-  或你自己的 HTTPS 隧道连接，每个都在手机上用一次性配对码授权。ChatGPT 走 OpenAI 官方安全隧道，
+- **任何智能体，在哪都能连。** Claude、Gemini、Antigravity 等智能体通过内置 Tailscale（无需自有域名）、
+  Cloudflare 隧道（Root 版已内置）或你自己的 HTTPS 隧道连接，每个都在手机上用一次性配对码授权。ChatGPT 走 OpenAI 官方安全隧道，
   不开放端口，中间没有我们自己的中转。
 - **手机照样归你用。** 有 Shizuku 或 Root 时，智能体在第二屏幕上干活，你继续用自己的屏幕。小窗实时显示它在做什么，随时可以终止或接手。
 - **运行在手机上。** MCP 服务器和它驱动的一切都在设备里。只有想用电脑上的智能体时才需要电脑和 ADB。
@@ -44,7 +44,7 @@
 | <img src=".github/assets/demo/zh/second-screen.gif" alt="Gemini 在小窗里操作时钟应用加闹钟，对话照常显示" width="270"> | <img src=".github/assets/demo/zh/command.gif" alt="Gemini 用一条命令加好同一个闹钟" width="270"> |
 | 让 Gemini 用视觉操作：它在小窗里打开时钟，加好 7:30 的闹钟，对话一直在眼前。 | 让它自己选办法：不打开任何应用，闹钟直接加好。 |
 
-<p align="center"><sub>同一台手机上的 Gemini，原速播放，只剪掉了等待。</sub></p>
+<p align="center"><sub>同一台手机上的 Gemini，原速播放，只剪短了较长的等待。</sub></p>
 
 ## 连接方式
 
@@ -54,7 +54,7 @@
 |---|---|---|
 | **ChatGPT 官方隧道** | 网页版 ChatGPT（开发者模式） | OpenAI 官方安全隧道（Secure MCP Tunnel）。手机通过 HTTPS 主动向 OpenAI 取任务，不开放端口，也不需要公网地址。 |
 | **本地 MCP** | 同一台手机上的智能体，或通过 `adb forward` 连接的电脑 | `127.0.0.1:8765/mcp`（Root 版为 8766 端口）上的 Streamable HTTP，使用 Bearer 令牌。 |
-| **远程连接** | Claude、Gemini、Antigravity、Claude Code、Codex 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位），或使用你自己的外部 HTTPS 隧道（例如 Cloudflare Tunnel）。每个智能体用一次性配对码授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
+| **远程连接** | Claude、Gemini、Antigravity、Claude Code、Codex 等通过 HTTPS 地址和 OAuth 连接的智能体 | 内置 Tailscale（**公网 Funnel** 无需自有域名自动提供 `https://<设备>.<tailnet>.ts.net/mcp`，或**仅 Tailnet** 内网访问，不占用系统 VPN 槽位）；Root 版还内置 **Cloudflare 隧道**，用自有域名；也可使用你自己的外部 HTTPS 隧道。每个智能体用一次性配对码授权一次（OAuth 2.1），获得可单独吊销的令牌。 |
 
 ## 智能体能做什么
 
@@ -134,7 +134,7 @@
 
 - Android 13 到 17，**arm64-v8a** 设备（模拟器与 ChromeOS 可使用独立的 **x86_64** APK）；Root 版仅支持 arm64-v8a。
 - 连接 ChatGPT：需要支持网页开发者模式的套餐（Plus 及以上），以及在 OpenAI 平台创建的安全隧道和 Runtime API Key。
-- 连接 Claude、Gemini 等远程智能体：需要一个免费的 Tailscale 账号，或你自己的 HTTPS 隧道。
+- 连接 Claude、Gemini 等远程智能体：需要一个免费的 Tailscale 账号；或 Cloudflare 账号和自有域名（Root 版）；或你自己的 HTTPS 隧道。
 - 可选：[Shizuku](https://shizuku.rikka.app/)，以及 [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU) 或 [APatch](https://github.com/bmax121/APatch)，用于 Root 版。
 
 ## 安装
@@ -173,11 +173,19 @@
 3. **第 1 步 · 添加到智能体**：在页面上选你的智能体（Claude、Gemini、Antigravity、Claude Code、Codex 或其他），页面会告诉你在该智能体里从哪里添加，并给出要复制的内容：连接器地址（`https://<设备>.<tailnet>.ts.net/mcp`），Claude Code 和 Codex 则是终端命令。Gemini 须在电脑浏览器的网页版里添加，或把手机浏览器标识（UA）设为桌面标识。
 4. **第 2 步 · 在授权页输入配对码**：智能体打开授权页时，在手机点 **获取配对码**，输入一次性 6 位配对码（10 分钟内有效）。
 
-Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如果手机到这些服务器很慢（例如在中国大陆，我们实测经东京中继每次 TLS 握手需要 3 到 19 秒），智能体可能一直显示"正在连接"甚至超时。遇到这种情况请改用方式二，选一条在你的网络下速度快的隧道。
+Funnel 的流量要经过 Tailscale 的中继服务器才能到达手机。如果手机到这些服务器很慢（例如在中国大陆，我们实测经东京中继每次 TLS 握手需要 3 到 19 秒），智能体可能一直显示"正在连接"甚至超时。遇到这种情况请改用方式二或方式三。
 
-**方式二：自定义外部隧道（例如 Cloudflare Tunnel）：**
+**方式二：Cloudflare 隧道（仅 Root 版，需要自有域名）：**
 
-1. 用你自己的 HTTPS 地址接到手机（例如在自有域名上配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)），服务地址填 `http://127.0.0.1:8765`（Root 版为 `8766`），不要改写 `Host` 头。
+模块自带 Cloudflare 官方的 `cloudflared`，手机上无需另外安装。
+
+1. 打开 **智能体连接 → 远程连接**，选择 **Cloudflare 隧道**，点 **打开 Cloudflare 隧道页** 新建一条隧道，复制页面给出的整条安装命令，不用执行。
+2. 回到 App 点 **从剪贴板粘贴**，令牌会自动取出；再填你在 Cloudflare 上的域名并保存。
+3. 按页面提示在 Cloudflare 里添加路由，然后按上面第 3、4 步添加到智能体并配对。
+
+**方式三：自定义外部隧道：**
+
+1. 用你自己的 HTTPS 地址接到手机（例如反向代理，或在自有域名上自行运行 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)），服务地址填 `http://127.0.0.1:8765`（Root 版为 `8766`），不要改写 `Host` 头。
 2. 打开 **智能体连接 → 远程连接**，选择 **自定义外部隧道**，填入公网 HTTPS 地址（例如 `https://phone.example.com`）并保存。
 3. 在智能体里添加连接器地址（`https://phone.example.com/mcp`），再按上面第 3、4 步用 **获取配对码** 完成配对。
 

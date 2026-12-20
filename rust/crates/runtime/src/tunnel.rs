@@ -105,7 +105,11 @@ impl TunnelDiagnostics {
         Self::default()
     }
 
-    fn push(&self, mut mutate: impl FnMut(&mut TunnelDiagnosticsState), event: Option<TunnelDiagnosticEvent>) {
+    fn push(
+        &self,
+        mut mutate: impl FnMut(&mut TunnelDiagnosticsState),
+        event: Option<TunnelDiagnosticEvent>,
+    ) {
         if let Ok(mut state) = self.inner.lock() {
             mutate(&mut state);
             if let Some(event) = event {
@@ -523,11 +527,8 @@ impl TunnelRuntime {
     }
 
     pub fn diagnostics_snapshot(&self) -> Value {
-        self.diagnostics.snapshot(
-            self.state(),
-            self.last_call_epoch_ms(),
-            self.last_error(),
-        )
+        self.diagnostics
+            .snapshot(self.state(), self.last_call_epoch_ms(), self.last_error())
     }
 
     pub fn state(&self) -> &'static str {
@@ -1071,15 +1072,18 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             let started = Instant::now();
             let response = client
                 .facade
-                .handle_tunnel(McpRequest {
-                    method: "POST".to_owned(),
-                    headers,
-                    body: serde_json::to_vec(&command.jsonrpc).map_err(|_| {
-                        TunnelError::InvalidControlPlaneResponse(
-                            "JSON-RPC command cannot be encoded",
-                        )
-                    })?,
-                })
+                .handle_tunnel(
+                    McpRequest {
+                        method: "POST".to_owned(),
+                        headers,
+                        body: serde_json::to_vec(&command.jsonrpc).map_err(|_| {
+                            TunnelError::InvalidControlPlaneResponse(
+                                "JSON-RPC command cannot be encoded",
+                            )
+                        })?,
+                    },
+                    Some("ChatGPT"),
+                )
                 .await;
             client.diagnostics.record_handle_exit(
                 client.instance_id,
@@ -2379,13 +2383,15 @@ mod tests {
         assert!(kinds.contains(&"handle_tunnel_exit"));
         assert!(kinds.contains(&"response_posted"));
         let expected_ref = redacted_ref("req_sensitive_correlation_id_12345");
-        assert!(snap["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|event| event["kind"] == "handle_tunnel_enter"
-                && event["request_ref"] == expected_ref
-                && event["rpc_method"] == "tools/call"));
+        assert!(
+            snap["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["kind"] == "handle_tunnel_enter"
+                    && event["request_ref"] == expected_ref
+                    && event["rpc_method"] == "tools/call")
+        );
     }
 
     #[test]
@@ -2402,7 +2408,11 @@ mod tests {
         assert_eq!(snap["events"].as_array().unwrap().len(), 2);
 
         for i in 0..100 {
-            diagnostics.record_command_received(id, &format!("req-{i}"), Some("tools/call".to_owned()));
+            diagnostics.record_command_received(
+                id,
+                &format!("req-{i}"),
+                Some("tools/call".to_owned()),
+            );
         }
         let bounded = diagnostics.snapshot("running", 0, None);
         assert_eq!(

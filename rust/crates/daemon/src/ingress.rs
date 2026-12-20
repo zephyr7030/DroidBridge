@@ -58,6 +58,11 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         self
     }
 
+    pub(crate) fn with_cloudflared(mut self, command: Option<runtime::CloudflaredCommand>) -> Self {
+        self.remote.set_cloudflared(command);
+        self
+    }
+
     /// Serves [host], or nothing while it is none; both stop what served the previous host.
     pub(crate) fn attach(&mut self, host: Option<H>) {
         self.stop_listener();
@@ -71,7 +76,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     pub(crate) fn reconcile(&mut self) {
         self.remote.reconcile();
         self.reconcile_listener();
-        self.reconcile_tsnet();
+        self.reconcile_transport();
         let tunnel = self.settings.tunnel().ok().flatten();
         self.reconcile_tunnel(tunnel.filter(|settings| settings.enabled));
     }
@@ -80,7 +85,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         if self.remote_dirty.swap(false, Ordering::AcqRel) {
             self.remote.reconcile();
             self.reconcile_listener();
-            self.reconcile_tsnet();
+            self.reconcile_transport();
         }
     }
 
@@ -337,12 +342,12 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         }
     }
 
-    fn reconcile_tsnet(&mut self) {
+    fn reconcile_transport(&mut self) {
         if self.host.is_none() {
             return;
         }
         let dirty = Arc::clone(&self.remote_dirty);
-        self.remote.reconcile_tsnet(
+        self.remote.reconcile_transport(
             self.port,
             Arc::new(move || {
                 dirty.store(true, Ordering::Release);
@@ -357,14 +362,19 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
 
     /// Commits the transport and address (for external); a first configuration turns remote access
     /// on. Pairing codes are issued on demand via [Self::remote_pair].
-    pub(crate) fn remote_configure(&mut self, transport: &str, public_url: &str) -> Value {
+    pub(crate) fn remote_configure(
+        &mut self,
+        transport: &str,
+        public_url: &str,
+        token: &str,
+    ) -> Value {
         let Some(transport) = RemoteTransport::from_wire(transport) else {
             return failure("INVALID_TRANSPORT");
         };
-        match self.remote.configure(transport, public_url) {
+        match self.remote.configure(transport, public_url, token) {
             Ok(settings) => {
                 self.reconcile_listener();
-                self.reconcile_tsnet();
+                self.reconcile_transport();
                 self.remote
                     .status_json(Some(settings), self.listener_running(), self.port)
             }
@@ -390,7 +400,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         match self.remote.set_enabled(enabled) {
             Ok(settings) => {
                 self.reconcile_listener();
-                self.reconcile_tsnet();
+                self.reconcile_transport();
                 self.remote
                     .status_json(Some(settings), self.listener_running(), self.port)
             }
@@ -402,6 +412,17 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     pub(crate) fn remote_revoke(&mut self, client_id: &str) -> Value {
         self.poll_remote();
         match self.remote.revoke(client_id) {
+            Ok(settings) => {
+                self.remote
+                    .status_json(settings, self.listener_running(), self.port)
+            }
+            Err(code) => failure(code),
+        }
+    }
+
+    pub(crate) fn remote_rename(&mut self, client_id: &str, name: &str) -> Value {
+        self.poll_remote();
+        match self.remote.rename(client_id, name) {
             Ok(settings) => {
                 self.remote
                     .status_json(settings, self.listener_running(), self.port)
@@ -643,10 +664,10 @@ mod tests {
         assert_eq!(ingress.mcp_set_enabled(true)["listener"], "running");
 
         assert_eq!(
-            ingress.remote_configure("external", "http://pad.example.xyz")["error"],
+            ingress.remote_configure("external", "http://pad.example.xyz", "")["error"],
             "INVALID_URL"
         );
-        let configured = ingress.remote_configure("external", "https://pad.example.xyz/");
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(configured["endpoint"], "https://pad.example.xyz/mcp");
 
@@ -713,6 +734,10 @@ mod tests {
         ingress.attach(Some(Host));
         assert_eq!(mcp_call(port, &access).status, 200);
 
+        let renamed = ingress.remote_rename(&client_id, "My Gemini");
+        assert_eq!(renamed["clients"][0]["client_name"], "My Gemini");
+        assert_eq!(mcp_call(port, &access).status, 200);
+
         let revoked = ingress.remote_revoke(&client_id);
         assert_eq!(revoked["clients"], json!([]), "{revoked}");
         assert_eq!(mcp_call(port, &access).status, 401);
@@ -743,7 +768,7 @@ mod tests {
         assert_eq!(ingress.mcp_settings()["enabled"], false);
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 
-        let configured = ingress.remote_configure("external", "https://pad.example.xyz/");
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 

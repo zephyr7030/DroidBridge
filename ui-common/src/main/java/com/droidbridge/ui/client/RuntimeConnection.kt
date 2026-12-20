@@ -35,10 +35,11 @@ interface RuntimeConnection {
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     suspend fun remoteSettings(): String
 
-    /** Saves the transport and public address (for external). */
+    /** Saves the transport, the public address (unless Tailscale names it) and Cloudflare's [token]. */
     suspend fun configureRemote(
         publicUrl: String,
         transport: String = "external",
+        token: String = "",
     ): String
 
     /** Issues a temporary 6-digit pairing code on the running remote OAuth server. */
@@ -47,6 +48,8 @@ interface RuntimeConnection {
     suspend fun setRemoteEnabled(enabled: Boolean): String
 
     suspend fun revokeRemoteClient(clientId: String): String
+
+    suspend fun renameRemoteClient(clientId: String, name: String): String
 
     suspend fun clearRemote(): String
 

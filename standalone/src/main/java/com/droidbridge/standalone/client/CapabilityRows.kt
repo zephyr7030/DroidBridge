@@ -56,7 +56,9 @@ object CapabilityRows {
         val accessibility = snapshot.grant("visual.accessibility")
         val visualProviders = sufficient(shizuku, accessibility)
         if (visualProviders.state != AvailabilityState.Available) {
-            add(accessRow(CapabilityRowKey.Accessibility, visualProviders, CapabilityAction.OpenSettings))
+            val row = accessRow(CapabilityRowKey.Accessibility, visualProviders, CapabilityAction.OpenSettings)
+            // Shizuku may still settle whether this service is needed; that it is off is already known.
+            add(if (accessibility.state == AvailabilityState.Unavailable) row.copy(action = CapabilityAction.OpenSettings) else row)
         }
 
         if (shizuku.state != AvailabilityState.Unknown && !overlayGranted) {
@@ -156,8 +158,8 @@ object CapabilityRows {
             fact.reason == "MANAGER_NOT_INSTALLED" -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotInstalled, CapabilityAction.InstallShizuku)
             fact.reason == "BINDER_UNAVAILABLE" -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotRunning, CapabilityAction.OpenShizuku)
             fact.reason == "GRANT_MISSING" -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotAuthorized, CapabilityAction.Authorize)
-            fact.reason == "INCOMPATIBLE_IDENTITY" -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.IncompatibleIdentity)
-            fact.state == AvailabilityState.Unknown -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connecting)
+            fact.reason == "INCOMPATIBLE_IDENTITY" -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.IncompatibleIdentity, CapabilityAction.OpenShizuku)
+            fact.state == AvailabilityState.Unknown -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connecting, CapabilityAction.OpenShizuku)
             else -> CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotRunning, CapabilityAction.OpenShizuku)
         }
     }

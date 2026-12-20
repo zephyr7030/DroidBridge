@@ -648,9 +648,9 @@ private fun tunnelSettingsError(error: TunnelSettingsError): Int = when (error) 
 }
 
 @Composable
-internal fun StepTitle(title: Int, tag: String) {
+internal fun StepTitle(title: Int, tag: String, vararg arguments: Any) {
     Text(
-        stringResource(title),
+        stringResource(title, *arguments),
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp).testTag(tag),
@@ -693,7 +693,7 @@ private fun CopyValueRow(title: Int, icon: Int, value: String, tag: String, copy
 }
 
 @Composable
-private fun ExternalLinkRow(
+internal fun ExternalLinkRow(
     title: Int,
     url: String,
     tag: String,
@@ -710,16 +710,16 @@ private fun ExternalLinkRow(
     }
 }
 
-private fun android.content.Context.openWebPage(url: String) {
+internal fun android.content.Context.openWebPage(url: String) {
     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 }
 
-private fun android.content.Context.copyText(value: String) {
+internal fun android.content.Context.copyText(value: String) {
     getSystemService(ClipboardManager::class.java)
         .setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), value))
 }
 
-private fun android.content.Context.clipboardText(): String? =
+internal fun android.content.Context.clipboardText(): String? =
     getSystemService(ClipboardManager::class.java)
         .primaryClip
         ?.getItemAt(0)
