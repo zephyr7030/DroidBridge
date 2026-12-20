@@ -113,7 +113,7 @@ fun AutomationsRoute(
     openEditor: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.refresh() }
+    KeepCurrent { viewModel.poll() }
     val snackbar = remember { SnackbarHostState() }
     val bulkResult = state.bulkResult
     val bulkText = bulkResult?.let { stringResource(R.string.snackbar_bulk_delete_result, it.deleted, it.failed) }

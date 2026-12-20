@@ -16,6 +16,7 @@ use tokio::sync::Semaphore;
 pub struct FakePersistence {
     state: Arc<Mutex<RuntimeState>>,
     unwritable: Arc<std::sync::atomic::AtomicBool>,
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
     commits_before_unwritable: Arc<Mutex<Option<u64>>>,
 }
 
@@ -24,6 +25,7 @@ impl FakePersistence {
         Self {
             state: Arc::new(Mutex::new(state)),
             unwritable: Arc::default(),
+            unreadable: Arc::default(),
             commits_before_unwritable: Arc::default(),
         }
     }
@@ -38,6 +40,12 @@ impl FakePersistence {
             .store(unwritable, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// While set, every load fails as an I/O fault.
+    pub fn set_unreadable(&self, unreadable: bool) {
+        self.unreadable
+            .store(unreadable, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Lets `commits` more commits through, then turns the store unwritable.
     pub fn unwritable_after(&self, commits: u64) {
         *self
@@ -49,6 +57,12 @@ impl FakePersistence {
 
 impl PersistencePort for FakePersistence {
     fn load(&self) -> Result<RuntimeState, DomainError> {
+        if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "fake store unreadable",
+            ));
+        }
         Ok(self.snapshot())
     }
 

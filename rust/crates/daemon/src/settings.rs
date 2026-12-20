@@ -294,7 +294,7 @@ mod tests {
         let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
         settings.enabled = true;
         remote.commit(&settings).unwrap();
-        let records = remote.records_persistence(settings.config());
+        let records = remote.open_server().unwrap().unwrap().1;
         let mut approved = OAuthRecords::default();
         approved.clients.push(runtime::OAuthClient {
             client_id: "c".to_owned(),

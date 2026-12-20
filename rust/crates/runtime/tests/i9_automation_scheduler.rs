@@ -220,12 +220,18 @@ async fn disable(core: &TestCore, request_id: u64, automation_id: &UuidV4) {
 }
 
 async fn mutate(core: &TestCore, request_id: u64, action: &str, input: Value) -> Value {
+    let response = submit(core, request_id, action, input).await;
+    assert_eq!(response["outcome"], "success", "{response}");
+    response
+}
+
+async fn submit(core: &TestCore, request_id: u64, action: &str, input: Value) -> Value {
     let request = json!({
         "protocol_version": 1,
         "request_id": uuid(0x1000 + request_id),
         "payload": {"tool": "automation", "action": action, "input": input},
     });
-    let response: Value = serde_json::from_slice(
+    serde_json::from_slice(
         &runtime::submit_public(
             core,
             &serde_json::to_vec(&request).unwrap(),
@@ -236,9 +242,7 @@ async fn mutate(core: &TestCore, request_id: u64, action: &str, input: Value) ->
         )
         .await,
     )
-    .unwrap();
-    assert_eq!(response["outcome"], "success", "{response}");
-    response
+    .unwrap()
 }
 
 async fn settled(persistence: &FakePersistence, executions: usize) {
@@ -795,6 +799,21 @@ async fn i9_nothing_runs_during_maintenance_and_what_came_due_runs_after_it() {
     )
     .await;
     core.close_admission(|| Ok(())).await.unwrap();
+    // The ingress had found admission open before maintenance closed it.
+    let late = submit(
+        &core,
+        3,
+        "save",
+        json!({
+            "name": "late",
+            "enabled": true,
+            "trigger": {"type": "interval", "every_ms": 60_000},
+            "action": {"type": "delay", "duration_ms": 1},
+        }),
+    )
+    .await;
+    assert_eq!(late["error"]["code"], "HOST_TRANSITION_PENDING", "{late}");
+    assert_eq!(persistence.snapshot().automations.len(), 2);
     let scheduler = Arc::new(AutomationScheduler::new(
         core.clone(),
         ManualClock::at(&at_minutes(2)),

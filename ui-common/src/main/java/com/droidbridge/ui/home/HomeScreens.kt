@@ -213,6 +213,25 @@ internal fun strandedClearError(reply: String?): String? {
 
 enum class HomeDestination { Diagnostics, Capabilities, AgentConnections, Updates }
 
+/**
+ * Connections and the store change without a Home event (a tunnel finishing its first poll, a
+ * daemon failing to start), so a page that shows them rereads them while it is visible.
+ */
+@Composable
+fun KeepHomeCurrent(viewModel: HomeViewModel) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                // A Runtime that is still starting answers nothing yet, so the first read is
+                // retried quickly and the page settles as soon as the Runtime is up.
+                delay(if (viewModel.state.value.loaded) HOME_POLL_MILLIS else HOME_STARTUP_POLL_MILLIS)
+                viewModel.refresh(quiet = true)
+            }
+        }
+    }
+}
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun HomeRoute(
@@ -229,19 +248,7 @@ fun HomeRoute(
     open: (HomeDestination) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // Connections and the store change without a Home event (a tunnel finishing its first poll, a
-    // daemon failing to start), so the page rereads them while it is visible.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                // A Runtime that is still starting answers nothing yet, so the first read is
-                // retried quickly and the page settles as soon as the Runtime is up.
-                delay(if (state.loaded) HOME_POLL_MILLIS else HOME_STARTUP_POLL_MILLIS)
-                viewModel.refresh(quiet = true)
-            }
-        }
-    }
+    KeepHomeCurrent(viewModel)
     // A Runtime that has not started yet reports itself unavailable, which is indistinguishable
     // from one that cannot start until this grace passes; until then Home reads as loading.
     var startupGracePassed by remember { mutableStateOf(false) }

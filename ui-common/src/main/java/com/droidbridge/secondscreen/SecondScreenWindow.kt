@@ -236,7 +236,9 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
     fun onSessionLost(session: Long) {
         scope.launch(Dispatchers.Main) {
-            latest = maxOf(latest, Answer.last(session))
+            // A later session may have shown its own window by now.
+            if (latest.session > session) return@launch
+            latest = Answer.last(session)
             remove()
         }
     }

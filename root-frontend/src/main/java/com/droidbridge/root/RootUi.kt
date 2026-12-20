@@ -82,6 +82,7 @@ import com.droidbridge.ui.diagnostics.DiagnosticsViewModel
 import com.droidbridge.ui.home.HomeDestination
 import com.droidbridge.ui.home.HomeRoute
 import com.droidbridge.ui.home.HomeViewModel
+import com.droidbridge.ui.home.KeepHomeCurrent
 import com.droidbridge.ui.home.agentSummary
 import com.droidbridge.ui.maintenance.MaintenanceRecoveryRoute
 import com.droidbridge.ui.maintenance.MaintenanceViewModel
@@ -295,25 +296,28 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                             openDetail = { id -> backStack.add(AutomationDetail(id)) },
                             openEditor = { backStack.add(AutomationEditor()) },
                         )
-                        SETTINGS_TAB -> SettingsRoute(
-                            theme = state.theme ?: ThemePreference.System,
-                            setTheme = viewModel::setTheme,
-                            status = SettingsStatus(
-                                pendingSetup = attention.size,
-                                checking = checking,
-                                agent = homeState.agentSummary(),
-                                versionName = graph.versionName,
-                                newerVersionAvailable = null,
-                                offersSetupGuide = false,
-                            ),
-                        ) { destination ->
-                            when (destination) {
-                                SettingsDestination.Capabilities -> backStack.add(Capabilities)
-                                SettingsDestination.AgentConnections -> backStack.add(AgentConnections)
-                                SettingsDestination.Diagnostics -> backStack.add(Diagnostics)
-                                SettingsDestination.Data -> backStack.add(Data)
-                                SettingsDestination.About -> backStack.add(About)
-                                SettingsDestination.Updates, SettingsDestination.Welcome -> Unit
+                        SETTINGS_TAB -> {
+                            KeepHomeCurrent(home)
+                            SettingsRoute(
+                                theme = state.theme ?: ThemePreference.System,
+                                setTheme = viewModel::setTheme,
+                                status = SettingsStatus(
+                                    pendingSetup = attention.size,
+                                    checking = checking,
+                                    agent = homeState.agentSummary(),
+                                    versionName = graph.versionName,
+                                    newerVersionAvailable = null,
+                                    offersSetupGuide = false,
+                                ),
+                            ) { destination ->
+                                when (destination) {
+                                    SettingsDestination.Capabilities -> backStack.add(Capabilities)
+                                    SettingsDestination.AgentConnections -> backStack.add(AgentConnections)
+                                    SettingsDestination.Diagnostics -> backStack.add(Diagnostics)
+                                    SettingsDestination.Data -> backStack.add(Data)
+                                    SettingsDestination.About -> backStack.add(About)
+                                    SettingsDestination.Updates, SettingsDestination.Welcome -> Unit
+                                }
                             }
                         }
                     }

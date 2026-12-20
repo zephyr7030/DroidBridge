@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.8.2
+
+### English
+- The automation list and the connection status in Settings now stay current while you look at them.
+- Cloudflare: the route step stays available after an agent is approved, folded; open it when you change the tunnel.
+- Root edition: fix pages with a lot of text failing on the second screen.
+- Fix an operation that could stay "running" after a storage error, and other rare timing problems.
+
+### 中文
+- 自动化列表和设置页的连接状态会随变化自动更新，无需重新进入页面。
+- Cloudflare：授权智能体后仍保留路由步骤，默认收起，更换隧道时可展开查看。
+- Root 版：修复副屏无法读取文字较多的页面的问题。
+- 修复存储出错后操作可能一直显示“运行中”的问题，以及其他少见的时序问题。
+
 ## 0.8.1
 
 ### English

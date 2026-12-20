@@ -11,7 +11,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -251,6 +253,10 @@ fun RemoteAccessRoute(
             action()
         }
     }
+
+    // An approved agent came over a route, though not always this tunnel's, so the step stays there.
+    val agentApproved = !settings?.clients.isNullOrEmpty()
+    var routeExpanded by rememberSaveable(agentApproved) { mutableStateOf(!agentApproved) }
 
     KeepCurrent { viewModel.poll() }
     val lastCall = settings?.clients?.mapNotNull(RemoteClient::lastUsedMillis)?.maxOrNull()
@@ -669,12 +675,13 @@ fun RemoteAccessRoute(
                 }
                 val endpoint = settings.endpoint
                 if (settings.enabled && settings.state == "running" && endpoint != null) {
-                    // The first approved agent proves that the route is there.
-                    val routeMissing = settings.transport == REMOTE_TRANSPORT_CLOUDFLARE && settings.clients.isEmpty()
-                    val firstStep = if (routeMissing) 2 else 1
-                    if (routeMissing) {
-                        item { StepTitle(R.string.remote_step_route, "remote:step:route") }
-                        item { CloudflareRoute(settings, context::openWebPage, context::copyText) }
+                    val cloudflare = settings.transport == REMOTE_TRANSPORT_CLOUDFLARE
+                    val firstStep = if (cloudflare) 2 else 1
+                    if (cloudflare) {
+                        item { RouteStepTitle(routeExpanded) { routeExpanded = !routeExpanded } }
+                        if (routeExpanded) {
+                            item { CloudflareRoute(settings, context::openWebPage, context::copyText) }
+                        }
                     }
                     item { StepTitle(R.string.remote_step_add, "remote:step:add", firstStep) }
                     item { AgentHints(endpoint) }
@@ -920,6 +927,17 @@ private fun AgentHints(endpoint: String) {
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun RouteStepTitle(expanded: Boolean, toggle: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).padding(end = 16.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { StepTitle(R.string.remote_step_route, "remote:step:route") }
+        RowIcon(if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward, Modifier.padding(top = 16.dp))
     }
 }
 

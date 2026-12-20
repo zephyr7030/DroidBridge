@@ -130,6 +130,7 @@ import com.droidbridge.ui.diagnostics.DiagnosticsViewModel
 import com.droidbridge.ui.home.HomeDestination
 import com.droidbridge.ui.home.HomeRoute
 import com.droidbridge.ui.home.HomeViewModel
+import com.droidbridge.ui.home.KeepHomeCurrent
 import com.droidbridge.ui.maintenance.MaintenanceRecoveryRoute
 import com.droidbridge.ui.maintenance.MaintenanceViewModel
 import com.droidbridge.ui.mcp.AgentConnectionRoute
@@ -419,29 +420,32 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                             openDetail = { id -> backStack.add(AutomationDetail(id)) },
                             openEditor = { backStack.add(AutomationEditor()) },
                         )
-                        SETTINGS_TAB -> SettingsRoute(
-                            theme = state.theme,
-                            setTheme = viewModel::setTheme,
-                            status = SettingsStatus(
-                                pendingSetup = steps.pending.size,
-                                checking = checking,
-                                agent = homeState.agentSummary(),
-                                versionName = graph.apkVersionName,
-                                newerVersionAvailable = updateState.newerVersionAvailable,
-                                offersSetupGuide = true,
-                            ),
-                        ) { destination ->
-                            backStack.add(
-                                when (destination) {
-                                    SettingsDestination.Capabilities -> Capabilities
-                                    SettingsDestination.AgentConnections -> AgentConnections
-                                    SettingsDestination.Diagnostics -> Diagnostics
-                                    SettingsDestination.Updates -> Updates
-                                    SettingsDestination.Data -> Data
-                                    SettingsDestination.About -> About
-                                    SettingsDestination.Welcome -> Welcome
-                                },
-                            )
+                        SETTINGS_TAB -> {
+                            KeepHomeCurrent(home)
+                            SettingsRoute(
+                                theme = state.theme,
+                                setTheme = viewModel::setTheme,
+                                status = SettingsStatus(
+                                    pendingSetup = steps.pending.size,
+                                    checking = checking,
+                                    agent = homeState.agentSummary(),
+                                    versionName = graph.apkVersionName,
+                                    newerVersionAvailable = updateState.newerVersionAvailable,
+                                    offersSetupGuide = true,
+                                ),
+                            ) { destination ->
+                                backStack.add(
+                                    when (destination) {
+                                        SettingsDestination.Capabilities -> Capabilities
+                                        SettingsDestination.AgentConnections -> AgentConnections
+                                        SettingsDestination.Diagnostics -> Diagnostics
+                                        SettingsDestination.Updates -> Updates
+                                        SettingsDestination.Data -> Data
+                                        SettingsDestination.About -> About
+                                        SettingsDestination.Welcome -> Welcome
+                                    },
+                                )
+                            }
                         }
                     }
                 }

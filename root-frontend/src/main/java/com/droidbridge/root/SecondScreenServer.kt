@@ -24,6 +24,8 @@ import java.io.FileOutputStream
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -44,9 +46,15 @@ internal object SecondScreenServer {
     @Volatile
     private var usedAt = SystemClock.elapsedRealtime()
 
-    /** The picture of the step being answered; only its facts go through the frontend. */
+    /**
+     * What the step being answered shows. It can be too large for a Binder call and the window needs
+     * none of it, so only the other facts go through the frontend.
+     */
     @Volatile
     private var image: ByteArray? = null
+
+    @Volatile
+    private var nodes: JsonElement? = null
 
     @JvmStatic
     fun main(arguments: Array<String>) {
@@ -87,14 +95,16 @@ internal object SecondScreenServer {
             val request = ByteArray(size).also(input::readFully).decodeToString()
             usedAt = SystemClock.elapsedRealtime()
             image = null
+            nodes = null
             val facts = try {
-                frontend.execute(request)
+                val answered = frontend.execute(request)
+                nodes?.let { JsonObject(answered + (NODES to it)) } ?: answered
             } catch (error: Exception) {
                 Log.w(LOG_TAG, "second screen failed", error)
                 image = null
                 FAILED
             }
-            for (part in listOf(facts.encodeToByteArray(), image ?: ByteArray(0))) {
+            for (part in listOf(facts.toString().encodeToByteArray(), image ?: ByteArray(0))) {
                 output.writeInt(part.size)
                 output.write(part)
             }
@@ -110,12 +120,13 @@ internal object SecondScreenServer {
                 host.execute(Json.parseToJsonElement(request).jsonObject)
             } catch (error: Exception) {
                 Log.w(LOG_TAG, "second screen failed", error)
-                SecondScreenReply(Json.parseToJsonElement(FAILED).jsonObject)
+                SecondScreenReply(FAILED)
             } finally {
                 restoreCallingIdentity(caller)
             }
             answer.image?.let { image = it }
-            return answer.facts.toString()
+            answer.facts[NODES]?.let { nodes = it }
+            return JsonObject(answer.facts - NODES).toString()
         }
 
         override fun frame(afterFrame: Long): Bundle = host.frame(afterFrame)
@@ -130,7 +141,7 @@ internal object SecondScreenServer {
         private val token = Binder()
         private var held: Any? = null
 
-        fun execute(request: String): String {
+        fun execute(request: String): JsonObject {
             val provider = synchronized(this) {
                 // Nobody is told that the App died, so it is asked.
                 held?.takeIf { (providerType.getMethod("asBinder").invoke(it) as IBinder).pingBinder() }
@@ -147,8 +158,8 @@ internal object SecondScreenServer {
                 provider, AttributionSource.Builder(Process.myUid()).build(), authority,
                 SecondScreenWindowProvider.METHOD, request, extras,
             ) as Bundle
-            val facts = requireNotNull(answer.getString(SecondScreenWindowProvider.FACTS))
-            if (Json.parseToJsonElement(facts).jsonObject["open"]?.jsonPrimitive?.booleanOrNull != true) release()
+            val facts = Json.parseToJsonElement(requireNotNull(answer.getString(SecondScreenWindowProvider.FACTS))).jsonObject
+            if (facts["open"]?.jsonPrimitive?.booleanOrNull != true) release()
             return facts
         }
 
@@ -174,7 +185,8 @@ internal object SecondScreenServer {
     }
 
     private const val LOG_TAG = "DroidBridgeSecondScreen"
-    private val FAILED = buildJsonObject { put("refused", "FAILED") }.toString()
+    private const val NODES = "nodes"
+    private val FAILED = buildJsonObject { put("refused", "FAILED") }
     private const val USER = 0
     private const val MAX_REQUEST_BYTES = 1_048_576
     private const val WATCH_MS = 60_000L

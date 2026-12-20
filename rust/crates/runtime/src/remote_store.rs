@@ -116,6 +116,10 @@ impl RemoteSettings {
         !self.public_origin.is_empty()
     }
 
+    fn served(&self) -> bool {
+        self.enabled && self.has_origin()
+    }
+
     pub fn config(&self) -> RemoteAccessConfig {
         RemoteAccessConfig {
             public_origin: self.public_origin.clone(),
@@ -231,13 +235,20 @@ impl RemoteStore {
         }
     }
 
-    /// Where an authorization server built from `config` commits its records.
-    pub fn records_persistence(&self, config: RemoteAccessConfig) -> RemoteRecordsStore {
-        RemoteRecordsStore {
+    /// What a new authorization server starts from and where it commits its records, or none while
+    /// remote access is not served. Both are taken at once, so the server it replaces cannot grant
+    /// anything that the new one would not know of.
+    pub fn open_server(&self) -> Result<Option<(RemoteSettings, RemoteRecordsStore)>, DomainError> {
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(settings) = self.read_unlocked()?.filter(RemoteSettings::served) else {
+            return Ok(None);
+        };
+        let records = RemoteRecordsStore {
             store: self.clone(),
-            config,
+            config: settings.config(),
             server: self.servers.fetch_add(1, Ordering::SeqCst) + 1,
-        }
+        };
+        Ok(Some((settings, records)))
     }
 }
 
@@ -339,34 +350,25 @@ impl RemoteAccessManager {
     /// Reconciles the in-memory `OAuthServer` with `remote.json`, keeping the running server while
     /// its public origin and PIN hash are unchanged.
     pub fn reconcile(&mut self) -> Option<Arc<OAuthServer>> {
-        let settings = match self.store.read() {
-            Ok(settings) => settings.filter(|settings| settings.enabled && settings.has_origin()),
-            Err(_) => {
-                self.running = None;
-                self.failed = true;
-                return None;
-            }
-        };
+        let running = self.running.take();
         self.failed = false;
-        match settings {
-            None => self.running = None,
-            Some(settings) => {
-                let config = settings.config();
-                if self
-                    .running
-                    .as_ref()
-                    .is_none_or(|(_, running)| *running != config)
-                {
-                    let records = self.store.records_persistence(config.clone());
-                    match OAuthServer::new(config.clone(), settings.records, Arc::new(records)) {
-                        Ok(server) => self.running = Some((Arc::new(server), config)),
-                        Err(_) => {
-                            self.running = None;
-                            self.failed = true;
-                        }
-                    }
-                }
+        let next = self.store.read().and_then(|settings| {
+            let Some(settings) = settings.filter(RemoteSettings::served) else {
+                return Ok(None);
+            };
+            if let Some(running) = running.filter(|(_, config)| *config == settings.config()) {
+                return Ok(Some(running));
             }
+            let Some((settings, records)) = self.store.open_server()? else {
+                return Ok(None);
+            };
+            let config = settings.config();
+            let server = OAuthServer::new(config.clone(), settings.records, Arc::new(records))?;
+            Ok(Some((Arc::new(server), config)))
+        });
+        match next {
+            Ok(next) => self.running = next,
+            Err(_) => self.failed = true,
         }
         self.active_server()
     }
@@ -941,7 +943,7 @@ mod tests {
         let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
         settings.enabled = true;
         store.commit(&settings).unwrap();
-        let records = store.records_persistence(settings.config());
+        let records = store.open_server().unwrap().unwrap().1;
         let mut approved = OAuthRecords::default();
         approved.clients.push(OAuthClient {
             client_id: "c".to_owned(),
@@ -981,7 +983,7 @@ mod tests {
             clients: vec![client(id)],
             ..OAuthRecords::default()
         };
-        let first = store.records_persistence(settings.config());
+        let first = store.open_server().unwrap().unwrap().1;
         first.commit(&approved("first")).unwrap();
         for enabled in [false, true] {
             store
@@ -994,7 +996,8 @@ mod tests {
         assert_eq!(store.read().unwrap().unwrap().records, approved("first"));
 
         // Same address and enabled again, but another server answers for it now.
-        let second = store.records_persistence(settings.config());
+        let (opened, second) = store.open_server().unwrap().unwrap();
+        assert_eq!(opened.records, approved("first"));
         second.commit(&approved("second")).unwrap();
         assert!(first.commit(&approved("first")).is_err());
         assert_eq!(store.read().unwrap().unwrap().records, approved("second"));
@@ -1007,7 +1010,7 @@ mod tests {
         let mut settings = RemoteSettings::new("https://pad.example.xyz".to_owned());
         settings.enabled = true;
         store.commit(&settings).unwrap();
-        let records = store.records_persistence(settings.config());
+        let records = store.open_server().unwrap().unwrap().1;
         let oversized = OAuthRecords {
             clients: (0..600)
                 .map(|index| OAuthClient {

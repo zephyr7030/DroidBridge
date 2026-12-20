@@ -31,7 +31,7 @@ import com.droidbridge.ui.product.automation.PlanRunAs
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Presentation state only; the canonical list is requeried whenever the route is entered. */
+/** Presentation state only; the canonical list is requeried for as long as the route is visible. */
 data class AutomationListUiState(
     val rows: List<AutomationRow>? = null,
     val refreshing: Boolean = false,
@@ -50,16 +50,10 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
     val state: StateFlow<AutomationListUiState> = mutableState.asStateFlow()
 
     fun refresh() {
-        viewModelScope.launch {
-            // A Runtime that is still starting answers nothing yet, so the first list is retried
-            // for as long as a start takes before the page reports it cannot be read.
-            repeat(STARTUP_ATTEMPTS) { attempt ->
-                requests.withLock { load() }
-                if (state.value.rows != null) return@launch
-                if (attempt + 1 < STARTUP_ATTEMPTS) delay(STARTUP_RETRY_MILLIS)
-            }
-        }
+        viewModelScope.launch { requests.withLock { load() } }
     }
+
+    suspend fun poll() = requests.readIfFree { read() }
 
     /** The switch writes only the canonical enabled flag, then shows the requeried truth. */
     fun setEnabled(row: AutomationRow, enabled: Boolean) {
@@ -105,22 +99,24 @@ class AutomationListViewModel(private val repository: AutomationRepository) : Vi
 
     fun consumeBulkResult() = mutableState.update { it.copy(bulkResult = null) }
 
-    private companion object {
-        const val STARTUP_ATTEMPTS = 30
-        const val STARTUP_RETRY_MILLIS = 1_000L
-    }
-
     private suspend fun load() {
         mutableState.update { it.copy(refreshing = true) }
+        read()
+    }
+
+    private suspend fun read() {
         when (val listed = repository.list()) {
             is PublicResult.Failure -> mutableState.update {
                 // A failed refresh keeps the last immutable projection visible (S-UI-014).
                 it.copy(refreshing = false, loadFailed = it.rows == null)
             }
             is PublicResult.Success -> {
+                val shown = state.value.rows.orEmpty().associateBy(AutomationRow::automationId)
                 val rows = listed.value.map { row ->
-                    val fetched = repository.get(row.automationId) as? PublicResult.Success
-                    row.copy(trigger = fetched?.value?.automation?.get("trigger")?.jsonObject)
+                    // A trigger changes only together with the revision.
+                    val known = shown[row.automationId]?.takeIf { it.revision == row.revision }?.trigger
+                    val fetched = if (known == null) repository.get(row.automationId) as? PublicResult.Success else null
+                    row.copy(trigger = known ?: fetched?.value?.automation?.get("trigger")?.jsonObject)
                 }
                 mutableState.update { it.copy(rows = rows, refreshing = false, loadFailed = false) }
             }

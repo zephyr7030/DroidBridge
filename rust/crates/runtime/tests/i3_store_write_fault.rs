@@ -202,6 +202,50 @@ async fn i3_a_finished_request_is_settled_once_the_store_takes_writes_again() {
     );
 }
 
+/// The outcome is known but the store cannot be read when it is to be settled.
+#[tokio::test]
+async fn i3_a_finished_request_is_settled_once_the_store_can_be_read_again() {
+    let store = FakePersistence::default();
+    let executions = FakeExecutions::default();
+    let effect = executions.pause_before_effect();
+    let core = RuntimeCore::new(
+        store.clone(),
+        FakeArtifacts::default(),
+        executions.clone(),
+        FakeCapabilities::new(ready()),
+        FakeHostControl::new(RecoveryProof::Clean),
+    );
+    let at = || "2026-09-08T00:00:01.000Z".to_owned();
+    let first = {
+        let core = core.clone();
+        tokio::spawn(async move {
+            core.run_synchronous(command(40, 41), at(), 1_788_825_601_000)
+                .await
+        })
+    };
+    while executions.started().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    store.set_unreadable(true);
+    effect.add_permits(1);
+    let failed = first.await.unwrap().unwrap_err();
+    assert_eq!(failed.code, ErrorCode::IoError);
+    store.set_unreadable(false);
+
+    let _answer = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        core.run_synchronous(command(40, 42), at(), 1_788_825_602_000),
+    )
+    .await
+    .expect("the repeated request ends");
+    let state = store.snapshot();
+    assert_eq!(state.reserved_bytes, 0);
+    assert_ne!(
+        state.synchronous_executions[0].state,
+        runtime::SynchronousExecutionState::Running
+    );
+}
+
 #[tokio::test]
 async fn i3_maintenance_admits_nothing_and_is_refused_while_work_is_left() {
     let core = RuntimeCore::new(

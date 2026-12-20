@@ -26,8 +26,10 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
 
-/// The reason of a canonical commit the store refused for I/O; the settlement retry keys on it.
-pub(crate) const STORE_WRITE_FAILED: &str = "canonical store write failed";
+/// The reasons of a canonical commit or read the store refused for I/O; the settlement retry keys
+/// on them.
+const STORE_WRITE_FAILED: &str = "canonical store write failed";
+const STORE_READ_FAILED: &str = "canonical store read failed";
 const STORE_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_millis(500);
 const STORE_RETRY_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -183,9 +185,9 @@ where
         self.state_transition(|_, _| Ok(((), true))).await
     }
 
-    /// Repeats a settlement whose outcome is known until the store takes it. Only a failed
-    /// canonical write is repeated; any other error is the settlement's own answer. It ends with
-    /// this instance, whose successor's recovery then settles what is left.
+    /// Repeats a settlement whose outcome is known until the store takes it. Only a canonical read
+    /// or write that failed is repeated; any other error is the settlement's own answer. It ends
+    /// with this instance, whose successor's recovery then settles what is left.
     pub(crate) async fn until_stored<T, F, Fut>(&self, mut attempt: F) -> Result<T, DomainError>
     where
         F: FnMut() -> Fut,
@@ -194,7 +196,7 @@ where
         let mut delay = STORE_RETRY_INITIAL;
         loop {
             match attempt().await {
-                Err(error) if store_write_failed(&error) => {
+                Err(error) if store_failed(&error) => {
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(STORE_RETRY_LIMIT);
                 }
@@ -1111,7 +1113,7 @@ where
         terminal_at_ms: u64,
     ) -> Result<TaskSnapshot, DomainError> {
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load()?;
+        let mut state = self.load_state()?;
         let task_index = state
             .tasks
             .iter()
@@ -1195,7 +1197,7 @@ where
         terminal_at_ms: u64,
     ) -> Result<TaskSnapshot, DomainError> {
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load()?;
+        let mut state = self.load_state()?;
         let task = state
             .tasks
             .iter_mut()
@@ -1294,7 +1296,7 @@ where
         Ok(snapshot)
     }
 
-    /// Settles a finished synchronous execution. While the store refuses the write, its caller is
+    /// Settles a finished synchronous execution. While the store cannot take it, its caller is
     /// told so and the settlement goes on by itself; a repeated request waits for it.
     async fn settle_synchronous(
         &self,
@@ -1314,7 +1316,7 @@ where
             )
             .await;
         match settled {
-            Err(SettlementFailure::Store(error)) if store_write_failed(&error) => {
+            Err(SettlementFailure::Store(error)) if store_failed(&error) => {
                 let core = self.clone();
                 let request_id = request_id.clone();
                 tokio::spawn(async move {
@@ -1370,7 +1372,7 @@ where
         terminal_at_ms: u64,
     ) -> Result<serde_json::Value, SettlementFailure> {
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load().map_err(SettlementFailure::Store)?;
+        let mut state = self.load_state().map_err(SettlementFailure::Store)?;
         let record_index = state
             .synchronous_executions
             .iter()
@@ -1485,6 +1487,18 @@ where
         Ok(answer?)
     }
 
+    /// The canonical state to change. A read that failed is named, so that [`Self::until_stored`]
+    /// repeats it.
+    fn load_state(&self) -> Result<RuntimeState, DomainError> {
+        self.persistence.load().map_err(|error| match error.code {
+            ErrorCode::IoError => DomainError {
+                reason: STORE_READ_FAILED,
+                ..error
+            },
+            _ => error,
+        })
+    }
+
     /// Applies one Core-owned state transition under the mutation lock. The transition reports
     /// whether it changed canonical state; only a change is committed, and a failed transition
     /// commits nothing.
@@ -1496,7 +1510,7 @@ where
         ) -> Result<(T, bool), DomainError>,
     ) -> Result<T, DomainError> {
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load()?;
+        let mut state = self.load_state()?;
         let capability = self.capabilities.current()?;
         let (result, changed) = transition(&mut state, &capability)?;
         if changed {
@@ -1547,7 +1561,7 @@ where
                         )
                     });
             }
-            DedupDecision::Admit => {}
+            DedupDecision::Admit => self.require_admission_open()?,
             DedupDecision::BypassForTaskCancel => {
                 return Err(DomainError::new(
                     ErrorCode::InternalError,
@@ -1616,8 +1630,9 @@ where
     }
 }
 
-fn store_write_failed(error: &DomainError) -> bool {
-    error.code == ErrorCode::IoError && error.reason == STORE_WRITE_FAILED
+fn store_failed(error: &DomainError) -> bool {
+    error.code == ErrorCode::IoError
+        && [STORE_READ_FAILED, STORE_WRITE_FAILED].contains(&error.reason)
 }
 
 /// Why a settlement ended without its result: the store did not take it, or this is its answer.
