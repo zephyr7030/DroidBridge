@@ -1,7 +1,6 @@
 package com.droidbridge.ui.product.settings
 
 import android.content.Context
-import com.droidbridge.ui.client.SetupRoute
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -55,10 +54,8 @@ class AppSettings(context: Context) {
         AgentType.entries.firstOrNull { it.wireValue == preferences[AGENT_TYPE] } ?: AgentType.ChatGpt
     }
 
-    /** Null until first setup chooses one; the guide then asks only for that route's steps. */
-    val setupRoute: Flow<SetupRoute?> = preferences.map { preferences ->
-        SetupRoute.entries.firstOrNull { it.wireValue == preferences[SETUP_ROUTE] }
-    }
+    /** Whether first setup has chosen a connection, so one left midway resumes after that choice. */
+    val agentChosen: Flow<Boolean> = preferences.map { preferences -> AGENT_TYPE in preferences }
 
     /** The user's own word for the two background settings Android cannot report back. */
     val backgroundConfirmations: Flow<BackgroundConfirmations> = preferences.map { preferences ->
@@ -88,15 +85,10 @@ class AppSettings(context: Context) {
         dataStore.edit { preferences -> preferences[AGENT_TYPE] = agentType.wireValue }
     }
 
-    suspend fun setSetupRoute(route: SetupRoute) {
-        dataStore.edit { preferences -> preferences[SETUP_ROUTE] = route.wireValue }
-    }
-
     companion object {
         private val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val THEME = stringPreferencesKey("theme")
         private val AGENT_TYPE = stringPreferencesKey("agent_type")
-        private val SETUP_ROUTE = stringPreferencesKey("setup_route")
         private val AUTOSTART_CONFIRMED = booleanPreferencesKey("autostart_confirmed")
         private val RECENTS_LOCK_CONFIRMED = booleanPreferencesKey("recents_lock_confirmed")
     }

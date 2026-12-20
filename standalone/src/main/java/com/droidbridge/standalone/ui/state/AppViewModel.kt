@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.standalone.client.DroidBridgeClient
 import com.droidbridge.ui.client.ClientState
-import com.droidbridge.ui.client.SetupRoute
 import com.droidbridge.ui.product.maintenance.MaintenanceReplies
 import com.droidbridge.ui.product.maintenance.MaintenanceState
 import com.droidbridge.ui.product.settings.AgentType
@@ -30,8 +29,7 @@ data class AppUiState(
     val maintenance: MaintenanceState? = null,
     val agentType: AgentType = AgentType.ChatGpt,
     val backgroundConfirmations: BackgroundConfirmations = BackgroundConfirmations(),
-    /** How the user chose to run DroidBridge on this phone; null until first setup commits one. */
-    val setupRoute: SetupRoute? = null,
+    val agentChosen: Boolean = false,
     /** Whether Shizuku wakes the Runtime after it is stopped; null until the Runtime answers. */
     val keepAlive: KeepAlive? = null,
 )
@@ -54,7 +52,7 @@ class AppViewModel(
         AppUiState(onboarding, theme, client, maintenance, agentType)
     }
         .combine(settings.backgroundConfirmations) { state, confirmations -> state.copy(backgroundConfirmations = confirmations) }
-        .combine(settings.setupRoute) { state, route -> state.copy(setupRoute = route) }
+        .combine(settings.agentChosen) { state, chosen -> state.copy(agentChosen = chosen) }
         .combine(keepAlive) { state, kept -> state.copy(keepAlive = kept) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
 
@@ -78,7 +76,6 @@ class AppViewModel(
     fun completeOnboarding() = edit { settings.completeOnboarding() }
     fun setTheme(theme: ThemePreference) = edit { settings.setTheme(theme) }
     fun setAgentType(agentType: AgentType) = edit { settings.setAgentType(agentType) }
-    fun setSetupRoute(route: SetupRoute) = edit { settings.setSetupRoute(route) }
     fun confirmAutostart() = edit { settings.confirmAutostart() }
     fun confirmRecentsLock() = edit { settings.confirmRecentsLock() }
 

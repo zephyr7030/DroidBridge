@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,26 +28,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.droidbridge.ui.R
 import com.droidbridge.standalone.R as AppR
-import com.droidbridge.ui.client.SetupRoute
 import com.droidbridge.ui.product.settings.AgentType
 import com.droidbridge.ui.settings.BackButton
 
-/** What this phone already has, so the route it can use today is the one offered first. */
-data class SetupChoiceFacts(val shizukuInstalled: Boolean)
-
-private data class Option<T>(
-    val value: T,
-    @StringRes val title: Int,
-    @StringRes val body: Int,
-    val available: Boolean = true,
-)
-
-private val routeOptions = listOf(
-    Option(SetupRoute.Shizuku, AppR.string.route_shizuku, AppR.string.route_shizuku_body),
-    Option(SetupRoute.AccessibilityOnly, AppR.string.route_accessibility, AppR.string.route_accessibility_body),
-)
+private data class Option(val value: AgentType, @StringRes val title: Int, @StringRes val body: Int)
 
 private val agentOptions = listOf(
     Option(AgentType.Other, AppR.string.agent_other, AppR.string.agent_other_body),
@@ -57,19 +40,12 @@ private val agentOptions = listOf(
     Option(AgentType.LocalMcp, AppR.string.agent_local_mcp, AppR.string.agent_local_mcp_body),
 )
 
-/**
- * First-launch choice of how DroidBridge acts on this phone and which agent reaches it. Both are
- * chosen here because the guide that follows is built from the pair: the environment is set up
- * first, then the agent that uses it.
- */
+/** First-launch choice of which agent reaches this phone; the guide ends on its configuration page. */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun SetupChoiceRoute(
-    route: SetupRoute,
-    selectRoute: (SetupRoute) -> Unit,
     agent: AgentType,
     selectAgent: (AgentType) -> Unit,
-    facts: SetupChoiceFacts,
     continueSetup: () -> Unit,
     back: () -> Unit,
 ) {
@@ -84,7 +60,6 @@ fun SetupChoiceRoute(
         bottomBar = {
             Button(
                 onClick = continueSetup,
-                enabled = agentOptions.first { it.value == agent }.available,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).heightIn(min = 56.dp)
                     .testTag("setup_choice:continue"),
             ) { Text(stringResource(AppR.string.setup_choice_start)) }
@@ -99,26 +74,11 @@ fun SetupChoiceRoute(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            SectionTitle(AppR.string.setup_section_environment)
-            routeOptions.forEach { option ->
-                ChoiceCard(
-                    option = option,
-                    selected = option.value == route,
-                    tag = "setup_choice:${option.value.wireValue}",
-                    badge = if (option.value == SetupRoute.Shizuku && facts.shizukuInstalled) {
-                        AppR.string.route_badge_installed
-                    } else {
-                        null
-                    },
-                ) { selectRoute(option.value) }
-            }
-            SectionTitle(AppR.string.setup_section_agent)
             agentOptions.forEach { option ->
                 ChoiceCard(
                     option = option,
                     selected = option.value == agent,
                     tag = "setup_choice:${option.value.wireValue}",
-                    badge = null,
                 ) { selectAgent(option.value) }
             }
         }
@@ -126,21 +86,10 @@ fun SetupChoiceRoute(
 }
 
 @Composable
-private fun SectionTitle(@StringRes title: Int) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 8.dp),
-    )
-}
-
-@Composable
-private fun <T> ChoiceCard(
-    option: Option<T>,
+private fun ChoiceCard(
+    option: Option,
     selected: Boolean,
     tag: String,
-    @StringRes badge: Int?,
     select: () -> Unit,
 ) {
     Card(
@@ -152,7 +101,7 @@ private fun <T> ChoiceCard(
             },
         ),
         modifier = Modifier.fillMaxWidth()
-            .selectable(selected = selected, enabled = option.available, role = Role.RadioButton) { select() }
+            .selectable(selected = selected, role = Role.RadioButton) { select() }
             .testTag(tag),
     ) {
         Row(
@@ -160,7 +109,7 @@ private fun <T> ChoiceCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            RadioButton(selected = selected, onClick = null, enabled = option.available)
+            RadioButton(selected = selected, onClick = null)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(option.title), style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -168,16 +117,6 @@ private fun <T> ChoiceCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                badge?.let {
-                    AssistChip(
-                        onClick = select,
-                        enabled = option.available,
-                        label = { Text(stringResource(it)) },
-                        colors = AssistChipDefaults.assistChipColors(
-                            labelColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                }
             }
         }
     }

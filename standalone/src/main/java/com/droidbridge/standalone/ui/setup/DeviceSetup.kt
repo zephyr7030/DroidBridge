@@ -15,7 +15,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import com.droidbridge.standalone.client.BackgroundFacts
 import java.io.File
-import com.droidbridge.standalone.platform.ShizukuManagers
 
 /**
  * Reads the device facts the setup guide needs and opens the settings pages it points to. Every
@@ -42,9 +41,6 @@ object DeviceSetup {
     fun openOverlaySettings(context: Context) {
         open(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
     }
-
-    /** The Shizuku app is installed; whether it runs and authorizes this App is a Runtime fact. */
-    fun shizukuInstalled(context: Context): Boolean = ShizukuManagers.anyInstalled(context)
 
     /** Installed from a file or browser rather than a store, so Android restricts its accessibility switch. */
     fun restrictedSettingsApply(context: Context): Boolean = Build.VERSION.SDK_INT >= 33 && runCatching {

@@ -14,7 +14,6 @@ import com.droidbridge.standalone.client.CapabilityRows
 import com.droidbridge.standalone.client.SetupSteps
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
-import com.droidbridge.ui.client.SetupRoute
 import com.droidbridge.ui.client.RuntimeSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -162,54 +161,28 @@ class I15_SetupGuideTest {
     }
 
     @Test
-    fun a_chosen_route_asks_for_its_own_backend_before_anything_else() {
-        val background = BackgroundRows.project(openFacts, BackgroundKeeper.None)
-        val access = listOf(
+    fun a_permission_that_was_not_granted_is_offered_but_is_not_a_fault() {
+        val rows = listOf(
             CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Ready),
             CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotInstalled, CapabilityAction.InstallShizuku),
             CapabilityRow(CapabilityRowKey.Accessibility, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings),
+            CapabilityRow(CapabilityRowKey.ScreenCapture, CapabilityRowState.Unknown, CapabilityAction.Recheck),
         )
-
-        val shizuku = CapabilityRows.steps(access, background, SetupRoute.Shizuku)
-        assertEquals(listOf(CapabilityRowKey.Runtime, CapabilityRowKey.Shizuku), shizuku.access.map { it.key })
-        assertTrue("the background group is judged against a backend that is not there yet", shizuku.background.isEmpty())
-
-        val accessibility = CapabilityRows.steps(access, background, SetupRoute.AccessibilityOnly)
+        assertEquals(emptyList<CapabilityRow>(), CapabilityRows.faults(rows))
+        assertEquals(3, SetupSteps(rows, emptyList()).pending.size)
         assertEquals(
-            listOf(CapabilityRowKey.Runtime, CapabilityRowKey.Accessibility),
-            accessibility.access.map { it.key },
-        )
-        assertEquals(background, accessibility.background)
-    }
-
-    @Test
-    fun an_answered_backend_opens_the_rest_and_a_backend_the_device_has_is_always_shown() {
-        val background = BackgroundRows.project(openFacts, BackgroundKeeper.Shizuku)
-        val access = listOf(
-            CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Ready),
-            CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connected),
-            CapabilityRow(CapabilityRowKey.NotificationAccess, CapabilityRowState.NotAllowed, CapabilityAction.OpenSettings),
-        )
-
-        val shizuku = CapabilityRows.steps(access, background, SetupRoute.Shizuku)
-        assertEquals(
-            listOf(CapabilityRowKey.Runtime, CapabilityRowKey.Shizuku, CapabilityRowKey.NotificationAccess),
-            shizuku.access.map { it.key },
-        )
-        assertEquals(background, shizuku.background)
-
-        // The phone already has Shizuku, so the route that did not ask for it still reports it.
-        val accessibility = CapabilityRows.steps(access, background, SetupRoute.AccessibilityOnly)
-        assertEquals(
-            listOf(CapabilityRowKey.Runtime, CapabilityRowKey.Shizuku, CapabilityRowKey.NotificationAccess),
-            accessibility.access.map { it.key },
+            emptyList<CapabilityRow>(),
+            CapabilityRows.faults(listOf(CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotAuthorized, CapabilityAction.Authorize))),
         )
     }
 
     @Test
-    fun the_offered_route_is_the_one_this_phone_can_take_today() {
-        assertEquals(SetupRoute.Shizuku, CapabilityRows.recommendedRoute(shizukuInstalled = true))
-        assertEquals(SetupRoute.AccessibilityOnly, CapabilityRows.recommendedRoute(shizukuInstalled = false))
+    fun a_runtime_or_shizuku_that_cannot_run_is_a_fault() {
+        val rows = listOf(
+            CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Unavailable, CapabilityAction.Retry),
+            CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.NotRunning, CapabilityAction.OpenShizuku),
+        )
+        assertEquals(rows, CapabilityRows.faults(rows))
     }
 
     private fun snapshot(overrides: Map<String, AvailabilityFact> = emptyMap()): RuntimeSnapshot {

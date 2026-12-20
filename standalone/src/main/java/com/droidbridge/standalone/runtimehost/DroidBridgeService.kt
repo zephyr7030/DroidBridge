@@ -698,8 +698,7 @@ internal class ForegroundReasonRegistry(
             )
             .setContentText(
                 when {
-                    ForegroundReason.MediaProjection in active ->
-                        service.getString(AppR.string.notification_screen_capture_body)
+                    ForegroundReason.MediaProjection in active -> null
                     taskOnly -> service.getString(
                         AppR.string.notification_tasks_body,
                         taskCount(),

@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.8.1
+
+### English
+- First setup no longer asks for a permission mode. Grant what you like: every permission is optional, and Home only raises what can stop it from working.
+- Texts are shorter across the App: what the page already shows is no longer explained again.
+- Fix first setup jumping to the next page when a permission card was tapped.
+
+### 中文
+- 首次设置不再要求选择权限模式：权限均为可选，授予多少就用多少；首页只提示影响运行的问题。
+- 精简全部界面文案，界面上已有的内容不再重复说明。
+- 修复首次设置时点击权限卡片会直接跳到下一页的问题。
+
 ## 0.8.0
 
 ### English

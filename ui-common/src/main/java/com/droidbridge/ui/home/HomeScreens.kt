@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -218,6 +219,8 @@ fun HomeRoute(
     viewModel: HomeViewModel,
     clientState: ClientState,
     attention: List<CapabilityRow>,
+    /** What the capabilities page still offers to set up, which may be more than Home raises. */
+    remaining: Int,
     checking: Boolean,
     onCapabilityAction: (CapabilityRow) -> Unit,
     /** Null for an edition without an Updates page, which then shows no update slot. */
@@ -292,7 +295,7 @@ fun HomeRoute(
                 }
                 RouteContent.Empty, RouteContent.Content ->
                     HomeContent(
-                        state, clientState, attention, checking, onCapabilityAction,
+                        state, clientState, attention, remaining, checking, onCapabilityAction,
                         newerVersionAvailable, open, viewModel::clearStrandedExecutions,
                         { viewModel.refresh() }, openTask,
                     )
@@ -306,6 +309,7 @@ private fun HomeContent(
     state: HomeUiState,
     clientState: ClientState,
     attention: List<CapabilityRow>,
+    remaining: Int,
     checking: Boolean,
     onCapabilityAction: (CapabilityRow) -> Unit,
     newerVersionAvailable: Boolean?,
@@ -344,7 +348,13 @@ private fun HomeContent(
                         headlineContent = { Text(stringResource(R.string.capabilities_title)) },
                         // A step still being determined asks for nothing yet, which is not the same as done.
                         supportingContent = if (attention.isEmpty()) ({
-                            Text(stringResource(if (checking) R.string.capabilities_checking else R.string.home_all_ready))
+                            Text(
+                                when {
+                                    checking -> stringResource(R.string.capabilities_checking)
+                                    remaining > 0 -> pluralStringResource(R.plurals.capabilities_remaining, remaining, remaining)
+                                    else -> stringResource(R.string.home_all_ready)
+                                },
+                            )
                         }) else null,
                         leadingContent = { RowIcon(R.drawable.ic_verified_user) },
                         colors = transparent,

@@ -88,13 +88,3 @@ val checkingCapabilityStates = setOf(CapabilityRowState.Starting, CapabilityRowS
 /** The rows that are not in order, whether or not this page offers the step that would settle them. */
 fun List<CapabilityRow>.pending(): List<CapabilityRow> =
     filter { it.state !in settledCapabilityStates && it.state !in checkingCapabilityStates }
-
-/**
- * How the user chose to let DroidBridge act on this phone, picked once during first setup. It
- * shapes the setup guide only: afterwards the capabilities page reports every fact the device
- * has, since a stronger backend may be installed long after setup.
- */
-enum class SetupRoute(val wireValue: String) {
-    Shizuku("shizuku"),
-    AccessibilityOnly("accessibility_only"),
-}

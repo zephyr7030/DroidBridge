@@ -9,11 +9,9 @@ import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.RuntimeSnapshot
-import com.droidbridge.ui.client.SetupRoute
 import com.droidbridge.ui.client.pending
-import com.droidbridge.ui.client.settledCapabilityStates
 
-/** The access and background steps of a guided setup, in the order that route asks for them. */
+/** The access and background rows of the capabilities page, which Settings counts too. */
 data class SetupSteps(val access: List<CapabilityRow>, val background: List<CapabilityRow>) {
     val pending: List<CapabilityRow> get() = (access + background).pending()
 }
@@ -93,30 +91,18 @@ object CapabilityRows {
         return listOf(runtime, CapabilityRow(CapabilityRowKey.Shizuku, CapabilityRowState.Connecting))
     }
 
-    /** The route this phone can take today, offered first while the user has not chosen one. */
-    fun recommendedRoute(shizukuInstalled: Boolean): SetupRoute =
-        if (shizukuInstalled) SetupRoute.Shizuku else SetupRoute.AccessibilityOnly
-
     /**
-     * What the chosen route asks for during first setup. Shizuku is judged first when it is the
-     * chosen backend, since every other step depends on whether it answers; once it does, or for
-     * the accessibility route, every step is shown.
+     * What Home raises. DroidBridge does what it has been granted, so a permission that was not
+     * granted is a choice and not a fault; a Runtime or a Shizuku that cannot run is one.
      */
-    fun steps(access: List<CapabilityRow>, background: List<CapabilityRow>, route: SetupRoute): SetupSteps {
-        val gate = when (route) {
-            SetupRoute.Shizuku -> CapabilityRowKey.Shizuku
-            SetupRoute.AccessibilityOnly -> null
-        }
-        val chosen = access.filter {
-            it.key != CapabilityRowKey.Shizuku || it.key == gate || it.state in settledCapabilityStates
-        }
-        val waiting = chosen.any { it.key == gate && it.state !in settledCapabilityStates }
-        return if (waiting) {
-            SetupSteps(chosen.filter { it.key == CapabilityRowKey.Runtime || it.key == gate }, emptyList())
-        } else {
-            SetupSteps(chosen, background)
-        }
-    }
+    fun faults(rows: List<CapabilityRow>): List<CapabilityRow> = rows.pending().filter { it.state !in ungrantedStates }
+
+    private val ungrantedStates = setOf(
+        CapabilityRowState.NotInstalled,
+        CapabilityRowState.NotAuthorized,
+        CapabilityRowState.NotAllowed,
+        CapabilityRowState.Unknown,
+    )
 
     /**
      * A listener whose access is off never connects, so it never registers its fact; and screen

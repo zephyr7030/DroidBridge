@@ -455,10 +455,12 @@ fun TunnelRoute(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                stringResource(R.string.tunnel_developer_mode_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                            if (!orderedSetup) {
+                                Text(
+                                    stringResource(R.string.tunnel_developer_mode_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
                             Text(stringResource(R.string.tunnel_developer_mode_instructions))
                             Button(
                                 onClick = {
@@ -476,10 +478,12 @@ fun TunnelRoute(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                stringResource(R.string.tunnel_create_plugin_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                            if (!orderedSetup) {
+                                Text(
+                                    stringResource(R.string.tunnel_create_plugin_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
                             Text(stringResource(R.string.tunnel_create_plugin_instructions))
                             Button(
                                 onClick = { context.openWebPage(CHATGPT_PLUGINS_URL) },

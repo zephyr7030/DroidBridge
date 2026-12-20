@@ -11,7 +11,6 @@ internal object ShizukuManagers {
 
     fun legacyInstalled(context: Context) = installed(context, LEGACY_PACKAGE)
     fun plusInstalled(context: Context) = installed(context, PLUS_PACKAGE)
-    fun anyInstalled(context: Context) = legacyInstalled(context) || plusInstalled(context)
 
     fun launchers(context: Context): List<Pair<String, Intent>> =
         listOf(LEGACY_PACKAGE, PLUS_PACKAGE).mapNotNull { name ->

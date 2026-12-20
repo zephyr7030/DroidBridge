@@ -276,6 +276,7 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                             viewModel = home,
                             clientState = state.clientState,
                             attention = attention,
+                            remaining = attention.size,
                             checking = checking,
                             onCapabilityAction = { row -> row.action?.let(capabilityAction) },
                             newerVersionAvailable = null,

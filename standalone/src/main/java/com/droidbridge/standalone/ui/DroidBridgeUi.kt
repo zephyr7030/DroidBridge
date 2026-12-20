@@ -109,7 +109,6 @@ import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.standalone.client.CapabilityRows
 import com.droidbridge.standalone.client.SetupSteps
-import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
@@ -151,7 +150,6 @@ import com.droidbridge.standalone.ui.state.AppViewModel
 import com.droidbridge.ui.tasks.TaskDetailRoute
 import com.droidbridge.ui.tasks.TaskDetailViewModel
 import com.droidbridge.ui.theme.DroidBridgeTheme
-import com.droidbridge.standalone.ui.onboarding.SetupChoiceFacts
 import com.droidbridge.standalone.ui.onboarding.SetupChoiceRoute
 import com.droidbridge.standalone.ui.updates.UpdatesRoute
 import com.droidbridge.standalone.ui.updates.UpdatesViewModel
@@ -241,7 +239,6 @@ private val PopTransition = ContentTransform(
  */
 private data class DeviceSetupState(
     val background: BackgroundFacts,
-    val shizukuInstalled: Boolean,
     val notificationListenerGranted: Boolean,
     val overlayGranted: Boolean,
 )
@@ -252,7 +249,6 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
     val confirmations = state.backgroundConfirmations
     fun read() = DeviceSetupState(
         DeviceSetup.backgroundFacts(context, confirmations.autostart, confirmations.recentsLock),
-        DeviceSetup.shizukuInstalled(context),
         DeviceSetup.notificationListenerGranted(
             context,
             (context.applicationContext as DroidBridgeApplication).requireAppGraph().notificationListener,
@@ -265,19 +261,11 @@ private fun rememberDeviceSetup(state: AppUiState): DeviceSetupState {
     return facts
 }
 
-/**
- * The steps of the capabilities page, which Settings counts too. First setup asks only for the
- * chosen route's steps; opened later, the page reports every fact this device has, because a
- * stronger backend may have arrived since.
- */
 private fun setupSteps(state: AppUiState, setup: DeviceSetupState): SetupSteps {
     val snapshot = (state.clientState as? ClientState.Available)?.snapshot
     val access = CapabilityRows.access(state.clientState, setup.notificationListenerGranted, setup.overlayGranted)
     val background = BackgroundRows.project(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive))
-    return state.setupRoute
-        ?.takeIf { state.onboardingCompleted != true }
-        ?.let { CapabilityRows.steps(access, background, it) }
-        ?: SetupSteps(access, background)
+    return SetupSteps(access, background)
 }
 
 @Composable
@@ -314,13 +302,16 @@ private fun LoadingRoute(@StringRes title: Int, tag: String) {
 @Composable
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: AppGraph) {
-    // First setup left midway resumes at its chosen step, with the
-    // steps before it still reachable by Back.
-    val backStack = when {
-        state.onboardingCompleted == true -> rememberNavBackStack(Main)
-        state.setupRoute != null -> rememberNavBackStack(Welcome, SetupChoice, Capabilities)
-        else -> rememberNavBackStack(Welcome)
+    // First setup left midway resumes after its choice, with the steps before it still reachable by
+    // Back. This is settled once: a choice made on a page must not move the user off it.
+    val start: List<NavKey> = remember {
+        when {
+            state.onboardingCompleted == true -> listOf(Main)
+            state.agentChosen -> listOf(Welcome, SetupChoice, Capabilities)
+            else -> listOf(Welcome)
+        }
     }
+    val backStack = rememberNavBackStack(*start.toTypedArray())
     var selectedTab by rememberSaveable { mutableIntStateOf(HOME_TAB) }
     val navigate: (NavKey) -> Unit = { destination ->
         val tab = primaryDestinations.indexOfFirst { it.key == destination }
@@ -372,21 +363,12 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
         entryProvider = entryProvider {
             entry<Welcome> { WelcomeScreen { navigate(SetupChoice) } }
             entry<SetupChoice> {
-                val setup = rememberDeviceSetup(state)
                 SetupChoiceRoute(
-                    route = state.setupRoute
-                        ?: CapabilityRows.recommendedRoute(setup.shizukuInstalled),
-                    selectRoute = viewModel::setSetupRoute,
                     agent = state.agentType,
                     selectAgent = viewModel::setAgentType,
-                    facts = SetupChoiceFacts(setup.shizukuInstalled),
                     continueSetup = {
-                        // The chosen route is committed here, so the guide that follows is built
-                        // from a choice that survives leaving the App in the middle of it.
-                        viewModel.setSetupRoute(
-                            state.setupRoute
-                                ?: CapabilityRows.recommendedRoute(setup.shizukuInstalled),
-                        )
+                        // Also commits a choice left at its default, so setup resumes after it.
+                        viewModel.setAgentType(state.agentType)
                         navigate(Capabilities)
                     },
                 ) { backStack.removeLastOrNull() }
@@ -402,7 +384,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                 val setup = rememberDeviceSetup(state)
                 val snapshot = (state.clientState as? ClientState.Available)?.snapshot
                 val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
-                val attention = rows.pending() +
+                val attention = CapabilityRows.faults(rows) +
                     BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive), homeState.connectionEnabled)
                 // Without a snapshot nothing has been checked yet, which is not the same as all set.
                 val checking = snapshot == null || rows.any { it.state in checkingCapabilityStates }
@@ -417,6 +399,7 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
                             viewModel = home,
                             clientState = state.clientState,
                             attention = attention,
+                            remaining = steps.pending.size,
                             checking = checking,
                             onCapabilityAction = { row -> row.action?.let { capabilityAction(row.key, it) } },
                             newerVersionAvailable = updateState.newerVersionAvailable,
@@ -787,6 +770,14 @@ private fun CapabilitiesScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("capabilities:summary"),
                 )
+                if (pending.isNotEmpty()) {
+                    Text(
+                        stringResource(AppR.string.capabilities_optional),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
             }
             item(key = "capabilities:section:access") { CapabilitySection(AppR.string.capabilities_section_access) }
             itemsIndexed(access, key = { _, row -> row.key }) { index, row ->

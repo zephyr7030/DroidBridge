@@ -219,13 +219,11 @@ private fun AutomationIntro(expandedAtFirst: Boolean) {
             }
             if (expanded) {
                 Text(stringResource(R.string.automation_intro_body), style = MaterialTheme.typography.bodyMedium)
-                listOf(R.string.automation_intro_when, R.string.automation_intro_what, R.string.automation_intro_ai).forEach {
-                    Text(
-                        stringResource(it),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    stringResource(R.string.automation_intro_ai),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
