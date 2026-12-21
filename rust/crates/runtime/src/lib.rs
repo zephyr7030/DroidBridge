@@ -24,6 +24,7 @@ mod remote_store;
 mod state;
 mod tsnet;
 mod tunnel;
+mod user_stop;
 mod vertical;
 mod visual;
 mod visual_input;

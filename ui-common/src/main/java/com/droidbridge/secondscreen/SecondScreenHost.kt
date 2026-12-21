@@ -284,6 +284,12 @@ class SecondScreenHost(base: Context) {
             }
             facts {}
         }
+        "take_stop" -> {
+            // A screen that could not close when the user stopped it goes first.
+            if (stoppedByUser) close()
+            stoppedByUser = false
+            facts {}
+        }
         "observe" -> observe(
             request.boolean("include_image"), request.int("max_nodes"), request.boolean("settle"),
         )
@@ -873,7 +879,7 @@ class SecondScreenHost(base: Context) {
         val WINDOW_OPERATIONS = setOf("stop", "take", "done")
 
         /** What still works while the user's stop is carried out, or could not be yet. */
-        val UNSTOPPED_OPERATIONS = WINDOW_OPERATIONS + setOf("status", "close", "open")
+        val UNSTOPPED_OPERATIONS = WINDOW_OPERATIONS + setOf("status", "close", "open", "take_stop")
         const val SHELL_PACKAGE = "com.android.shell"
         const val DISPLAY_NAME = "droidbridge-second-screen"
 

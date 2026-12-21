@@ -17,6 +17,8 @@ pub enum SecondScreenRequest {
         message: Option<String>,
     },
     Close,
+    /// Forget the user's stop: from here on the Runtime holds it.
+    TakeStop,
     Observe {
         include_image: bool,
         max_nodes: u32,
@@ -139,6 +141,7 @@ struct Refusal {
     guidance: &'static str,
 }
 
+const STOPPED_BY_USER: &str = "STOPPED_BY_USER";
 const WAIT_OVER: &str = "WAIT_OVER";
 pub(super) const TARGET_CHANGED: &str = "second screen target changed";
 const NOT_SUPPORTED: &str = "this phone has no usable second screen";
@@ -154,13 +157,13 @@ const REFUSALS: &[Refusal] = &[
         token: "NOT_OPEN",
         code: ErrorCode::NotFound,
         reason: "second screen is not open",
-        guidance: "No app is open on the second screen, where you work by default; one left unused for 3 minutes closes by itself. Open one with android launch. To see what the user has in front of them instead, observe with screen=\"main\".",
+        guidance: "No app is open on the second screen, where you work by default; one left unused for 3 minutes closes by itself. Open one with android launch, or observe the user's own screen with screen=\"main\". If you have no `screen` parameter, your tool list is outdated: ask the user to refresh the DroidBridge tools in your client and start a new chat.",
     },
     Refusal {
-        token: "STOPPED_BY_USER",
+        token: STOPPED_BY_USER,
         code: ErrorCode::PermissionDenied,
-        reason: "second screen was stopped by the user",
-        guidance: "The user ended this, so a press or swipe in progress was cancelled midway. Stop the task and do not go on another way; open the second screen again only if they say so.",
+        reason: crate::user_stop::STOPPED,
+        guidance: "The user has stopped you on the phone. End your turn and make no more tool calls. Nothing has to be changed on the phone: once they write to you again, you may continue.",
     },
     Refusal {
         token: "WITH_USER",
@@ -280,7 +283,6 @@ const RETURNED_EMPTY: &str = "The user pressed Done, but the app is no longer op
 const LEFT_THERE: &str = "The second screen has ended. This app is still open on the main screen, where the user has it; tell them if they can close it.";
 const LEFT: &str = "The user closed the app without pressing Done, so it is unknown whether they did their part. Ask them, or open it again and look.";
 const CLOSED: &str = "The user pressed Done and the app was closed. The second screen has ended; nothing is left to do.";
-const STOPPED: &str = "The user ended this. Stop the task and do not go on another way.";
 
 /// One call waits no longer, because some clients give up on a call after about a minute.
 const USER_WAIT: Duration = Duration::from_secs(45);
@@ -368,15 +370,24 @@ fn ask<P: VisualPrimitivePort>(
     request: &SecondScreenRequest,
 ) -> Result<(Facts, Option<Vec<u8>>), ExecutionFailure> {
     claim.checkpoint().map_err(verified_failure)?;
-    let step = SecondScreenStep {
-        agent: match &execution.payload {
-            ExecutionPayload::VisualCall(envelope) => envelope.agent.clone(),
-            _ => None,
-        },
-        request: request.clone(),
+    let send = |request: &SecondScreenRequest| {
+        let step = SecondScreenStep {
+            agent: match &execution.payload {
+                ExecutionPayload::VisualCall(envelope) => envelope.agent.clone(),
+                _ => None,
+            },
+            request: request.clone(),
+        };
+        primitives.second_screen(execution, &step, claim)
     };
-    let reply = primitives.second_screen(execution, &step, claim)?;
+    let reply = send(request)?;
     let facts: Facts = serde_json::from_slice(&reply.facts).map_err(|_| invalid_reply())?;
+    if facts.stopped_by_user || facts.refused.as_deref() == Some(STOPPED_BY_USER) {
+        // Kept there, it would stop whoever comes next as well. When it cannot be taken, the
+        // next call is told once more.
+        let _ = send(&SecondScreenRequest::TakeStop);
+        return Err(refusal(STOPPED_BY_USER));
+    }
     if let Some(token) = &facts.refused {
         return Err(refusal(token));
     }
@@ -530,7 +541,6 @@ async fn manage<P: VisualPrimitivePort>(
         _ => None,
     };
     let next = match (handoff, facts.open, facts.app.is_some()) {
-        _ if facts.stopped_by_user => Some(STOPPED),
         (Some(HandOverState::WithUser), ..) if facts.closes => Some(LAST_STEP),
         (Some(HandOverState::WithUser), ..) if facts.message_shown == Some(false) => Some(UNSEEN),
         (Some(HandOverState::WithUser), ..) if waited >= USER_PATIENCE => Some(WAITED),
@@ -563,7 +573,6 @@ async fn manage<P: VisualPrimitivePort>(
         },
         input_lease,
         main_screen_app: facts.main_screen_app,
-        stopped_by_user: facts.stopped_by_user.then_some(True),
         next: next.map(|next| {
             let unseen = next == LAST_STEP && facts.message_shown == Some(false);
             format!("{next}{}", if unseen { LAST_STEP_UNSEEN } else { "" })

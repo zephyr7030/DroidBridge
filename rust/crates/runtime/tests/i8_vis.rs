@@ -155,6 +155,8 @@ struct PortState {
     second_screen_pages: std::collections::VecDeque<Vec<VisualNode>>,
     second_screen_refusal: Option<&'static str>,
     second_screen_lent: bool,
+    /// The user pressed Stop, and nobody has taken note yet.
+    second_screen_stopped: bool,
     /// The user has the app and cannot see the small window.
     second_screen_unseen: bool,
 }
@@ -178,6 +180,7 @@ impl Default for FixtureVisualPort {
                 second_screen_pages: Default::default(),
                 second_screen_refusal: None,
                 second_screen_lent: false,
+                second_screen_stopped: false,
                 second_screen_unseen: false,
             })),
         }
@@ -407,7 +410,11 @@ impl VisualPrimitivePort for FixtureVisualPort {
         if let Some(token) = state.second_screen_refusal {
             facts["refused"] = token.into();
         }
+        if state.second_screen_stopped {
+            facts = serde_json::json!({"open": false, "stopped_by_user": true});
+        }
         match &step.request {
+            runtime::SecondScreenRequest::TakeStop => state.second_screen_stopped = false,
             runtime::SecondScreenRequest::Observe { include_image, .. } => {
                 let text = state
                     .node_text
@@ -514,12 +521,25 @@ async fn submit(
     input: serde_json::Value,
     now_ms: u64,
 ) -> serde_json::Value {
-    let request = serde_json::json!({
+    submit_as(core, None, id, input, now_ms).await
+}
+
+async fn submit_as(
+    core: &TestCore,
+    caller: Option<&str>,
+    id: u64,
+    input: serde_json::Value,
+    now_ms: u64,
+) -> serde_json::Value {
+    let mut request = serde_json::json!({
         "protocol_version": 1,
         "request_id": format!("10000000-0000-4000-8000-{id:012x}"),
         "agent": "Gemini",
         "payload": input,
     });
+    if let Some(caller) = caller {
+        request["caller"] = caller.into();
+    }
     serde_json::from_slice(
         &runtime::submit_public(
             core,
@@ -1771,6 +1791,67 @@ async fn i8_vis_second_screen_tells_the_agent_how_to_finish_and_never_falls_back
         "{refused}"
     );
     assert!(primitive.providers().is_empty());
+}
+
+#[tokio::test]
+async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
+    const STOPPED: &str = "stopped by the user on the phone";
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let open = || {
+        serde_json::json!({"tool":"visual","action":"second_screen",
+            "input":{"operation":"open","package_name":"com.example.food"}})
+    };
+    let tasks = || serde_json::json!({"tool":"task_control","action":"list","input":{}});
+    let reason = |answer: &serde_json::Value| answer["error"]["details"]["reason"].clone();
+    let stop = || primitive.state.lock().unwrap().second_screen_stopped = true;
+
+    let opened = submit_as(&core, Some("a"), 500, open(), NOW_MS).await;
+    assert_eq!(opened["outcome"], "success", "{opened}");
+    let listed = submit_as(&core, Some("a"), 501, tasks(), NOW_MS + 1).await;
+    assert_eq!(listed["outcome"], "success", "{listed}");
+
+    // Every tool is refused, not only the ones for the second screen.
+    stop();
+    for (id, call) in [
+        (502, tasks()),
+        (503, second_screen_observe()),
+        (504, observe_payload()),
+        (505, open()),
+    ] {
+        let refused = submit_as(&core, Some("a"), id, call, NOW_MS + id).await;
+        assert_eq!(reason(&refused), STOPPED, "{refused}");
+        assert_eq!(refused["error"]["code"], "PERMISSION_DENIED", "{refused}");
+    }
+    // Another agent and the App itself go on.
+    let other = submit_as(&core, Some("b"), 506, tasks(), NOW_MS + 506).await;
+    assert_eq!(other["outcome"], "success", "{other}");
+    let app = submit(&core, 507, tasks(), NOW_MS + 507).await;
+    assert_eq!(app["outcome"], "success", "{app}");
+    // The turn has ended: the same agent works again without anything done on the phone.
+    let later = NOW_MS + 40_000;
+    let again = submit_as(&core, Some("a"), 508, open(), later).await;
+    assert_eq!(again["outcome"], "success", "{again}");
+
+    // The second screen may tell it first; that is the same stop.
+    stop();
+    let seen = submit_as(&core, Some("a"), 509, second_screen_observe(), later + 1).await;
+    assert_eq!(reason(&seen), STOPPED, "{seen}");
+    let next = submit_as(&core, Some("a"), 510, tasks(), later + 2).await;
+    assert_eq!(reason(&next), STOPPED, "{next}");
+
+    // One pressed after the agent's turn does not reach the next one.
+    let new_turn = later + 60_000;
+    submit_as(&core, Some("a"), 511, open(), new_turn).await;
+    stop();
+    let fresh = submit_as(
+        &core,
+        Some("a"),
+        512,
+        second_screen_observe(),
+        new_turn + 600_000,
+    )
+    .await;
+    assert_eq!(fresh["outcome"], "success", "{fresh}");
 }
 
 #[tokio::test]

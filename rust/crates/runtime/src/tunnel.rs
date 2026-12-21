@@ -1082,7 +1082,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
                             )
                         })?,
                     },
-                    Some("ChatGPT"),
+                    &crate::mcp::McpCaller::CHATGPT_TUNNEL,
                 )
                 .await;
             client.diagnostics.record_handle_exit(

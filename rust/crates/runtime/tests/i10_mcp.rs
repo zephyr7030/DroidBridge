@@ -641,6 +641,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         vec![json!({
             "protocol_version": 1,
             "request_id": REQUEST_ID,
+            "caller": "local",
             "payload": {"tool": "command", "action": "run", "input": {"command": "id", "run_as": "app"}},
         })]
     );

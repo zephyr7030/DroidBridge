@@ -1200,8 +1200,6 @@ pub struct VisualSecondScreenResult {
     /// The app the user has in front of them after `hand_over`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_screen_app: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stopped_by_user: Option<True>,
     /// What to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,

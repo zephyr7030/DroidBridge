@@ -1547,7 +1547,13 @@ where
                     tokio::time::sleep(INPUT_SETTLE).await;
                 }
             }
-            Err(failure) if number == 1 || !failure.cleanup_verified => return Err(failure),
+            Err(failure)
+                if number == 1
+                    || !failure.cleanup_verified
+                    || failure.error.reason == crate::user_stop::STOPPED =>
+            {
+                return Err(failure);
+            }
             Err(failure) => {
                 claim.checkpoint().map_err(verified_failure)?;
                 result.stopped = Some(VisualSequenceStop {
@@ -2148,6 +2154,22 @@ fn second_screen_offered(capability: &CapabilitySnapshot) -> bool {
     backend != CapabilityState::Unavailable
 }
 
+pub(crate) fn is_for_second_screen<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    capability: &CapabilitySnapshot,
+    call: &VisualCall,
+) -> bool
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    core.execution_port()
+        .is_for_second_screen(call, second_screen_offered(capability))
+}
+
 /// Whether an app that `screen` asks for opens on the second screen.
 pub(crate) fn works_on_second_screen<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
@@ -2161,7 +2183,9 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
-    core.execution_port().is_for_second_screen(
+    is_for_second_screen(
+        core,
+        capability,
         &VisualCall::Observe(VisualObserveInput {
             include_image: false,
             include_nodes: false,
@@ -2169,7 +2193,6 @@ where
             include_layout: false,
             screen,
         }),
-        second_screen_offered(capability),
     )
 }
 
@@ -2191,9 +2214,7 @@ where
 {
     validate_visual_input(&call)?;
     let capability = core.capability_snapshot()?;
-    let second_screen = core
-        .execution_port()
-        .is_for_second_screen(&call, second_screen_offered(&capability));
+    let second_screen = is_for_second_screen(core, &capability, &call);
     let (image_source, hierarchy_source) = match &call {
         VisualCall::Observe(input) if !second_screen => (
             input

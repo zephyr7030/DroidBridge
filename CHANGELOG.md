@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.8.3
+
+### English
+- Stop in the small window now ends the agent's current turn in every tool. Afterwards, ask it to continue in the chat; nothing has to be done on the phone.
+- Fix agents staying locked out of the screen after Stop until the phone was restarted.
+- Agents with an outdated tool list are told to have it refreshed.
+
+### 中文
+- 点击小窗的“终止对话”后，智能体的全部工具调用随即停止；如需继续，在对话中告知即可，无需在手机上操作。
+- 修复终止对话后智能体一直无法查看屏幕、重启手机才能恢复的问题。
+- 智能体的工具列表过期时，会提示刷新。
+
 ## 0.8.2
 
 ### English

@@ -358,7 +358,7 @@ async fn respond_remote<H: McpHost>(
                 .body(Full::new(Bytes::from(reply.body)))
                 .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
         }
-        RemoteOutcome::ServeMcp { agent } => {
+        RemoteOutcome::ServeMcp { caller } => {
             let response = facade
                 .handle_tunnel(
                     McpRequest {
@@ -366,7 +366,7 @@ async fn respond_remote<H: McpHost>(
                         headers,
                         body,
                     },
-                    agent.as_deref(),
+                    &caller,
                 )
                 .await;
             facade_response(response)

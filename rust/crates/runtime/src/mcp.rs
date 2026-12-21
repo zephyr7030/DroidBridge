@@ -10,7 +10,7 @@ use base64::{
 use contract::{ErrorCode, PublicPayload, RequestId};
 use domain::DomainError;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeSet, io::Read};
+use std::{borrow::Cow, collections::BTreeSet, io::Read};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 /// The initialization-based revisions the same endpoint also serves, newest first (a dual-era
@@ -396,6 +396,25 @@ pub struct McpRequest {
     pub body: Vec<u8>,
 }
 
+/// Who a transport admitted: its connection, and the name the user approved it under.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct McpCaller {
+    pub id: Cow<'static, str>,
+    pub agent: Option<Cow<'static, str>>,
+}
+
+impl McpCaller {
+    /// Whoever holds the token of the local endpoint.
+    const LOCAL: Self = Self {
+        id: Cow::Borrowed("local"),
+        agent: None,
+    };
+    pub(crate) const CHATGPT_TUNNEL: Self = Self {
+        id: Cow::Borrowed("chatgpt_tunnel"),
+        agent: Some(Cow::Borrowed("ChatGPT")),
+    };
+}
+
 /// One HTTP response; a present body is always `application/json`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct McpResponse {
@@ -534,21 +553,21 @@ impl<H: McpHost> McpFacade<H> {
                 body: None,
             };
         }
-        self.handle_protocol(request, None).await
+        self.handle_protocol(request, &McpCaller::LOCAL).await
     }
 
-    /// Handles a request whose transport has already admitted it as coming from `agent`.
-    pub async fn handle_tunnel(&self, request: McpRequest, agent: Option<&str>) -> McpResponse {
+    /// Handles a request whose transport has already admitted it as coming from `caller`.
+    pub async fn handle_tunnel(&self, request: McpRequest, caller: &McpCaller) -> McpResponse {
         if request.method != "POST" {
             return McpResponse {
                 status: 405,
                 body: None,
             };
         }
-        self.handle_protocol(request, agent).await
+        self.handle_protocol(request, caller).await
     }
 
-    async fn handle_protocol(&self, request: McpRequest, agent: Option<&str>) -> McpResponse {
+    async fn handle_protocol(&self, request: McpRequest, caller: &McpCaller) -> McpResponse {
         if !content_type_is_json(&request) {
             return McpResponse {
                 status: 415,
@@ -608,7 +627,7 @@ impl<H: McpHost> McpFacade<H> {
             Some(_) => return rpc_error(200, id, INVALID_REQUEST, "Invalid Request", None),
         };
         if legacy {
-            return self.handle_legacy(id, method, &params, agent).await;
+            return self.handle_legacy(id, method, &params, caller).await;
         }
         if let Err(response) = validate_metadata_headers(&request, &id, method, &params) {
             return response;
@@ -616,7 +635,7 @@ impl<H: McpHost> McpFacade<H> {
         match method.as_str() {
             "server/discover" => self.discover(id, &params),
             "tools/list" => self.list_tools(id, &params),
-            "tools/call" => self.call_tool(id, &params, false, agent).await,
+            "tools/call" => self.call_tool(id, &params, false, caller).await,
             "resources/list" => self.list_resources(id, &params).await,
             "resources/read" => self.read_resource(id, &params, false).await,
             _ => rpc_error(404, id, METHOD_NOT_FOUND, "Method not found", None),
@@ -631,13 +650,13 @@ impl<H: McpHost> McpFacade<H> {
         id: Value,
         method: &str,
         params: &Map<String, Value>,
-        agent: Option<&str>,
+        caller: &McpCaller,
     ) -> McpResponse {
         let response = match method {
             "initialize" => return self.initialize(id, params),
             "ping" => return rpc_result(id, json!({})),
             "tools/list" => self.list_tools(id, params),
-            "tools/call" => self.call_tool(id, params, true, agent).await,
+            "tools/call" => self.call_tool(id, params, true, caller).await,
             "resources/list" => self.list_resources(id, params).await,
             "resources/read" => self.read_resource(id, params, true).await,
             _ => return rpc_error(200, id, METHOD_NOT_FOUND, "Method not found", None),
@@ -751,7 +770,7 @@ impl<H: McpHost> McpFacade<H> {
         id: Value,
         params: &Map<String, Value>,
         legacy: bool,
-        agent: Option<&str>,
+        caller: &McpCaller,
     ) -> McpResponse {
         // Only the stateless revision carries `_meta` on every request.
         let (shaped, expected) = if legacy {
@@ -850,10 +869,11 @@ impl<H: McpHost> McpFacade<H> {
         let mut envelope = json!({
             "protocol_version": 1,
             "request_id": request_id,
+            "caller": caller.id,
             "payload": Value::Object(payload),
         });
-        if let Some(agent) = agent {
-            envelope["agent"] = Value::from(agent);
+        if let Some(agent) = &caller.agent {
+            envelope["agent"] = Value::from(agent.as_ref());
         }
         let Ok(encoded) = serde_json::to_vec(&envelope) else {
             return self.call_failure(

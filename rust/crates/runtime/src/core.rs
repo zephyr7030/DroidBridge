@@ -86,6 +86,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     store_failed: Arc<AtomicBool>,
     /// Changed and read under the mutation lock, so nothing is admitted once it is closed.
     admission_open: Arc<AtomicBool>,
+    pub(crate) user_stops: Arc<StdMutex<crate::user_stop::UserStops>>,
 }
 
 impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
@@ -105,6 +106,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             canonical_changes: Arc::clone(&self.canonical_changes),
             store_failed: Arc::clone(&self.store_failed),
             admission_open: Arc::clone(&self.admission_open),
+            user_stops: Arc::clone(&self.user_stops),
         }
     }
 }
@@ -139,6 +141,7 @@ where
             canonical_changes: Arc::new(Notify::new()),
             store_failed: Arc::new(AtomicBool::new(false)),
             admission_open: Arc::new(AtomicBool::new(true)),
+            user_stops: Arc::default(),
         }
     }
 

@@ -4,6 +4,7 @@
 //! PIN, and the client then calls `/mcp` with a token this server issued. The loopback token never
 //! leaves the phone, and each approval can be revoked on its own.
 
+use crate::McpCaller;
 use base64::Engine as _;
 use domain::DomainError;
 use reqwest::Url;
@@ -131,9 +132,9 @@ pub struct HttpReply {
 #[derive(Debug, Eq, PartialEq)]
 pub enum RemoteOutcome {
     Reply(HttpReply),
-    /// The call carried the valid access token of `agent`; the MCP facade serves it.
+    /// The call carried the valid access token of `caller`; the MCP facade serves it.
     ServeMcp {
-        agent: Option<String>,
+        caller: McpCaller,
     },
 }
 
@@ -402,7 +403,12 @@ impl OAuthServer {
             .iter()
             .find(|client| &client.client_id == client_id)
             .and_then(|client| client.client_name.clone().or_else(|| redirect_host(client)));
-        RemoteOutcome::ServeMcp { agent }
+        RemoteOutcome::ServeMcp {
+            caller: McpCaller {
+                id: client_id.clone().into(),
+                agent: agent.map(Into::into),
+            },
+        }
     }
 
     fn register(&self, body: &[u8], now: u64) -> HttpReply {
@@ -1597,7 +1603,10 @@ mod tests {
         assert_eq!(
             bearer(&server, access),
             RemoteOutcome::ServeMcp {
-                agent: Some("Gemini <b>".to_owned()),
+                caller: McpCaller {
+                    id: client_id.clone().into(),
+                    agent: Some("Gemini <b>".into()),
+                },
             }
         );
         let stored = memory.committed.lock().unwrap().last().unwrap().clone();
@@ -1615,7 +1624,10 @@ mod tests {
         assert_eq!(
             bearer(&server, access),
             RemoteOutcome::ServeMcp {
-                agent: Some("Gemini".to_owned()),
+                caller: McpCaller {
+                    id: client_id.clone().into(),
+                    agent: Some("Gemini".into()),
+                },
             }
         );
         let stored = memory.committed.lock().unwrap().last().unwrap().clone();

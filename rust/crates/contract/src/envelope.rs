@@ -13,6 +13,9 @@ pub struct PublicRequest {
     /// The name the user approved the calling agent under, set by whoever checked its credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The connection an agent's call came through, set by whoever admitted it. The App's own requests have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     pub payload: PublicPayload,
 }
 

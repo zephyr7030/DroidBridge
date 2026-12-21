@@ -43,6 +43,19 @@ where
     };
     let request_id = request.request_id.clone();
     let payload_sha256 = contract::canonical_payload_sha256(&request.payload);
+    let guarded = match crate::user_stop::admit(
+        core,
+        &request,
+        business_admission_open,
+        &operation,
+        &ended_at,
+        now_ms,
+    )
+    .await
+    {
+        Ok(guarded) => guarded,
+        Err(failure) => return encode_public(failed(request_id, failure, &operation)),
+    };
     let result: Result<Value, ToolFailure> = match request.payload {
         contract::PublicPayload::TaskControl { call } => core
             .handle_task_control(call, ended_at, now_ms)
@@ -155,11 +168,20 @@ where
         .map_err(ToolFailure::from),
         _ => dispatch_installed(request).await.map_err(ToolFailure::from),
     };
+    if let Some(guarded) = guarded {
+        guarded.settle(core, &result);
+    }
     encode_public(match result {
         Ok(result) => PublicResponse::success(request_id, result),
-        Err(ToolFailure::Refused(error)) => domain_failure(request_id, &error, &operation),
-        Err(ToolFailure::Settled(error)) => PublicResponse::error(Some(request_id), error),
+        Err(failure) => failed(request_id, failure, &operation),
     })
+}
+
+fn failed(request_id: RequestId, failure: ToolFailure, operation: &str) -> PublicResponse<Value> {
+    match failure {
+        ToolFailure::Refused(error) => domain_failure(request_id, &error, operation),
+        ToolFailure::Settled(error) => PublicResponse::error(Some(request_id), error),
+    }
 }
 
 pub(crate) fn decode_public(

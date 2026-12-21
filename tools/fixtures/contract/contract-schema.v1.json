@@ -1558,6 +1558,10 @@
           "description": "The name the user approved the calling agent under, set by whoever checked its credentials.",
           "type": "string"
         },
+        "caller": {
+          "description": "The connection an agent's call came through, set by whoever admitted it. The App's own requests have none.",
+          "type": "string"
+        },
         "payload": {
           "$ref": "#/$defs/PublicPayload"
         },
@@ -14328,16 +14332,6 @@
         },
         "open": {
           "type": "boolean"
-        },
-        "stopped_by_user": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/True"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "additionalProperties": false,
@@ -14451,10 +14445,6 @@
             "right",
             "bottom"
           ]
-        },
-        "True": {
-          "type": "boolean",
-          "const": true
         },
         "UuidV4": {
           "type": "string",
