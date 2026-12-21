@@ -684,7 +684,7 @@ internal class ForegroundReasonRegistry(
             service,
             if (taskOnly) TASK_CHANNEL else RUNTIME_CHANNEL,
         )
-            .setSmallIcon(AppR.drawable.ic_stat_droidbridge)
+            .setSmallIcon(R.drawable.ic_stat_droidbridge)
             .setContentTitle(
                 service.getString(
                     if (ForegroundReason.MediaProjection in active) {

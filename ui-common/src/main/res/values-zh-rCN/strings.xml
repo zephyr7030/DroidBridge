@@ -394,7 +394,7 @@
     <string name="tunnel_title">ChatGPT 安全隧道</string>
     <string name="unit_hours">小时</string>
     <string name="unit_minutes">分钟</string>
-    <string name="warning_notification_visibility_limited">通知已关闭，后台状态将不会显示。</string>
+    <string name="warning_notification_visibility_limited">通知已关闭，后台状态和副屏通知将不会显示。</string>
     <plurals name="capabilities_remaining">
         <item quantity="other">还有 %1$d 项可以设置</item>
     </plurals>
@@ -509,6 +509,9 @@
     <string name="second_screen_picture">副屏的实时画面</string>
     <string name="second_screen_agent">AI</string>
     <string name="second_screen_working">%1$s 正在操作</string>
+    <string name="second_screen_in_use">%1$s 正在使用副屏</string>
+    <string name="second_screen_notice">小窗被隐藏时，可在此终止对话</string>
+    <string name="second_screen_notice_folded">小窗被隐藏时，可展开此通知终止对话</string>
     <string name="second_screen_take">移到主屏</string>
     <string name="second_screen_stop">终止对话</string>
     <string name="second_screen_done">操作完成</string>

@@ -598,6 +598,8 @@ struct VisualObservationCache {
     /// This phone answered that it cannot have a second screen, so calls that name none use the
     /// main one.
     second_screen_unsupported: bool,
+    /// The second screen, by generation, whose agent was told that the user cannot see the window.
+    told_unwatched: Option<u64>,
 }
 
 impl VisualObservationCache {

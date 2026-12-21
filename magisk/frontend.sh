@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Installs the frontend App this module carries, unless exactly that version is installed already,
-# and lets it show the second screen's window.
+# and lets it show the second screen's window and notification.
 MODDIR=${0%/*}
 APK="$MODDIR/frontend.apk"
 [ -f "$APK" ] || exit 0
@@ -20,5 +20,9 @@ fi
 case "$(appops get "$PACKAGE" SYSTEM_ALERT_WINDOW)" in
     *allow*|*deny*|*ignore*) ;;
     *) appops set "$PACKAGE" SYSTEM_ALERT_WINDOW allow ;;
+esac
+case "$(dumpsys package "$PACKAGE" | grep 'POST_NOTIFICATIONS: granted=')" in
+    *granted=true*|*USER_SET*|*USER_FIXED*) ;;
+    *) pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS ;;
 esac
 exit 0

@@ -159,6 +159,8 @@ struct PortState {
     second_screen_stopped: bool,
     /// The user has the app and cannot see the small window.
     second_screen_unseen: bool,
+    /// Whether the user can see the small window and the notification.
+    second_screen_sight: Option<(bool, bool)>,
 }
 
 impl Default for FixtureVisualPort {
@@ -182,6 +184,7 @@ impl Default for FixtureVisualPort {
                 second_screen_lent: false,
                 second_screen_stopped: false,
                 second_screen_unseen: false,
+                second_screen_sight: None,
             })),
         }
     }
@@ -412,6 +415,10 @@ impl VisualPrimitivePort for FixtureVisualPort {
         }
         if state.second_screen_stopped {
             facts = serde_json::json!({"open": false, "stopped_by_user": true});
+        }
+        if let Some((window, notice)) = state.second_screen_sight {
+            facts["window_shown"] = window.into();
+            facts["notice_shown"] = notice.into();
         }
         match &step.request {
             runtime::SecondScreenRequest::TakeStop => state.second_screen_stopped = false,
@@ -1852,6 +1859,26 @@ async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
     )
     .await;
     assert_eq!(fresh["outcome"], "success", "{fresh}");
+}
+
+#[tokio::test]
+async fn i8_vis_an_agent_nobody_can_watch_is_told_once_how_the_user_stops_it() {
+    for (notice_shown, expected) in [(true, "终止对话"), (false, "notifications are off")] {
+        let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+        let show = |sight| primitive.state.lock().unwrap().second_screen_sight = Some(sight);
+        let notice = |answer: &serde_json::Value| answer["result"]["notice"].clone();
+
+        show((true, notice_shown));
+        let watched = submit(&core, 350, second_screen_observe(), NOW_MS).await;
+        assert_eq!(watched["outcome"], "success", "{watched}");
+        assert!(notice(&watched).is_null(), "{watched}");
+
+        show((false, notice_shown));
+        let told = submit(&core, 351, second_screen_observe(), NOW_MS + 1).await;
+        assert!(notice(&told).as_str().unwrap().contains(expected), "{told}");
+        let again = submit(&core, 352, second_screen_observe(), NOW_MS + 2).await;
+        assert!(notice(&again).is_null(), "{again}");
+    }
 }
 
 #[tokio::test]

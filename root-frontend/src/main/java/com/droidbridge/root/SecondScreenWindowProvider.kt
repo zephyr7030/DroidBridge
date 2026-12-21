@@ -26,14 +26,7 @@ import kotlinx.serialization.json.jsonObject
  * server holds on to the provider.
  */
 internal class SecondScreenWindowProvider : ContentProvider() {
-    private val presenter by lazy {
-        val context = requireNotNull(context)
-        SecondScreenPresenter(
-            context,
-            CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            windowAllowed = { Settings.canDrawOverlays(context) },
-        )
-    }
+    private lateinit var presenter: SecondScreenPresenter
     private var latest: Link? = null
 
     private class Link(val binder: IBinder, override val session: Long) : SecondScreenPresenter.Link {
@@ -70,7 +63,16 @@ internal class SecondScreenWindowProvider : ContentProvider() {
         }
     }
 
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        val context = requireNotNull(context)
+        presenter = SecondScreenPresenter(
+            context,
+            CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            windowAllowed = { Settings.canDrawOverlays(context) },
+        )
+        return true
+    }
+
     override fun query(uri: Uri, columns: Array<String>?, where: String?, values: Array<String>?, order: String?): Cursor? = null
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

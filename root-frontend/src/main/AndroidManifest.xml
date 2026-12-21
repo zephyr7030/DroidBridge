@@ -3,6 +3,8 @@
 
     <!-- The small window through which the user watches and stops the second screen. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Lets them stop it from a notification while an app such as Settings hides that window. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <!-- Launchable apps, so an automation step can offer the app to open. -->

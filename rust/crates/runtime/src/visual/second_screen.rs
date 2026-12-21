@@ -81,6 +81,10 @@ pub struct SecondScreenPlace {
 /// Said once an observation that named no screen had to show the main one.
 pub(super) const MISSING: &str = "This is the main screen, which the user is using: what you do here happens in front of them. With Shizuku running and DroidBridge authorized in it, DroidBridge works on a second screen instead and leaves this one alone. Suggest that to the user once, then go on here.";
 
+/// Said once for each second screen, when the user cannot watch it.
+const UNWATCHED: &str = "Nothing is wrong, but the user cannot see the small window now, because apps such as Settings hide it. Before your next call, tell them in one line that they can stop you with End (终止对话) in the DroidBridge notification. Then go on without waiting for an answer.";
+const UNWATCHED_WITHOUT_NOTICE: &str = "The user cannot see the small window now, because apps such as Settings hide it, and DroidBridge's notifications are off, so they have no way to stop you on the phone. Before your next call, tell them in one line that turning on notifications for DroidBridge in Android settings gives them one. Then go on without waiting for an answer.";
+
 /// What the device answered: JSON facts, and the JPEG picture when one was requested.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SecondScreenReply {
@@ -111,6 +115,12 @@ struct Facts {
     closes: bool,
     #[serde(default)]
     message_shown: Option<bool>,
+    /// Whether the user can see the small window; absent when the phone cannot tell.
+    #[serde(default)]
+    window_shown: Option<bool>,
+    /// Whether they can find the notification that also stops the agent.
+    #[serde(default)]
+    notice_shown: bool,
     /// The user pressed Done, and no agent has used the app since.
     #[serde(default)]
     returned: bool,
@@ -704,6 +714,16 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     }
     result.interact = interact_fact(input, &record, &result);
     let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+    if facts.window_shown == Some(false)
+        && cache.told_unwatched.replace(facts.generation) != Some(facts.generation)
+    {
+        let notice = if facts.notice_shown {
+            UNWATCHED
+        } else {
+            UNWATCHED_WITHOUT_NOTICE
+        };
+        result.notice = Some(notice.to_owned());
+    }
     cache
         .reserve(observation_id, envelope.admitted_at_ms)
         .map_err(verified_failure)?;

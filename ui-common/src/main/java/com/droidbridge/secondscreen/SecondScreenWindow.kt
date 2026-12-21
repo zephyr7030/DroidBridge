@@ -194,6 +194,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
     private var updates: Job? = null
     private var turnAt = 0L
     private var seen = false
+    private val notice = SecondScreenNotice(context) { source?.act("stop") }
 
     /**
      * Shows [state], or no window without one. An [answer] older than the one shown changes nothing.
@@ -207,7 +208,12 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             return@withContext
         }
         source = next
-        if ((shown ?: attach()).render(state) && state is State.UserTurn) {
+        val view = shown ?: attach()
+        if (state is State.Working || !notice.shown) {
+            val agent = (state as? State.Working)?.agent ?: string(R.string.second_screen_agent)
+            notice.show(string(R.string.second_screen_in_use, agent))
+        }
+        if (view.render(state) && state is State.UserTurn) {
             turnAt = SystemClock.uptimeMillis()
             seen = false
         }
@@ -228,6 +234,22 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             if (presented.value && view.state is State.UserTurn) seen = true
         }
         seen
+    }
+
+    /** What the user can see of the second screen, or null where Android cannot tell. */
+    data class Sight(val window: Boolean?, val notice: Boolean)
+
+    suspend fun sight(): Sight = withContext(Dispatchers.Main) {
+        val since = shown?.takeIf { it.presented != null }?.unseenSince
+        Sight(
+            window = when {
+                shown?.presented?.value == true -> true
+                // It may still be on its way in, or the shade may have passed over it.
+                since == null || SystemClock.uptimeMillis() - since < APP_SWITCH_MS -> null
+                else -> false
+            },
+            notice = notice.visible,
+        )
     }
 
     fun hide() {
@@ -252,6 +274,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             runCatching { windowManager.removeView(view) }
         }
         shown = null
+        notice.remove()
     }
 
     private fun attach(): Shown {
@@ -383,7 +406,12 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         /** Null on Android versions that do not report it. */
         val presented: MutableStateFlow<Boolean>? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) MutableStateFlow(false) else null
-        private val onPresented = Consumer<Boolean> { presented?.value = it }
+        var unseenSince = SystemClock.uptimeMillis()
+            private set
+        private val onPresented = Consumer<Boolean> {
+            presented?.value = it
+            unseenSince = SystemClock.uptimeMillis()
+        }
         var state: State? = null
             private set
         private var side = SecondScreenPlacement.Side.RIGHT

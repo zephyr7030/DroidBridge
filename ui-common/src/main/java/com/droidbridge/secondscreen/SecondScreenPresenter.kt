@@ -37,7 +37,16 @@ class SecondScreenPresenter(
         // A phone that cannot have a second screen says so before the user is sent to settings for it.
         val known = if (windowMissing && "refused" !in answer.facts) refused(answer.facts) else answer.facts
         val facts = try {
-            JsonObject(known + ("message_shown" to JsonPrimitive(present(link, known))))
+            present(link, known)
+            val messageShown = window.messageSeen()
+            val sight = window.sight()
+            JsonObject(
+                known + mapOf(
+                    "message_shown" to JsonPrimitive(messageShown),
+                    "window_shown" to JsonPrimitive(sight.window),
+                    "notice_shown" to JsonPrimitive(sight.notice),
+                ),
+            )
         } catch (error: RuntimeException) {
             if (error is CancellationException) throw error
             closeUnseen(link, error)
@@ -58,8 +67,7 @@ class SecondScreenPresenter(
         link.call(step("close"))
     }
 
-    /** Returns whether the user has seen what they were last asked to do. */
-    private suspend fun present(link: Link, facts: JsonObject): Boolean? {
+    private suspend fun present(link: Link, facts: JsonObject) {
         window.show(
             SecondScreenWindow.Answer(link.session, facts["answer"]?.jsonPrimitive?.longOrNull ?: 0),
             SecondScreenWindow.State.of(facts),
@@ -88,7 +96,6 @@ class SecondScreenPresenter(
                 }
             },
         )
-        return window.messageSeen()
     }
 
     private fun step(name: String) = buildJsonObject { put("operation", name) }

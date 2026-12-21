@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.8.4
+
+### English
+- While the second screen is in use, a notification with an End button stays in the notification shade, so you can stop the agent when the small window is hidden, as in Settings.
+- The agent tells you about this button when the small window is hidden (Android 15 or later).
+- The root module allows its app to show notifications; if you have turned them off, they stay off.
+
+### 中文
+- 使用副屏期间，通知栏显示带“终止对话”按钮的通知；小窗被隐藏时（例如智能体打开系统“设置”），可在此停止智能体。
+- 小窗被隐藏时，智能体会告知此按钮的位置（Android 15 及以上）。
+- Root 模块自动允许其应用显示通知；已手动关闭的保持关闭。
+
 ## 0.8.3
 
 ### English

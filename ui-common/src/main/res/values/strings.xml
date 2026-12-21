@@ -395,7 +395,7 @@
     <string name="tunnel_title">ChatGPT secure tunnel</string>
     <string name="unit_hours">hours</string>
     <string name="unit_minutes">minutes</string>
-    <string name="warning_notification_visibility_limited">Notifications are off, so background status will not be shown.</string>
+    <string name="warning_notification_visibility_limited">Notifications are off, so background status and the second screen notification will not be shown.</string>
     <plurals name="capabilities_remaining">
         <item quantity="one">%1$d more item can be set up</item>
         <item quantity="other">%1$d more items can be set up</item>
@@ -513,6 +513,9 @@
     <string name="second_screen_picture">Live picture of the second screen</string>
     <string name="second_screen_agent">Agent</string>
     <string name="second_screen_working">%1$s is working</string>
+    <string name="second_screen_in_use">%1$s is using the second screen</string>
+    <string name="second_screen_notice">When the small window is hidden, you can end the chat here</string>
+    <string name="second_screen_notice_folded">When the small window is hidden, expand this to end the chat</string>
     <string name="second_screen_take">To main screen</string>
     <string name="second_screen_stop">End</string>
     <string name="second_screen_done">Done</string>
