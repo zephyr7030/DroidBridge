@@ -6,7 +6,9 @@ import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileStatus
 import com.droidbridge.ui.product.home.AgentConnectionSummary
 import com.droidbridge.ui.product.home.ConnectedAgent
-import com.droidbridge.ui.product.home.HomeMcpRow
+import com.droidbridge.ui.product.home.ConnectionUse.InUse
+import com.droidbridge.ui.product.home.ConnectionUse.Off
+import com.droidbridge.ui.product.home.ConnectionUse.Waiting
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
 import com.droidbridge.ui.product.maintenance.MaintenanceBlocker
@@ -41,6 +43,8 @@ import com.droidbridge.ui.home.HomeUiState
 import com.droidbridge.ui.home.agentSummary
 import com.droidbridge.ui.home.strandedClearError
 import com.droidbridge.ui.product.mcp.CloudflareSetup
+import com.droidbridge.ui.product.mcp.McpListenerState
+import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.completedAddress
@@ -136,23 +140,33 @@ class I11_ProductDataTest {
     fun the_one_agent_connection_row_names_every_connected_agent() {
         fun connected(vararg agents: ConnectedAgent) = AgentConnectionSummary(agents.toList(), unreadable = false)
         // The ways are peers under the one entry; each connected one is named.
-        assertEquals(connected(ConnectedAgent.LocalMcp), HomeProjection.agentConnections(true, false, false))
-        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(false, true, false))
-        assertEquals(connected(ConnectedAgent.RemoteAccess), HomeProjection.agentConnections(false, false, true))
+        assertEquals(connected(ConnectedAgent.LocalMcp), HomeProjection.agentConnections(InUse, Off, Off))
+        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(Off, InUse, Off))
+        assertEquals(connected(ConnectedAgent.RemoteAccess), HomeProjection.agentConnections(Off, Off, InUse))
         assertEquals(
             connected(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt, ConnectedAgent.RemoteAccess),
-            HomeProjection.agentConnections(true, true, true),
+            HomeProjection.agentConnections(InUse, InUse, InUse),
         )
-        assertEquals(connected(), HomeProjection.agentConnections(false, false, false))
+        assertEquals(connected(), HomeProjection.agentConnections(Off, Off, Off))
         // A failed read hides nothing that was read, and only states unreadable when nothing is known up.
-        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(null, true, null))
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(false, null, false))
+        assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(null, InUse, null))
+        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(Off, null, Off))
+        // A connection that runs without an agent is named as waiting, not as connected.
+        assertEquals(
+            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false, listOf(ConnectedAgent.RemoteAccess)),
+            HomeProjection.agentConnections(null, InUse, Waiting),
+        )
+        assertEquals(Waiting, HomeProjection.use(running = true, agentKnown = false))
+        assertEquals(Off, HomeProjection.use(running = false, agentKnown = true))
     }
 
     @Test
     fun a_connection_that_could_not_be_reread_no_longer_counts_as_connected() {
-        val off = HomeUiState(mcp = HomeMcpRow.Off, tunnel = TUNNEL_OFF, remote = REMOTE_OFF)
-        val running = off.copy(mcp = HomeMcpRow.Running)
+        val mcp = McpSettingsView(false, McpListenerState.Stopped, null, "http://127.0.0.1:8765/mcp", "2025-11-25")
+        val off = HomeUiState(mcp = mcp, tunnel = TUNNEL_OFF, remote = REMOTE_OFF)
+        val waiting = off.copy(mcp = mcp.copy(enabled = true, listener = McpListenerState.Running))
+        assertEquals(listOf(ConnectedAgent.LocalMcp), waiting.agentSummary()?.waiting)
+        val running = waiting.copy(mcp = waiting.mcp?.copy(lastCallEpochMs = 1))
         assertEquals(listOf(ConnectedAgent.LocalMcp), running.agentSummary()?.connected)
         // The Tasks are their own fact: without them the connection is still known.
         assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(tasksFailed = true).agentSummary()?.connected)
@@ -160,7 +174,7 @@ class I11_ProductDataTest {
         // Enabled but not running is not a live connection.
         assertEquals(
             AgentConnectionSummary(emptyList(), unreadable = false),
-            off.copy(mcp = HomeMcpRow.EnabledNotRunning).agentSummary(),
+            off.copy(mcp = mcp.copy(enabled = true)).agentSummary(),
         )
         assertNull(HomeUiState().agentSummary())
     }
@@ -240,12 +254,17 @@ class I11_ProductDataTest {
         assertEquals("INVALID_PIN", code)
 
         val (tsSettings, tsErr) = com.droidbridge.ui.product.mcp.RemoteReplies.parse(
-            """{"schema_version":1,"configured":true,"enabled":true,"transport":"tailscale_funnel","tsnet_available":true,"state":"funnel_unavailable","enable_url":"https://login.tailscale.com/f/funnel?node=n123","tunnel_target":"http://127.0.0.1:8765","clients":[]}""",
+            """{"schema_version":1,"configured":true,"enabled":true,"transport":"tailscale_funnel","tsnet_available":true,"device_name":"pixel-9","auth_failure":{"code":"code_expired","at_ms":5},"state":"funnel_unavailable","enable_url":"https://login.tailscale.com/f/funnel?node=n123","tunnel_target":"http://127.0.0.1:8765","clients":[]}""",
         )
         assertEquals(null, tsErr)
         assertEquals("tailscale_funnel", tsSettings?.transport)
         assertEquals(true, tsSettings?.tsnetAvailable)
         assertEquals("funnel_unavailable", tsSettings?.state)
+        assertEquals("pixel-9", tsSettings?.deviceName)
+        assertEquals(com.droidbridge.ui.product.mcp.RemoteAuthFailure("code_expired", 5), tsSettings?.authFailure)
+        assertEquals("pixel-9", com.droidbridge.ui.product.mcp.TailscaleSetup.deviceName(" Pixel－９ "))
+        assertTrue(listOf("", "a", "pixel-9").all(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
+        assertTrue(listOf("my phone", "手机", "-a", "a-", "a".repeat(64)).none(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
         assertEquals("https://login.tailscale.com/f/funnel?node=n123", tsSettings?.enableUrl)
 
         val pin = com.droidbridge.ui.product.mcp.RemotePinGenerator.sixDigit()
@@ -259,6 +278,9 @@ class I11_ProductDataTest {
         val none = AgentConnectionSummary(emptyList(), unreadable = false)
         val unread = AgentConnectionSummary(emptyList(), unreadable = true)
         assertEquals(HomeUsability.Usable, HomeProjection.usability(connected, attention = 0, checking = false))
+        val waiting = AgentConnectionSummary(emptyList(), unreadable = false, waiting = listOf(ConnectedAgent.RemoteAccess))
+        assertEquals(HomeUsability.WaitingForAgent, HomeProjection.usability(waiting, attention = 0, checking = false))
+        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(waiting, attention = 1, checking = false))
         // A running Runtime that no agent reaches is not usable, whatever else is set up.
         assertEquals(HomeUsability.NoAgentConnected, HomeProjection.usability(none, attention = 3, checking = true))
         assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(connected, attention = 1, checking = true))

@@ -25,7 +25,7 @@ use domain::{AdmissionFence, DomainError};
 #[cfg(target_os = "android")]
 use jni::{
     Env, JValue, JavaVM, jni_sig, jni_str,
-    objects::{Global, JList},
+    objects::{Global, JList, JObject},
 };
 use jni::{
     EnvUnowned, Outcome,
@@ -1005,6 +1005,71 @@ pub(crate) fn publish_task_activity(
 }
 
 #[cfg(target_os = "android")]
+pub(crate) fn show_main_screen_notice(
+    notice: &runtime::MainScreenNotice,
+) -> Result<(), DomainError> {
+    let dispatcher = ANDROID_EXECUTION_DISPATCHER.get().ok_or_else(|| {
+        DomainError::new(
+            ErrorCode::CapabilityUnavailable,
+            "Android notice dispatcher is unavailable",
+        )
+    })?;
+    let lifetime_ms = i64::try_from(notice.lifetime_ms)
+        .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "notice lifetime overflow"))?;
+    let vm = JavaVM::singleton()
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "Java VM is unavailable"))?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let agent = match &notice.agent {
+            Some(agent) => env.new_string(agent)?.into(),
+            None => JObject::null(),
+        };
+        env.call_static_method(
+            &**dispatcher,
+            jni_str!("agentOnMainScreen"),
+            jni_sig!("(Ljava/lang/String;ZJ)V"),
+            &[
+                JValue::Object(&agent),
+                JValue::Bool(notice.renewal),
+                JValue::Long(lifetime_ms),
+            ],
+        )?;
+        Ok(())
+    })
+    .map_err(|_| DomainError::new(ErrorCode::IoError, "main screen notice was not shown"))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn move_main_screen_notice(aside: bool) -> Result<(), DomainError> {
+    let Some(dispatcher) = ANDROID_EXECUTION_DISPATCHER.get() else {
+        return Ok(());
+    };
+    let vm = JavaVM::singleton()
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "Java VM is unavailable"))?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_static_method(
+            &**dispatcher,
+            jni_str!("stepAside"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(aside)],
+        )?;
+        Ok(())
+    })
+    .map_err(|_| DomainError::new(ErrorCode::IoError, "main screen notice did not move"))
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn move_main_screen_notice(_aside: bool) -> Result<(), DomainError> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn show_main_screen_notice(
+    _notice: &runtime::MainScreenNotice,
+) -> Result<(), DomainError> {
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
 fn dispatch_android_execution(
     primitive: &str,
     payload: &[u8],
@@ -1883,6 +1948,17 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
         host.automation_wake.fire();
         Ok(())
     }) {
+        Ok(()) => JNI_TRUE,
+        Err(_) => JNI_FALSE,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeStopMainScreenAgent(
+    _env: EnvUnowned,
+    _class: JClass,
+) -> jboolean {
+    match with_host(|host| runtime::stop_main_screen_agent(&host.core)) {
         Ok(()) => JNI_TRUE,
         Err(_) => JNI_FALSE,
     }
@@ -3386,6 +3462,7 @@ mod tests {
         use runtime::{ExecutionPayload, ExecutorRecord, ProviderToken};
 
         persistence::StoredTask {
+            agent: None,
             request_id: Some(id(task_id + 100)),
             task_id: id(task_id),
             execution_id: id(execution_id),

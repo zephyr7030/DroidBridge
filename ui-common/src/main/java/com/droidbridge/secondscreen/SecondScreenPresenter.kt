@@ -29,7 +29,7 @@ class SecondScreenPresenter(
         fun frame(afterFrame: Long): Bundle
     }
 
-    private val window = SecondScreenWindow(context, scope)
+    private val window = SecondScreenWindow(context, scope, SecondScreenNotice(context))
 
     suspend fun execute(link: Link, request: JsonObject): SecondScreenReply {
         val windowMissing = request["operation"] == OPEN && !windowAllowed()

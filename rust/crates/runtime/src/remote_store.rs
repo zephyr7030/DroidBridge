@@ -8,7 +8,7 @@
 use crate::{
     CloudflaredCommand, CloudflaredHandle, CloudflaredState, OAuthPersistence, OAuthRecords,
     OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle, TsnetMode, TsnetPhase,
-    clear_tsnet_state, tsnet_state_dir,
+    TsnetRoute, clear_tsnet_state, tsnet_state_dir,
 };
 use contract::ErrorCode;
 use domain::DomainError;
@@ -27,6 +27,7 @@ use std::{
 };
 
 const REMOTE_FILE: &str = "remote.json";
+const DEFAULT_DEVICE_NAME: &str = "droidbridge";
 const SCHEMA_VERSION: u32 = 1;
 /// The bound `remote.json` is both read and written under, so no commit leaves a file the next
 /// read refuses; ordinary clients stay far below it, and a commit past it is refused instead.
@@ -83,6 +84,9 @@ pub struct RemoteSettings {
     #[serde(default)]
     pub transport: RemoteTransport,
     pub public_origin: String,
+    /// The owner's name for this phone in Tailscale; empty for the default one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     /// The Cloudflare tunnel's token; set exactly while that is the transport, and never shown again.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     tunnel_token: String,
@@ -105,6 +109,7 @@ impl RemoteSettings {
             enabled: false,
             transport,
             public_origin,
+            device_name: String::new(),
             tunnel_token: String::new(),
             pin_salt: String::new(),
             pin_hash: String::new(),
@@ -135,7 +140,8 @@ impl RemoteSettings {
         };
         let token_ok =
             (self.transport == RemoteTransport::Cloudflare) != self.tunnel_token.is_empty();
-        self.schema_version == SCHEMA_VERSION && origin_ok && token_ok
+        let name_ok = crate::device_name(&self.device_name).as_ref() == Some(&self.device_name);
+        self.schema_version == SCHEMA_VERSION && origin_ok && token_ok && name_ok
     }
 }
 
@@ -384,20 +390,28 @@ impl RemoteAccessManager {
             .ok()
             .flatten()
             .filter(|settings| settings.enabled);
-        let mode = settings
-            .as_ref()
-            .and_then(|settings| settings.transport.tsnet_mode());
+        let route = settings.as_ref().and_then(|settings| {
+            Some(TsnetRoute {
+                mode: settings.transport.tsnet_mode()?,
+                hostname: if settings.device_name.is_empty() {
+                    DEFAULT_DEVICE_NAME.to_owned()
+                } else {
+                    settings.device_name.clone()
+                },
+                target: format!("http://127.0.0.1:{port}"),
+            })
+        });
         let token = settings
             .map(|settings| settings.tunnel_token)
             .filter(|token| !token.is_empty());
-        if mode.is_none() {
+        if route.is_none() {
             self.tsnet = None;
         }
         if token.is_none() {
             self.cloudflared = None;
         }
-        match (mode, token) {
-            (Some(mode), _) => self.reconcile_tsnet(mode, port, on_change),
+        match (route, token) {
+            (Some(route), _) => self.reconcile_tsnet(route, on_change),
             (None, Some(token)) => self.reconcile_cloudflared(&token, on_change),
             (None, None) => self.transport_error = None,
         }
@@ -435,16 +449,12 @@ impl RemoteAccessManager {
         }
     }
 
-    fn reconcile_tsnet(
-        &mut self,
-        mode: TsnetMode,
-        port: u16,
-        on_change: Arc<dyn Fn() + Send + Sync>,
-    ) {
-        let target = format!("http://127.0.0.1:{port}");
-        if self.tsnet.as_ref().is_some_and(|handle| {
-            handle.mode() == mode && handle.target() == target && !handle.is_failed()
-        }) {
+    fn reconcile_tsnet(&mut self, route: TsnetRoute, on_change: Arc<dyn Fn() + Send + Sync>) {
+        if self
+            .tsnet
+            .as_ref()
+            .is_some_and(|handle| *handle.route() == route && !handle.is_failed())
+        {
             self.transport_error = None;
             return;
         }
@@ -475,8 +485,7 @@ impl RemoteAccessManager {
         match TsnetHandle::start(
             &binary,
             &state_dir,
-            &target,
-            mode,
+            route,
             &self.tsnet_dns,
             on_origin,
             on_exit,
@@ -515,13 +524,20 @@ impl RemoteAccessManager {
 
     /// Commits the transport and the address, which the user has to name unless Tailscale does; a
     /// first configuration turns remote access on. Cloudflare needs its tunnel's token, or keeps the
-    /// saved one when `token` is empty. Pairing codes are issued on demand while running.
+    /// saved one when `token` is empty. Tailscale takes the device name, which the other transports
+    /// leave as it was. Pairing codes are issued on demand while running.
     pub fn configure(
         &mut self,
         transport: RemoteTransport,
         public_url: &str,
         token: &str,
+        device_name: &str,
     ) -> Result<RemoteSettings, &'static str> {
+        let device_name = if transport.is_tailscale() {
+            Some(crate::device_name(device_name).ok_or("INVALID_DEVICE_NAME")?)
+        } else {
+            None
+        };
         let external_origin = if transport.is_tailscale() {
             None
         } else {
@@ -541,6 +557,9 @@ impl RemoteAccessManager {
         };
         let next = |current: Option<RemoteSettings>| match current {
             Some(mut current) => {
+                if let Some(name) = device_name {
+                    current.device_name = name;
+                }
                 let next_origin = match external_origin {
                     Some(origin) => origin,
                     None => {
@@ -565,6 +584,7 @@ impl RemoteAccessManager {
                 let mut created =
                     RemoteSettings::with_transport(transport, external_origin.unwrap_or_default());
                 created.enabled = true;
+                created.device_name = device_name.unwrap_or_default();
                 created.tunnel_token = tunnel_token;
                 created
             }
@@ -758,6 +778,12 @@ impl RemoteAccessManager {
             "tunnel_target": format!("http://127.0.0.1:{port}"),
             "clients": clients,
         });
+        if !settings.device_name.is_empty() {
+            reply["device_name"] = Value::from(settings.device_name.clone());
+        }
+        if let Some((failure, at_ms)) = running.and_then(|(server, _)| server.last_failure()) {
+            reply["auth_failure"] = json!({"code": failure.as_wire(), "at_ms": at_ms});
+        }
         if !settings.public_origin.is_empty() {
             reply["public_origin"] = Value::from(settings.public_origin.clone());
             reply["endpoint"] = Value::from(format!("{}/mcp", settings.public_origin));
@@ -1032,7 +1058,7 @@ mod tests {
         let (store, base) = temp_store("clear");
         let mut manager = RemoteAccessManager::new(store);
         manager
-            .configure(RemoteTransport::External, "https://pad.example.xyz", "")
+            .configure(RemoteTransport::External, "https://pad.example.xyz", "", "")
             .unwrap();
         assert!(manager.reconcile().is_some());
         // A file where the Tailscale state directory belongs cannot be removed as a directory.
@@ -1048,12 +1074,17 @@ mod tests {
         let (store, base) = temp_store("manager");
         let mut manager = RemoteAccessManager::new(store.clone());
         assert_eq!(
-            manager.configure(RemoteTransport::External, "not-a-url", ""),
+            manager.configure(RemoteTransport::External, "not-a-url", "", ""),
             Err("INVALID_URL")
         );
+        assert_eq!(
+            manager.configure(RemoteTransport::TailscaleFunnel, "", "", "my phone"),
+            Err("INVALID_DEVICE_NAME")
+        );
         let configured = manager
-            .configure(RemoteTransport::TailscaleFunnel, "", "")
+            .configure(RemoteTransport::TailscaleFunnel, "", "", "Pixel-9")
             .unwrap();
+        assert_eq!(configured.device_name, "pixel-9");
         assert!(configured.enabled);
         assert_eq!(configured.transport, RemoteTransport::TailscaleFunnel);
         assert!(configured.public_origin.is_empty());
@@ -1073,8 +1104,14 @@ mod tests {
 
         // Switching to External requires a valid URL and revokes previous Tailscale approvals.
         let external = manager
-            .configure(RemoteTransport::External, "https://phone.example.com/", "")
+            .configure(
+                RemoteTransport::External,
+                "https://phone.example.com/",
+                "",
+                "",
+            )
             .unwrap();
+        assert_eq!(external.device_name, "pixel-9");
         assert_eq!(external.transport, RemoteTransport::External);
         assert_eq!(external.public_origin, "https://phone.example.com");
         assert_eq!(
@@ -1098,7 +1135,7 @@ mod tests {
         let (store, base) = temp_store("cloudflare");
         let mut manager = RemoteAccessManager::new(store.clone());
         let mut configure =
-            |url: &str, token: &str| manager.configure(RemoteTransport::Cloudflare, url, token);
+            |url: &str, token: &str| manager.configure(RemoteTransport::Cloudflare, url, token, "");
         assert_eq!(configure("", TOKEN), Err("INVALID_URL"));
         assert_eq!(
             configure("https://pad.example.xyz", ""),
@@ -1122,7 +1159,12 @@ mod tests {
         assert_eq!(shown["tsnet_detail"], "cloudflared is not installed");
 
         manager
-            .configure(RemoteTransport::External, "https://phone.example.com", "")
+            .configure(
+                RemoteTransport::External,
+                "https://phone.example.com",
+                "",
+                "",
+            )
             .unwrap();
         assert!(
             !fs::read_to_string(base.join("remote.json"))

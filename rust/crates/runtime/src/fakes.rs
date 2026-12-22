@@ -431,6 +431,7 @@ pub struct FakeHostControl {
     cleanup_reports: Arc<Mutex<Vec<(domain::AdmissionFence, UuidV4)>>>,
     task_activity: Arc<Mutex<Vec<usize>>>,
     store_write_failures: Arc<Mutex<Vec<DomainError>>>,
+    main_screen_notices: Arc<Mutex<Vec<crate::MainScreenNotice>>>,
 }
 
 impl FakeHostControl {
@@ -441,6 +442,7 @@ impl FakeHostControl {
             cleanup_reports: Arc::default(),
             task_activity: Arc::default(),
             store_write_failures: Arc::default(),
+            main_screen_notices: Arc::default(),
         }
     }
 
@@ -460,6 +462,13 @@ impl FakeHostControl {
         self.cleanup_reports
             .lock()
             .expect("fake cleanup reports lock")
+            .clone()
+    }
+
+    pub fn main_screen_notices(&self) -> Vec<crate::MainScreenNotice> {
+        self.main_screen_notices
+            .lock()
+            .expect("fake main screen notices lock")
             .clone()
     }
 
@@ -537,5 +546,12 @@ impl HostControlPort for FakeHostControl {
             .lock()
             .expect("fake Task activity lock")
             .push(active_tasks);
+    }
+
+    fn agent_on_main_screen(&self, notice: crate::MainScreenNotice) {
+        self.main_screen_notices
+            .lock()
+            .expect("fake main screen notices lock")
+            .push(notice);
     }
 }

@@ -75,13 +75,13 @@ impl Recycle {
             .wait_timeout_while(state, duration, |state| *state != State::Due);
     }
 
-    /// Bounds the orderly shutdown that follows: the process exits once it is done or once
-    /// [SHUTDOWN_BOUND] has passed.
-    pub(crate) fn bound_shutdown() {
-        thread::spawn(|| {
+    /// Bounds the orderly shutdown that follows: the process exits once it is done or, with
+    /// [exit_code], once [SHUTDOWN_BOUND] has passed.
+    pub(crate) fn bound_shutdown(exit_code: i32) {
+        thread::spawn(move || {
             thread::sleep(SHUTDOWN_BOUND);
-            eprintln!("droidbridged: recycle shutdown exceeded its bound; exiting");
-            std::process::exit(1);
+            eprintln!("droidbridged: shutdown exceeded its bound; exiting");
+            std::process::exit(exit_code);
         });
     }
 }

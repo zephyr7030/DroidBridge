@@ -24,7 +24,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -370,6 +370,46 @@ pub trait VisualPrimitivePort: Send + Sync {
     ) -> Result<SecondScreenReply, ExecutionFailure> {
         Err(unavailable_visual())
     }
+
+    /// Takes what this host shows on the main screen for the user out of the way, or lets it come
+    /// back. It returns once that window is neither in a picture nor under a touch.
+    fn step_aside(&self, _aside: bool) {}
+}
+
+/// The main screen without this host's own window, for as long as it is held.
+struct ClearMainScreen<'a, P: VisualPrimitivePort> {
+    primitives: &'a P,
+    users: Arc<Mutex<usize>>,
+}
+
+impl<'a, P: VisualPrimitivePort> ClearMainScreen<'a, P> {
+    fn new(
+        primitives: &'a P,
+        observations: &Arc<Mutex<VisualObservationCache>>,
+    ) -> Result<Self, ExecutionFailure> {
+        let users = observations
+            .lock()
+            .map(|cache| Arc::clone(&cache.clear_main_screen))
+            .map_err(|_| internal_visual_lock())?;
+        {
+            let mut count = users.lock().map_err(|_| internal_visual_lock())?;
+            if *count == 0 {
+                primitives.step_aside(true);
+            }
+            *count += 1;
+        }
+        Ok(Self { primitives, users })
+    }
+}
+
+impl<P: VisualPrimitivePort> Drop for ClearMainScreen<'_, P> {
+    fn drop(&mut self) {
+        let mut count = self.users.lock().unwrap_or_else(PoisonError::into_inner);
+        *count -= 1;
+        if *count == 0 {
+            self.primitives.step_aside(false);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -522,6 +562,12 @@ where
             .lock()
             .is_ok_and(|cache| second_screen::addressed_by(call, offered, &cache))
     }
+
+    fn stop_main_screen(&self) {
+        if let Ok(mut cache) = self.observations.lock() {
+            cache.main_screen_stops += 1;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -600,6 +646,10 @@ struct VisualObservationCache {
     second_screen_unsupported: bool,
     /// The second screen, by generation, whose agent was told that the user cannot see the window.
     told_unwatched: Option<u64>,
+    /// How often the user has stopped an agent on the main screen.
+    main_screen_stops: u64,
+    /// How many steps need the main screen without this host's own window.
+    clear_main_screen: Arc<Mutex<usize>>,
 }
 
 impl VisualObservationCache {
@@ -1132,7 +1182,10 @@ where
                     result.image_unavailable_reason = Some("STALE_AUTHORITY".to_owned());
                 } else {
                     let source_execution = execution_for_source(execution, source_executor);
-                    match primitives.capture_image(&source_execution, &display, claim) {
+                    let clear = ClearMainScreen::new(primitives, observations)?;
+                    let captured = primitives.capture_image(&source_execution, &display, claim);
+                    drop(clear);
+                    match captured {
                         Ok(image) => {
                             if let Err(error) = validate_captured_image(&image, &display) {
                                 result.image_unavailable_reason =
@@ -1419,6 +1472,13 @@ where
     P: VisualPrimitivePort,
 {
     let current = capabilities.current().map_err(verified_failure)?;
+    let stops = || {
+        observations
+            .lock()
+            .map(|cache| cache.main_screen_stops)
+            .map_err(|_| internal_visual_lock())
+    };
+    let stops_before = stops()?;
     let mut steps = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
         let expected = match step {
@@ -1465,6 +1525,12 @@ where
         };
         let outcome = loop {
             claim.checkpoint().map_err(verified_failure)?;
+            if !envelope.second_screen && stops()? != stops_before {
+                return Err(verified_failure(DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    crate::user_stop::STOPPED,
+                )));
+            }
             let outcome = if started.elapsed() > SEQUENCE_BUDGET {
                 Err(verified_failure(DomainError::new(
                     ErrorCode::Timeout,
@@ -1716,6 +1782,7 @@ fn press_label<P: VisualPrimitivePort>(
             .and_then(|foreground| foreground.package.clone()),
         node: target_at(&scene.nodes, x, y),
     };
+    let clear = ClearMainScreen::new(primitives, observations)?;
     primitives.interact(
         execution,
         VisualInteractionRequest::Coordinate {
@@ -1732,6 +1799,7 @@ fn press_label<P: VisualPrimitivePort>(
         },
         claim,
     )?;
+    drop(clear);
     delivered(
         observations,
         execution,
@@ -1919,7 +1987,9 @@ where
             None,
         ),
     };
+    let clear = ClearMainScreen::new(primitives, observations)?;
     let sent = primitives.interact(execution, request, claim);
+    drop(clear);
     if let Some(record) = pinned {
         unpin_record(observations, &record)?;
     }

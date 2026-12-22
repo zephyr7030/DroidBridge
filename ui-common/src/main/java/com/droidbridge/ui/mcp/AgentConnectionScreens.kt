@@ -98,21 +98,24 @@ internal fun mcpStateLabel(row: HomeMcpRow): Int = when (row) {
     HomeMcpRow.EnabledNotRunning -> R.string.mcp_state_enabled_not_running
 }
 
+@Composable
+private fun agentNames(agents: List<ConnectedAgent>): String = android.icu.text.ListFormatter.getInstance().format(
+    agents.map { agent ->
+        stringResource(
+            when (agent) {
+                ConnectedAgent.LocalMcp -> R.string.home_mcp
+                ConnectedAgent.ChatGpt -> R.string.agent_name_chatgpt
+                ConnectedAgent.RemoteAccess -> R.string.agent_name_remote
+            },
+        )
+    },
+)
+
 /** "本地 MCP和ChatGPT 已连接": every connected agent, joined the way the locale lists names. */
 @Composable
 internal fun agentConnectionLabel(summary: AgentConnectionSummary): String = when {
-    summary.connected.isNotEmpty() -> {
-        val names = summary.connected.map { agent ->
-            stringResource(
-                when (agent) {
-                    ConnectedAgent.LocalMcp -> R.string.home_mcp
-                    ConnectedAgent.ChatGpt -> R.string.agent_name_chatgpt
-                    ConnectedAgent.RemoteAccess -> R.string.agent_name_remote
-                },
-            )
-        }
-        stringResource(R.string.agent_connected, android.icu.text.ListFormatter.getInstance().format(names))
-    }
+    summary.connected.isNotEmpty() -> stringResource(R.string.agent_connected, agentNames(summary.connected))
+    summary.waiting.isNotEmpty() -> stringResource(R.string.agent_waiting, agentNames(summary.waiting))
     summary.unreadable -> stringResource(R.string.state_error)
     else -> stringResource(R.string.agent_connection_idle)
 }

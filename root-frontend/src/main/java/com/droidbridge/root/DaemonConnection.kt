@@ -2,6 +2,7 @@ package com.droidbridge.root
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.client.resolveContextRefresh
@@ -19,18 +20,24 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -44,6 +51,8 @@ data class DaemonStatus(
     val started: Boolean,
     /** The error code that keeps the Runtime from starting, while it is not started. */
     val startFailure: String?,
+    /** It is about to give way to a newer module version, without a restart of the phone. */
+    val updating: Boolean,
 )
 
 /**
@@ -66,6 +75,11 @@ class DaemonConnection(
     private var absenceTimer: Job? = null
     private val refreshing = Mutex()
 
+    /** In the order the daemon sent them. */
+    private val windowMoves = Channel<WindowMove>(Channel.UNLIMITED)
+
+    private class WindowMove(val number: Long, val aside: Boolean)
+
     override val state: StateFlow<ClientState> = mutableState.asStateFlow()
 
     /** The daemon's own facts, or null while no daemon is connected. */
@@ -74,8 +88,16 @@ class DaemonConnection(
     private class Link(val socket: LocalSocket, val output: DataOutputStream)
 
     /** Opens the socket the daemon connects to; the link lives as long as this process. */
-    fun start() {
+    fun start(mainScreen: MainScreenNotice) {
         val server = LocalServerSocket(socketName)
+        scope.launch {
+            for (move in windowMoves) {
+                mainScreen.stepAside(move.aside)
+                runCatching { request("main_screen_window_moved", buildJsonObject { put("move", move.number) }) }
+            }
+        }
+        // The daemon a window belongs to can no longer move it or stop the agent through it.
+        scope.launch { daemon.drop(1).collect { if (it == null) mainScreen.remove() } }
         armAbsenceTimer()
         Thread({ acceptLoop(server) }, "droidbridge-daemon-link").start()
         scope.launch {
@@ -125,13 +147,14 @@ class DaemonConnection(
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     override suspend fun remoteSettings(): String = request("remote_settings").toString()
 
-    override suspend fun configureRemote(publicUrl: String, transport: String, token: String): String =
+    override suspend fun configureRemote(publicUrl: String, transport: String, token: String, deviceName: String): String =
         request(
             "remote_configure",
             buildJsonObject {
                 put("transport", transport)
                 put("public_url", publicUrl)
                 put("token", token)
+                put("device_name", deviceName)
             },
         ).toString()
 
@@ -165,6 +188,21 @@ class DaemonConnection(
             ?: throw IOException("stranded execution count is missing")
 
     override suspend fun clearStrandedExecutions(): String = maintenanceReply(request("clear_stranded_executions"))
+
+    /** Tells the daemon before the window appears and after it has gone; see [MainScreenNotice]. */
+    suspend fun announceMainScreenWindow(shown: Boolean): Boolean {
+        // The notice itself can have started this process.
+        if (shown) withTimeoutOrNull(STOP_TIMEOUT_MILLIS) { daemon.first { it != null } }
+        val reply = request("main_screen_window", buildJsonObject { put("shown", shown) })
+        return (reply["aside"] as? JsonPrimitive)?.booleanOrNull ?: throw IOException("the daemon refused the window")
+    }
+
+    /** A press can have started this process, so the daemon is given time to connect first. */
+    suspend fun stopMainScreenAgent() = withTimeout(STOP_TIMEOUT_MILLIS) {
+        daemon.first { it != null }
+        val reply = request("stop_main_screen_agent")
+        if ("error" in reply) throw IOException("the daemon did not stop the agent")
+    }
 
     /** The daemon's S-SEC-005 fault files, which only root can read. */
     suspend fun faultFiles(): Map<String, FaultFileRead> {
@@ -261,6 +299,10 @@ class DaemonConnection(
         try {
             while (true) {
                 val response = readFrame(input)
+                (response["move"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { number ->
+                    windowMoves.trySend(WindowMove(number, (response["aside"] as? JsonPrimitive)?.booleanOrNull == true))
+                    continue
+                }
                 val id = (response["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: break
                 val payload = response["payload"] as? JsonObject ?: break
                 pending.remove(id)?.complete(payload)
@@ -316,6 +358,7 @@ class DaemonConnection(
             versionCode = value.text("version_code")!!.toLong(),
             started = value.text("started") == "true",
             startFailure = (value["start_failure"] as? JsonObject)?.text("code"),
+            updating = value.text("updating") == "true",
         )
     }.getOrNull()
 
@@ -334,6 +377,8 @@ class DaemonConnection(
         const val BACKEND_NOT_CONNECTED = "BACKEND_NOT_CONNECTED"
         private const val PROTOCOL_VERSION = 1
         private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+        /** Within the ten seconds Android gives a broadcast. */
+        const val STOP_TIMEOUT_MILLIS = 8_000L
         private const val ABSENT_AFTER_MILLIS = 5_000L
         private const val REFRESH_MILLIS = 5_000L
         private const val HANDSHAKE_TIMEOUT_MILLIS = 5_000

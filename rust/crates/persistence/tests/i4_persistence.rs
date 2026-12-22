@@ -483,6 +483,7 @@ async fn i4_g10_an_expired_retained_result_never_blocks_later_admissions() {
         .unwrap();
     let admitted = core
         .admit_task(TaskAdmission {
+            agent: None,
             request_id: id(890),
             payload_sha256: "89".repeat(32),
             task_id: id(891),
@@ -733,6 +734,7 @@ async fn i8_task_g02_cancel_round_trips_through_the_canonical_store() {
                 mutation_result: None,
             });
             state.tasks.push(StoredTask {
+                agent: None,
                 request_id: Some(request_id.clone()),
                 task_id: task_id.clone(),
                 execution_id: execution_id.clone(),
@@ -860,6 +862,7 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
                     mutation_result: None,
                 });
                 state.tasks.push(StoredTask {
+                    agent: None,
                     request_id: Some(request_id.clone()),
                     task_id: task_id.clone(),
                     execution_id: execution_id.clone(),
@@ -924,6 +927,7 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
         FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
     );
     let admission = |index: u64, now_ms: u64| TaskAdmission {
+        agent: None,
         request_id: id(10_000 + index * 3),
         payload_sha256: format!("{index:064x}"),
         task_id: id(10_001 + index * 3),
@@ -1567,6 +1571,7 @@ fn i4_g10_json_round_trip_preserves_terminal_cancel_and_not_host_quarantine() {
     let execution_id = id(811);
     let mut state = CanonicalState::default();
     state.tasks.push(StoredTask {
+        agent: None,
         request_id: Some(id(812)),
         task_id: task_id.clone(),
         execution_id,
@@ -1629,6 +1634,7 @@ fn recovery_task(task_id: u64, execution_id: u64, instance_id: u64) -> StoredTas
     use runtime::{ExecutionPayload, ExecutorRecord, ProviderToken};
 
     StoredTask {
+        agent: None,
         request_id: Some(id(task_id + 100)),
         task_id: id(task_id),
         execution_id: id(execution_id),
@@ -2479,6 +2485,7 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
                 mutation_result: None,
             });
             state.tasks.push(StoredTask {
+                agent: None,
                 request_id: Some(request_id.clone()),
                 task_id: task_id.clone(),
                 execution_id: execution_id.clone(),

@@ -113,6 +113,7 @@ fn realistic_baseline() -> CanonicalState {
         mutation_result: None,
     });
     state.tasks.push(StoredTask {
+        agent: None,
         request_id: Some(request_id.clone()),
         task_id: task_id.clone(),
         execution_id,

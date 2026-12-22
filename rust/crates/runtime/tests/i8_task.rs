@@ -166,6 +166,7 @@ fn millis(value: DateTime<Utc>) -> u64 {
 
 fn admission(index: u64, created_at: DateTime<Utc>, now_ms: u64) -> TaskAdmission {
     TaskAdmission {
+        agent: None,
         request_id: uuid(0x8200_0000, index),
         payload_sha256: format!("{index:064x}"),
         task_id: uuid(0x8300_0000, index),
@@ -377,6 +378,68 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
         ErrorCode::NotFound
     );
     assert!(persistence.snapshot().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn i8_task_only_the_app_reads_who_asked_and_for_what() {
+    let (core, _, _, _, _) = make_core();
+    let base = instant("2026-09-08T00:00:00.000Z");
+    let mut task = admission(1, base, millis(base));
+    task.agent = Some("Gemini".to_owned());
+    task.payload = ExecutionPayload::CommandCall(
+        serde_json::from_value(serde_json::json!({
+            "action": "run",
+            "input": {"command": "sleep 60\n echo done", "run_as": "app"},
+        }))
+        .unwrap(),
+    );
+    core.admit_task(task.clone()).await.unwrap();
+    for (caller, agent, subject) in [
+        (
+            None,
+            serde_json::json!("Gemini"),
+            serde_json::json!("sleep 60 echo done"),
+        ),
+        (
+            Some("other"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ),
+    ] {
+        for (id, action, input) in [
+            (1, "list", serde_json::json!({})),
+            (2, "get", serde_json::json!({"task_id": task.task_id})),
+        ] {
+            let mut request = serde_json::json!({
+                "protocol_version": 1,
+                "request_id": uuid(0x8500_0000, id),
+                "payload": {"tool": "task_control", "action": action, "input": input},
+            });
+            if let Some(caller) = caller {
+                request["caller"] = caller.into();
+            }
+            let response: serde_json::Value = serde_json::from_slice(
+                &runtime::submit_public(
+                    &core,
+                    &serde_json::to_vec(&request).unwrap(),
+                    timestamp(base),
+                    millis(base),
+                    true,
+                    |_| async { panic!("task control escaped canonical ingress") },
+                )
+                .await,
+            )
+            .unwrap();
+            let result = &response["result"];
+            let row = if action == "list" {
+                &result["tasks"][0]
+            } else {
+                result
+            };
+            assert_eq!(row["agent"], agent, "{response}");
+            assert_eq!(row["subject"], subject, "{response}");
+        }
+    }
 }
 
 #[tokio::test]

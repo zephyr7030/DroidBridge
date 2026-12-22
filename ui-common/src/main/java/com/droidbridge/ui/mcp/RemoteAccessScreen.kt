@@ -74,6 +74,7 @@ import com.droidbridge.ui.product.mcp.REMOTE_TRANSPORT_TAILSCALE_TAILNET
 import com.droidbridge.ui.product.mcp.RemoteClient
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
+import com.droidbridge.ui.product.mcp.TailscaleSetup
 import com.droidbridge.ui.product.mcp.completedAddress
 import com.droidbridge.ui.settings.BackButton
 import kotlinx.coroutines.delay
@@ -115,8 +116,8 @@ class RemoteAccessViewModel(private val connection: RuntimeConnection) : ViewMod
         mutableState.update { it.copy(settings = settings ?: it.settings, unread = settings == null) }
     }
 
-    fun configure(transport: String, publicUrl: String, token: String, complete: (Boolean) -> Unit) =
-        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport, token) }
+    fun configure(transport: String, publicUrl: String, token: String, deviceName: String, complete: (Boolean) -> Unit) =
+        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport, token, deviceName) }
 
     fun pair(complete: (RemoteSettings?) -> Unit = {}) = mutate(complete) { connection.pairRemote() }
 
@@ -195,6 +196,7 @@ fun RemoteAccessRoute(
     var selectedTransport by remember { mutableStateOf<String?>(null) }
     var publicUrl by remember { mutableStateOf<String?>(null) }
     var tunnelToken by remember { mutableStateOf("") }
+    var typedName by remember { mutableStateOf<String?>(null) }
     var activePairingCode by remember { mutableStateOf<String?>(null) }
     var activePairingExpiresMs by remember { mutableStateOf<Long?>(null) }
     var pairingRemainingSec by remember { mutableStateOf(0L) }
@@ -210,6 +212,9 @@ fun RemoteAccessRoute(
     val tokenSaved = settings?.transport == REMOTE_TRANSPORT_CLOUDFLARE
     val typedUrl = publicUrl ?: settings?.publicOrigin.orEmpty()
     val shownUrl = completedAddress(typedUrl, isCloudflare)
+    val shownName = typedName ?: settings?.deviceName.orEmpty()
+    val deviceName = TailscaleSetup.deviceName(shownName)
+    val deviceNameValid = TailscaleSetup.isDeviceName(deviceName)
     val pairingCodeCopiedText = stringResource(R.string.remote_pair_code_copied)
     val loginLinkCopiedText = stringResource(R.string.remote_login_copied)
     val enableLinkCopiedText = stringResource(R.string.remote_enable_link_copied)
@@ -469,7 +474,28 @@ fun RemoteAccessRoute(
                             ) { Text(stringResource(R.string.action_paste_clipboard)) }
                             Text(stringResource(R.string.remote_cloudflare_step_domain), style = MaterialTheme.typography.bodyMedium)
                         }
-                        if (!isTailscale) {
+                        if (isTailscale) {
+                            OutlinedTextField(
+                                value = shownName,
+                                onValueChange = { typedName = it },
+                                label = { Text(stringResource(R.string.remote_device_name)) },
+                                placeholder = { Text(TailscaleSetup.DEFAULT_DEVICE_NAME) },
+                                supportingText = if (deviceNameValid) null else ({
+                                    Text(stringResource(R.string.remote_error_invalid_device_name))
+                                }),
+                                isError = !deviceNameValid,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth().testTag("remote:device_name"),
+                            )
+                            if (settings?.isTailscale == true && configured && deviceName != settings.deviceName.orEmpty()) {
+                                Text(
+                                    stringResource(R.string.remote_device_name_changed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        } else {
                             OutlinedTextField(
                                 value = typedUrl,
                                 onValueChange = { publicUrl = it },
@@ -515,7 +541,7 @@ fun RemoteAccessRoute(
                                 modifier = Modifier.testTag("remote:error"),
                             )
                         }
-                        val canSave = !state.loading && (isTailscale || shownUrl.isNotBlank()) &&
+                        val canSave = !state.loading && (if (isTailscale) deviceNameValid else shownUrl.isNotBlank()) &&
                             (!isCloudflare || CloudflareSetup.token(tunnelToken) != null || tokenSaved && tunnelToken.isBlank())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -525,8 +551,10 @@ fun RemoteAccessRoute(
                                             activeTransport,
                                             if (isTailscale) "" else shownUrl,
                                             if (isCloudflare) tunnelToken else "",
+                                            deviceName,
                                         ) { saved ->
                                             if (saved) {
+                                                typedName = null
                                                 publicUrl = null
                                                 tunnelToken = ""
                                                 selectedTransport = null
@@ -557,6 +585,7 @@ fun RemoteAccessRoute(
                                 OutlinedButton(
                                     onClick = {
                                         editing = false
+                                        typedName = null
                                         selectedTransport = null
                                         publicUrl = null
                                         tunnelToken = ""
@@ -738,6 +767,17 @@ fun RemoteAccessRoute(
                         modifier = Modifier.padding(16.dp),
                     )
                 }
+                settings.authFailure?.let { failure ->
+                    item {
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.remote_auth_failure)) },
+                            supportingContent = {
+                                Text("${stringResource(authFailureLabel(failure.code))} · ${relative(failure.atMillis)}")
+                            },
+                            modifier = Modifier.testTag("remote:auth_failure"),
+                        )
+                    }
+                }
                 if (settings.clients.isEmpty()) {
                     item {
                         Text(
@@ -842,6 +882,7 @@ fun RemoteAccessRoute(
                     confirmClear = false
                     editing = false
                     publicUrl = null
+                    typedName = null
                     selectedTransport = null
                     activePairingCode = null
                     activePairingExpiresMs = null
@@ -1039,9 +1080,24 @@ internal fun remoteStateLabel(settings: RemoteSettings?): Int = when (settings?.
     else -> R.string.remote_state_off
 }
 
+private fun authFailureLabel(code: String): Int = when (code) {
+    "other_address" -> R.string.remote_auth_failure_other_address
+    "code_unknown" -> R.string.remote_auth_failure_code_unknown
+    "code_expired" -> R.string.remote_auth_failure_code_expired
+    "redirect_mismatch" -> R.string.remote_auth_failure_redirect_mismatch
+    "verifier_mismatch" -> R.string.remote_auth_failure_verifier_mismatch
+    "other_client" -> R.string.remote_auth_failure_other_client
+    "refresh_reused" -> R.string.remote_auth_failure_refresh_reused
+    "refresh_expired" -> R.string.remote_auth_failure_refresh_expired
+    "not_saved" -> R.string.remote_auth_failure_not_saved
+    else -> R.string.remote_auth_failure_unknown
+}
+
+@StringRes
 private fun errorLabel(error: String): Int = when (error) {
     "INVALID_URL" -> R.string.remote_error_invalid_url
     "INVALID_TOKEN" -> R.string.remote_error_invalid_token
+    "INVALID_DEVICE_NAME" -> R.string.remote_error_invalid_device_name
     "INVALID_PIN" -> R.string.remote_error_invalid_pin
     "PIN_REQUIRED" -> R.string.remote_error_pin_required
     "FGS_START_REJECTED" -> R.string.remote_error_fgs_rejected

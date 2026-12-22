@@ -1,6 +1,8 @@
 package com.droidbridge.ui.product.mcp
 
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -26,6 +28,9 @@ data class RemoteSettings(
     val authUrl: String? = null,
     val enableUrl: String? = null,
     val tsnetDetail: String? = null,
+    /** The owner's name for this phone in Tailscale; null for the default one. */
+    val deviceName: String? = null,
+    val authFailure: RemoteAuthFailure? = null,
     val publicOrigin: String?,
     val endpoint: String?,
     val tunnelTarget: String?,
@@ -36,6 +41,9 @@ data class RemoteSettings(
     val isTailscale: Boolean
         get() = transport == REMOTE_TRANSPORT_TAILSCALE_FUNNEL || transport == REMOTE_TRANSPORT_TAILSCALE_TAILNET
 }
+
+/** The last authorization that was refused; [code] names the reason. */
+data class RemoteAuthFailure(val code: String, val atMillis: Long)
 
 data class RemoteClient(
     val clientId: String,
@@ -64,6 +72,10 @@ object RemoteReplies {
                 authUrl = value.text("auth_url"),
                 enableUrl = value.text("enable_url"),
                 tsnetDetail = value.text("tsnet_detail"),
+                deviceName = value.text("device_name"),
+                authFailure = (value["auth_failure"] as? JsonObject)?.let {
+                    RemoteAuthFailure(it.text("code")!!, it.number("at_ms")!!)
+                },
                 publicOrigin = value.text("public_origin"),
                 endpoint = value.text("endpoint"),
                 tunnelTarget = value.text("tunnel_target"),
@@ -87,6 +99,18 @@ object RemoteReplies {
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.flag(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.number(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+}
+
+object TailscaleSetup {
+    /** The name Tailscale gives this phone when the owner chose none. */
+    const val DEFAULT_DEVICE_NAME = "droidbridge"
+    private val validName = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+    fun isDeviceName(name: String): Boolean = name.isEmpty() || validName.matches(name)
+
+    /** The name for what the user typed; a Chinese keyboard types full-width letters and hyphens. */
+    fun deviceName(typed: String): String =
+        Normalizer.normalize(typed, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
 }
 
 object CloudflareSetup {

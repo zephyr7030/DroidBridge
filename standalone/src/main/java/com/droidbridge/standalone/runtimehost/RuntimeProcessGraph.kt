@@ -1,8 +1,10 @@
 package com.droidbridge.standalone.runtimehost
 
 import android.app.Application
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidConnectivityAccess
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
@@ -41,6 +43,12 @@ internal class RuntimeProcessGraph(application: Application) {
     val visualDisplay: VisualDisplayTracker
     val visualEncoder: VisualImageEncoder
     val visualSceneActivity = VisualSceneActivity()
+
+    /** While Android has it connected. */
+    @Volatile
+    var accessibilityService: Context? = null
+    val mainScreenNotice =
+        MainScreenNotice(application, MainScreenStopReceiver::class.java, service = { accessibilityService })
     private val shizukuPrimitives = AtomicReference<AndroidExecutionBridge?>(null)
     private val networkDefaultForeground = AtomicReference<((Boolean) -> Unit)?>(null)
     private val networkAttachment = AndroidProcessNetworkAttachment(
@@ -122,6 +130,7 @@ internal class RuntimeProcessGraph(application: Application) {
             { androidExecutionRegistry.executor(ACCESSIBILITY_KEY) },
         )
         NativeAndroidExecutionDispatcher.install(androidExecutionRegistry)
+        NativeAndroidExecutionDispatcher.installMainScreenNotice(mainScreenNotice)
         hostController.setFrameworkReadySink { generation ->
             check(
                 androidExecutionRegistry.register(

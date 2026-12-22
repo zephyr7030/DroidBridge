@@ -144,6 +144,7 @@ struct PortState {
     providers: Vec<runtime::ProviderToken>,
     interactions: Vec<VisualInteractionRequest>,
     transform_sources: Vec<&'static str>,
+    window_aside: bool,
     stale_interaction: bool,
     fatal_hierarchy: bool,
     node_text: Option<String>,
@@ -172,6 +173,7 @@ impl Default for FixtureVisualPort {
                 providers: Vec::new(),
                 interactions: Vec::new(),
                 transform_sources: Vec::new(),
+                window_aside: false,
                 stale_interaction: false,
                 fatal_hierarchy: false,
                 node_text: None,
@@ -289,6 +291,10 @@ impl VisualPrimitivePort for FixtureVisualPort {
         _claim: &LocalExecutionClaim,
     ) -> Result<VisualEncodedImage, ExecutionFailure> {
         let mut state = self.state.lock().unwrap();
+        assert!(
+            state.window_aside,
+            "the host's own window is in the picture"
+        );
         state.providers.push(execution.executor.provider);
         Ok(VisualEncodedImage {
             bytes: png(),
@@ -376,6 +382,10 @@ impl VisualPrimitivePort for FixtureVisualPort {
         _claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         let mut state = self.state.lock().unwrap();
+        assert!(
+            state.window_aside,
+            "the host's own window can take the touch"
+        );
         if state.stale_interaction {
             return Err(ExecutionFailure {
                 error: DomainError::new(ErrorCode::StaleReference, "scene proof changed"),
@@ -384,6 +394,12 @@ impl VisualPrimitivePort for FixtureVisualPort {
         }
         state.interactions.push(request);
         Ok(())
+    }
+
+    fn step_aside(&self, aside: bool) {
+        let mut state = self.state.lock().unwrap();
+        assert_ne!(state.window_aside, aside);
+        state.window_aside = aside;
     }
 
     fn second_screen(
@@ -1665,7 +1681,7 @@ async fn i8_vis_waiting_for_a_user_who_does_nothing_ends() {
             &available,
             340 + step,
             call(serde_json::json!({"operation":"wait"})),
-            NOW_MS + u64::from(step),
+            NOW_MS + step,
         )
         .await;
         assert_eq!(waited["result"]["handoff"], "with_user", "{waited}");
@@ -1859,6 +1875,63 @@ async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
     )
     .await;
     assert_eq!(fresh["outcome"], "success", "{fresh}");
+}
+
+#[tokio::test]
+async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
+    let capabilities = FakeCapabilities::new(capability(
+        CapabilityState::Unavailable,
+        CapabilityState::Available,
+    ));
+    let artifacts = FakeArtifacts::default();
+    let primitives = FixtureVisualPort::default();
+    let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
+        .with_primitives(primitives.clone());
+    let host = FakeHostControl::new(RecoveryProof::Clean);
+    let core = RuntimeCore::new(
+        FakePersistence::default(),
+        artifacts,
+        CompositeExecutionSurface::new(NoFilesystem).with_visual(visual),
+        capabilities,
+        host.clone(),
+    );
+    let tasks = || serde_json::json!({"tool":"task_control","action":"list","input":{}});
+    let reason = |answer: &serde_json::Value| answer["error"]["details"]["reason"].clone();
+
+    // The App's own requests and work elsewhere put up nothing.
+    submit(&core, 520, observe_payload(), NOW_MS).await;
+    submit_as(&core, Some("a"), 521, tasks(), NOW_MS).await;
+    assert!(host.main_screen_notices().is_empty());
+
+    let observed = submit_as(&core, Some("a"), 522, observe_payload(), NOW_MS + 1).await;
+    assert!(!primitives.state.lock().unwrap().window_aside);
+    let notices = host.main_screen_notices();
+    assert_eq!(notices.len(), 1, "{observed}");
+    assert_eq!(notices[0].agent.as_deref(), Some("Gemini"));
+    assert!(!notices[0].renewal);
+
+    // It reaches a sequence under way, and every tool after that.
+    let tap = serde_json::json!({
+        "operation": "tap", "target": "node",
+        "node_ref": observed["result"]["nodes"][0]["node_ref"],
+    });
+    let steps = sequence(serde_json::json!([tap, tap, tap]));
+    let (stopped, ()) = tokio::join!(submit_as(&core, Some("a"), 523, steps, NOW_MS + 2), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        runtime::stop_main_screen_agent(&core).unwrap();
+    });
+    assert_eq!(
+        reason(&stopped),
+        "stopped by the user on the phone",
+        "{stopped}"
+    );
+    let next = submit_as(&core, Some("a"), 524, tasks(), NOW_MS + 3).await;
+    assert_eq!(reason(&next), "stopped by the user on the phone", "{next}");
+    let other = submit_as(&core, Some("b"), 525, tasks(), NOW_MS + 4).await;
+    assert_eq!(other["outcome"], "success", "{other}");
+    let later = submit_as(&core, Some("a"), 526, observe_payload(), NOW_MS + 60_000).await;
+    assert_eq!(later["outcome"], "success", "{later}");
+    assert_eq!(host.main_screen_notices().len(), 2);
 }
 
 #[tokio::test]

@@ -1437,6 +1437,7 @@ async fn i8_net_g04_capture_task_lifecycle_has_one_owner() {
     let other = host
         .core
         .admit_task(TaskAdmission {
+            agent: None,
             request_id: request_id(0x404),
             payload_sha256: "0".repeat(64),
             task_id: uuid(0x8600_0000, 1),

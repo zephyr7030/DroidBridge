@@ -175,11 +175,12 @@ class DroidBridgeService : Service() {
             return this@DroidBridgeService.remoteSettings.settings()
         }
 
-        override fun configureRemote(transport: String?, publicUrl: String?): String {
+        override fun configureRemote(transport: String?, publicUrl: String?, deviceName: String?): String {
             verifyCaller()
             return this@DroidBridgeService.remoteSettings.configure(
                 requireNotNull(transport),
                 publicUrl.orEmpty(),
+                deviceName.orEmpty(),
                 ::setRemoteForeground,
             )
         }

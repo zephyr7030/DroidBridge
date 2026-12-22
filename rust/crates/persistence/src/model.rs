@@ -177,6 +177,8 @@ pub struct StoredTask {
     /// Present exactly for a Task admitted by one public request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub task_id: TaskId,
     pub execution_id: ExecutionId,
     pub state: TaskState,
@@ -534,6 +536,7 @@ impl StoredTask {
             (Some(request_id), Some(executor), Some(route), Some(payload), None) if !container => {
                 TaskOrigin::Request {
                     request_id,
+                    agent: self.agent,
                     executor,
                     route: route.into(),
                     payload: Box::new(payload),
@@ -875,6 +878,10 @@ impl From<&TaskRecord> for StoredTask {
     fn from(value: &TaskRecord) -> Self {
         Self {
             request_id: value.request_id().cloned(),
+            agent: match &value.origin {
+                TaskOrigin::Request { agent, .. } => agent.clone(),
+                TaskOrigin::AutomationExecution { .. } => None,
+            },
             task_id: value.task_id.clone(),
             execution_id: value.execution_id.clone(),
             state: value.state(),

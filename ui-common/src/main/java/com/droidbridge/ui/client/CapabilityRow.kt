@@ -26,6 +26,9 @@ enum class CapabilityRowState {
     NotInstalled,
     CompatRequired,
     UpdateRequired,
+    /** The update is installed and takes effect when the phone restarts. */
+    RestartToUpdate,
+    Updating,
     NotRunning,
     NotAuthorized,
     Connecting,
@@ -83,7 +86,11 @@ val settledCapabilityStates = setOf(
 )
 
 /** A row in one of these states is still being determined; it asks for nothing yet and is not done. */
-val checkingCapabilityStates = setOf(CapabilityRowState.Starting, CapabilityRowState.Connecting)
+val checkingCapabilityStates = setOf(
+    CapabilityRowState.Starting,
+    CapabilityRowState.Connecting,
+    CapabilityRowState.Updating,
+)
 
 /** The rows that are not in order, whether or not this page offers the step that would settle them. */
 fun List<CapabilityRow>.pending(): List<CapabilityRow> =

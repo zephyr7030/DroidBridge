@@ -60,6 +60,12 @@ where
         contract::PublicPayload::TaskControl { call } => core
             .handle_task_control(call, ended_at, now_ms)
             .await
+            .and_then(|mut answer| {
+                if request.caller.is_none() {
+                    core.describe_tasks(&mut answer)?;
+                }
+                Ok(answer)
+            })
             .map_err(ToolFailure::from),
         // The static ToolCatalog is read-only and stays served behind the admission barrier.
         contract::PublicPayload::Context {
@@ -75,6 +81,7 @@ where
             crate::handle_filesystem_public(
                 core,
                 request_id.clone(),
+                request.agent,
                 payload_sha256,
                 call,
                 ended_at,
@@ -91,6 +98,7 @@ where
             crate::handle_command_public(
                 core,
                 request_id.clone(),
+                request.agent,
                 payload_sha256,
                 call,
                 ended_at,
@@ -107,6 +115,7 @@ where
             crate::handle_network_public(
                 core,
                 request_id.clone(),
+                request.agent,
                 payload_sha256,
                 call,
                 ended_at,

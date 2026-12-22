@@ -39,6 +39,8 @@ const TASK_HISTORY_RETENTION_MS: u64 = 7 * 86_400_000;
 #[derive(Clone, Debug)]
 pub struct TaskAdmission {
     pub request_id: RequestId,
+    /// Who asked for it, by the name the user knows; the App itself has none.
+    pub agent: Option<String>,
     pub payload_sha256: String,
     pub task_id: TaskId,
     pub execution_id: UuidV4,
@@ -308,6 +310,10 @@ where
 
     pub(crate) fn execution_port(&self) -> &E {
         self.executions.as_ref()
+    }
+
+    pub(crate) fn host_control(&self) -> &H {
+        self.host_control.as_ref()
     }
 
     pub(crate) fn capability_snapshot(&self) -> Result<CapabilitySnapshot, DomainError> {
@@ -641,6 +647,7 @@ where
             waiting_reason: None,
             origin: TaskOrigin::Request {
                 request_id: admission.request_id,
+                agent: admission.agent,
                 executor: ExecutorRecord::from(&executor),
                 route: admission.route,
                 payload: Box::new(admission.payload),
@@ -1046,6 +1053,42 @@ where
                 "Task-control result serialization failed",
             )
         })
+    }
+
+    /// Adds who asked for each Task in `answer` and what it works on. Only the App shows that: an
+    /// agent is not told about the commands of another.
+    pub(crate) fn describe_tasks(&self, answer: &mut serde_json::Value) -> Result<(), DomainError> {
+        let state = self.persistence.read()?;
+        let rows = match answer.get_mut("tasks") {
+            Some(serde_json::Value::Array(rows)) => rows.iter_mut().collect(),
+            _ => vec![answer],
+        };
+        for row in rows {
+            let Some(task) = state
+                .tasks
+                .iter()
+                .find(|task| row["task_id"] == task.task_id.as_str())
+            else {
+                continue;
+            };
+            let (agent, subject) = match &task.origin {
+                TaskOrigin::Request { agent, payload, .. } => (agent.clone(), payload.subject()),
+                TaskOrigin::AutomationExecution { automation_id, .. } => (
+                    None,
+                    state
+                        .automations
+                        .iter()
+                        .find(|record| record.automation.automation_id == *automation_id)
+                        .map(|record| record.automation.name.clone()),
+                ),
+            };
+            for (field, value) in [("agent", agent), ("subject", subject)] {
+                if let Some(value) = value {
+                    row[field] = value.into();
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn get_task(

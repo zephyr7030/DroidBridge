@@ -12,18 +12,25 @@ data class HomeTasks(val activeCount: Int, val rows: List<TaskSummary>)
 /** An agent a live connection serves; the declaration order is the display order. */
 enum class ConnectedAgent { LocalMcp, ChatGpt, RemoteAccess }
 
+/** Whether an agent uses a connection: [Waiting] is one that runs while no agent is known to use it. */
+enum class ConnectionUse { Off, Waiting, InUse }
+
 /**
- * What the one agent-connection entry states: every agent currently connected, or, with none
- * connected, whether that is known or a read failed.
+ * What the one agent-connection entry states: every connection an agent uses, those that wait for
+ * one, or, with neither, whether that is known or a read failed.
  */
-data class AgentConnectionSummary(val connected: List<ConnectedAgent>, val unreadable: Boolean)
+data class AgentConnectionSummary(
+    val connected: List<ConnectedAgent>,
+    val unreadable: Boolean,
+    val waiting: List<ConnectedAgent> = emptyList(),
+)
 
 /**
  * What Home's status card says once the Runtime is ready: whether an AI agent can use this phone
  * now. A running Runtime alone is not that, so the card never reads as usable while no agent is
  * connected, while something still needs the user, or while a fact it depends on is unread.
  */
-enum class HomeUsability { Usable, NoAgentConnected, NeedsAttention, Checking }
+enum class HomeUsability { Usable, WaitingForAgent, NoAgentConnected, NeedsAttention, Checking }
 
 /** The `ui.product.v1` Home update slot; UpdateManager owns `newer_version_available`. */
 data class HomeUpdateSlot(
@@ -60,17 +67,26 @@ object HomeProjection {
 
     /**
      * The one agent-connection entry: Local MCP, the ChatGPT tunnel and remote access are peers
-     * under it, so it names each one its last read found connected. Null is a read that failed or
-     * has not answered, which hides nothing the others answered.
+     * under it, so it names each one its last read found in use or waiting. Null is a read that
+     * failed or has not answered, which hides nothing the others answered.
      */
-    fun agentConnections(mcp: Boolean?, tunnel: Boolean?, remote: Boolean?): AgentConnectionSummary {
-        val connected = buildList {
-            if (mcp == true) add(ConnectedAgent.LocalMcp)
-            if (tunnel == true) add(ConnectedAgent.ChatGpt)
-            if (remote == true) add(ConnectedAgent.RemoteAccess)
-        }
-        val unread = mcp == null || tunnel == null || remote == null
-        return AgentConnectionSummary(connected, unreadable = unread && connected.isEmpty())
+    fun agentConnections(mcp: ConnectionUse?, tunnel: ConnectionUse?, remote: ConnectionUse?): AgentConnectionSummary {
+        val uses = mapOf(
+            ConnectedAgent.LocalMcp to mcp,
+            ConnectedAgent.ChatGpt to tunnel,
+            ConnectedAgent.RemoteAccess to remote,
+        )
+        val connected = uses.filterValues { it == ConnectionUse.InUse }.keys.toList()
+        val waiting = uses.filterValues { it == ConnectionUse.Waiting }.keys.toList()
+        val unread = uses.values.any { it == null }
+        return AgentConnectionSummary(connected, unreadable = unread && connected.isEmpty() && waiting.isEmpty(), waiting)
+    }
+
+    /** A connection that [running], and that an agent was approved for or has called through. */
+    fun use(running: Boolean, agentKnown: Boolean): ConnectionUse = when {
+        !running -> ConnectionUse.Off
+        agentKnown -> ConnectionUse.InUse
+        else -> ConnectionUse.Waiting
     }
 
     /**
@@ -79,9 +95,10 @@ object HomeProjection {
      * the phone.
      */
     fun usability(agents: AgentConnectionSummary, attention: Int, checking: Boolean): HomeUsability = when {
-        agents.connected.isEmpty() && !agents.unreadable -> HomeUsability.NoAgentConnected
+        agents.connected.isEmpty() && agents.waiting.isEmpty() && !agents.unreadable -> HomeUsability.NoAgentConnected
         attention > 0 -> HomeUsability.NeedsAttention
         agents.unreadable || checking -> HomeUsability.Checking
+        agents.connected.isEmpty() -> HomeUsability.WaitingForAgent
         else -> HomeUsability.Usable
     }
 

@@ -26,6 +26,7 @@ import android.os.DeadObjectException
 import android.os.PowerManager
 import android.os.SystemClock
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -40,6 +41,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.TrustedPresentationThresholds
+import androidx.annotation.StringRes
 import androidx.core.view.ViewCompat
 import com.droidbridge.ui.R
 import java.util.function.Consumer
@@ -52,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -130,8 +133,22 @@ object SecondScreenPlacement {
  * The user's view of the second screen: its live picture, or what the agent asks them to do while
  * they have its app. A tap switches the picture between two sizes; dragging moves the window, and
  * over an edge hides it to a tab. A light runs along its edge for as long as it is there.
+ *
+ * An agent on the main screen gets one of its own, a line that names it and carries Stop.
  */
-class SecondScreenWindow(private val context: Context, private val scope: CoroutineScope) {
+class SecondScreenWindow private constructor(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val notice: SecondScreenNotice?,
+    /** The accessibility service whose windows nothing covers or hides; null for an ordinary one. */
+    private val service: Context?,
+) {
+    constructor(context: Context, scope: CoroutineScope, notice: SecondScreenNotice) :
+        this(context, scope, notice, service = null)
+
+    constructor(context: Context, scope: CoroutineScope, service: Context?) :
+        this(context, scope, notice = null, service)
+
     interface Source {
         fun frame(afterFrame: Long): Bundle
         fun act(operation: String)
@@ -147,6 +164,9 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         /** [closes]: their Done closes the app instead of giving it back. */
         data class UserTurn(val message: String?, val closes: Boolean) : State
         data object Empty : State
+
+        /** The agent works on the main screen, which the user sees anyway. */
+        data class MainScreen(val agent: String?) : State
 
         companion object {
             /** Null when no second screen is open. */
@@ -171,9 +191,12 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
     }
 
     private val powerManager = context.getSystemService(PowerManager::class.java)
+    private val windowType =
+        if (service == null) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
     private val windowContext by lazy {
         val phone = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        context.createWindowContext(phone, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        (service ?: context).createWindowContext(phone, windowType, null)
     }
     private val windowManager by lazy { windowContext.getSystemService(WindowManager::class.java) }
 
@@ -189,12 +212,12 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
     @Volatile
     private var source: Source? = null
+    private var act: ((String) -> Unit)? = null
     private var latest = Answer(0, 0)
     private var shown: Shown? = null
     private var updates: Job? = null
     private var turnAt = 0L
     private var seen = false
-    private val notice = SecondScreenNotice(context) { source?.act("stop") }
 
     /**
      * Shows [state], or no window without one. An [answer] older than the one shown changes nothing.
@@ -208,16 +231,34 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             return@withContext
         }
         source = next
-        val view = shown ?: attach()
-        if (state is State.Working || !notice.shown) {
+        act = next::act
+        val view = shown ?: attach().also { updates = scope.launch(Dispatchers.Default) { follow(it) } }
+        if (notice != null && (state is State.Working || !notice.shown)) {
             val agent = (state as? State.Working)?.agent ?: string(R.string.second_screen_agent)
-            notice.show(string(R.string.second_screen_in_use, agent))
+            notice.show(string(R.string.second_screen_in_use, agent)) { source?.act("stop") }
         }
         if (view.render(state) && state is State.UserTurn) {
             turnAt = SystemClock.uptimeMillis()
             seen = false
         }
     }
+
+    /** Throws when Android refuses the window. */
+    suspend fun showMainScreen(agent: String?, stop: () -> Unit) = withContext(Dispatchers.Main) {
+        act = { stop() }
+        (shown ?: attach(R.string.agent_notice_channel)).render(State.MainScreen(agent))
+    }
+
+    /** Neither seen nor touched while it is aside. Returns once Android has applied that. */
+    suspend fun stepAside(aside: Boolean) {
+        val moved = withContext(Dispatchers.Main) { shown?.stepAside(aside) == true }
+        if (moved && aside) delay(ASIDE_MS)
+    }
+
+    /** Whether the user can see it, or null where Android cannot tell. */
+    suspend fun presented(): StateFlow<Boolean>? = withContext(Dispatchers.Main) { shown?.presented }
+
+    suspend fun close() = withContext(Dispatchers.Main) { remove() }
 
     /**
      * Whether the user has seen the latest [State.UserTurn], or null where Android cannot tell. An
@@ -248,7 +289,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
                 since == null || SystemClock.uptimeMillis() - since < APP_SWITCH_MS -> null
                 else -> false
             },
-            notice = notice.visible,
+            notice = notice?.visible == true,
         )
     }
 
@@ -267,6 +308,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
     private fun remove() {
         source = null
+        act = null
         updates?.cancel()
         updates = null
         shown?.let { view ->
@@ -274,14 +316,14 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             runCatching { windowManager.removeView(view) }
         }
         shown = null
-        notice.remove()
+        notice?.remove()
     }
 
-    private fun attach(): Shown {
+    private fun attach(@StringRes title: Int = R.string.second_screen_title): Shown {
         val next = Shown()
+        next.params.title = string(title)
         windowManager.addView(next, next.params)
         shown = next
-        updates = scope.launch(Dispatchers.Default) { follow(next) }
         return next
     }
 
@@ -375,6 +417,20 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             )
         }
 
+        private val mainWorker = text(WORKER_SP).apply {
+            gravity = Gravity.CENTER
+            setSingleLine()
+            setPadding(dp(WORKER_SIDE_DP), dp(6), dp(WORKER_SIDE_DP), 0)
+        }
+        private val main = LinearLayout(windowContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(mainWorker, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            val stop = choice(R.string.second_screen_stop, "stop", FAINT, WORKER_SP)
+            val words = stop.paint.measureText(stop.text.toString()) + stop.paddingLeft + stop.paddingRight
+            addView(stop, LinearLayout.LayoutParams(maxOf(words.roundToInt() + 1, dp(TOUCH_DP)), dp(TOUCH_DP)))
+        }
+
         private val tab = ImageView(windowContext).apply {
             setImageResource(R.drawable.ic_chevron_right)
             scaleType = ImageView.ScaleType.CENTER
@@ -387,7 +443,7 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
@@ -396,7 +452,6 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             y = dp(TOP_DP)
             fitInsetsTypes = 0
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            title = string(R.string.second_screen_title)
             // Otherwise the system animates each of the steps this window is moved by.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) setCanPlayMoveAnimation(false)
         }
@@ -434,8 +489,9 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
             clipToOutline = true
             addView(live)
             addView(turn, LayoutParams(dp(TURN_WIDTH_DP), LayoutParams.WRAP_CONTENT))
+            addView(main, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             addView(tab, LayoutParams(dp(TAB_WIDTH_DP), dp(TAB_HEIGHT_DP)))
-            for (view in listOf(picture, request)) {
+            for (view in listOf(picture, request, mainWorker)) {
                 ViewCompat.addAccessibilityAction(view, string(R.string.second_screen_hide)) { _, _ ->
                     leave()
                     true
@@ -484,9 +540,35 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
                     entering = hidden || leaving
                 }
                 State.Empty -> request.text = string(R.string.second_screen_empty)
+                is State.MainScreen -> {
+                    val name = next.agent ?: string(R.string.second_screen_agent)
+                    val room = dp(MAIN_WORKER_DP).toFloat()
+                    val shown = TextUtils.ellipsize(name, mainWorker.paint, room, TextUtils.TruncateAt.END)
+                    mainWorker.text = string(R.string.second_screen_working, shown)
+                }
             }
             done.visibility = if (next is State.UserTurn) VISIBLE else GONE
             if (entering) enter() else arrange()
+            return true
+        }
+
+        private val comeBack = Runnable {
+            params.alpha = 1f
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            update()
+        }
+
+        /**
+         * Returns whether it was in the way. It comes back a little later, so that it stays away
+         * between the steps of one action, and in any case when nobody calls it back.
+         */
+        fun stepAside(aside: Boolean): Boolean {
+            removeCallbacks(comeBack)
+            postDelayed(comeBack, if (aside) LONGEST_ASIDE_MS else COME_BACK_MS)
+            if (!aside || params.alpha == 0f) return false
+            params.alpha = 0f
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            update()
             return true
         }
 
@@ -574,7 +656,8 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
         private fun arrange() {
             live.visibility = if (!hidden && state is State.Working) VISIBLE else GONE
-            turn.visibility = if (!hidden && state !is State.Working) VISIBLE else GONE
+            turn.visibility = if (!hidden && (state is State.UserTurn || state == State.Empty)) VISIBLE else GONE
+            main.visibility = if (!hidden && state is State.MainScreen) VISIBLE else GONE
             tab.visibility = if (hidden) VISIBLE else GONE
             tab.rotation = if (side == SecondScreenPlacement.Side.RIGHT) 180f else 0f
             update()
@@ -724,20 +807,25 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
 
     private fun row(vararg buttons: TextView) = LinearLayout(windowContext).apply {
         for (button in buttons) {
-            addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+            val words = button.paint.measureText(button.text.toString()) + button.paddingLeft + button.paddingRight
+            val share = maxOf(words, dp(TOUCH_DP).toFloat())
+            addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, share))
         }
     }
 
-    private fun choice(name: Int, operation: String, fill: Int) = text(NOTE_SP).apply {
+    private fun choice(name: Int, operation: String, fill: Int, size: Float = NOTE_SP) = text(size).apply {
         text = string(name)
         gravity = Gravity.CENTER
         minHeight = dp(TOUCH_DP)
         if (fill == Color.WHITE) setTextColor(SURFACE)
         background = pressable(rounded(fill, TOUCH_DP / 2), CHOICE_INSET_DP)
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setPadding(dp(CHOICE_SIDE_DP), dp(8), dp(CHOICE_SIDE_DP), dp(8))
+        // Large text or a long name shrinks to one line instead of breaking.
+        maxLines = 1
+        setAutoSizeTextTypeUniformWithConfiguration(CHOICE_MIN_SP, size.toInt(), 1, TypedValue.COMPLEX_UNIT_SP)
         setOnClickListener {
             seen = true
-            source?.act(operation)
+            act?.invoke(operation)
         }
     }
 
@@ -768,12 +856,14 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         const val CORNER_DP = 16
         const val TOUCH_DP = 48
         const val CHOICE_INSET_DP = 6
+        const val CHOICE_SIDE_DP = CHOICE_INSET_DP + 4
         const val TURN_WIDTH_DP = 248
         const val TAB_WIDTH_DP = 32
         const val TAB_HEIGHT_DP = 72
         const val AT_EDGE_DP = 12
         const val TOP_DP = 96
         const val NOTE_SP = 13f
+        const val CHOICE_MIN_SP = 7
         const val WORKER_SP = 11f
         const val WORKER_SIDE_DP = 10
         const val REQUEST_SP = 15f
@@ -785,6 +875,12 @@ class SecondScreenWindow(private val context: Context, private val scope: Corout
         const val ENTER_MS = 240L
         val ENTERING = PathInterpolator(0f, 0f, 0.2f, 1f)
         const val APP_SWITCH_MS = 800L
+        const val MAIN_WORKER_DP = 88
+
+        /** A few frames: Android puts a window's new state in force after the call that set it. */
+        const val ASIDE_MS = 60L
+        const val COME_BACK_MS = 500L
+        const val LONGEST_ASIDE_MS = 30_000L
         const val POLL_MS = 200L
         const val REFRESH_POLLS = 5
         const val DARK_POLL_MS = 2_000L

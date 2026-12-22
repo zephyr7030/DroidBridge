@@ -1,0 +1,143 @@
+//! A module version the root manager has staged for the next boot. The managers replace the module
+//! directory as a whole at boot; doing exactly that while Android runs puts the version to work at
+//! once, because this module carries nothing that is mounted or read only at boot.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+/// What the new version cannot start without.
+const REQUIRED: [&str; 3] = [
+    "service.sh",
+    "bin/droidbridge-supervisor",
+    "bin/droidbridged",
+];
+
+/// Set for a daemon whose supervisor could not apply a staged version.
+pub const UPDATE_AT_BOOT: &str = "DROIDBRIDGE_UPDATE_AT_BOOT";
+
+pub struct StagedModule {
+    live: PathBuf,
+    staged: PathBuf,
+}
+
+/// Changes for as long as an installer still writes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedIdentity([SystemTime; 3]);
+
+impl StagedModule {
+    /// [live] is the module directory in use, `<root>/modules/<id>`.
+    pub fn of(live: &Path) -> Option<Self> {
+        Some(Self {
+            staged: live
+                .parent()?
+                .with_file_name("modules_update")
+                .join(live.file_name()?),
+            live: live.to_path_buf(),
+        })
+    }
+
+    /// Whether the manager announced a new version, which also replaced the live `module.prop`.
+    pub fn announced(live: &Path) -> bool {
+        live.join("update").exists()
+    }
+
+    /// The staged version, unless the user has since turned the module off or removed it.
+    pub fn identity(&self) -> Option<StagedIdentity> {
+        if self.live.join("disable").exists() || self.live.join("remove").exists() {
+            return None;
+        }
+        let modified = |path: PathBuf| fs::metadata(path).and_then(|entry| entry.modified()).ok();
+        Some(StagedIdentity([
+            modified(self.live.join("update"))?,
+            modified(self.staged.clone())?,
+            modified(self.staged.join("module.prop"))?,
+        ]))
+    }
+
+    /// Puts the staged version in the place of the live one, which passes through [replaced] and is
+    /// deleted there. After an error the live version is back in its place and the staged one still
+    /// waits for the next boot.
+    pub fn apply(&self, replaced: &Path) -> io::Result<()> {
+        for file in REQUIRED {
+            if !self.staged.join(file).is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("the staged module has no {file}"),
+                ));
+            }
+        }
+        if replaced.exists() {
+            fs::remove_dir_all(replaced)?;
+        }
+        fs::rename(&self.live, replaced)?;
+        if let Err(error) = fs::rename(&self.staged, &self.live) {
+            fs::rename(replaced, &self.live)?;
+            return Err(error);
+        }
+        // What cannot be deleted now goes with the next update.
+        let _ = fs::remove_dir_all(replaced);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(label: &str) -> (PathBuf, PathBuf, StagedModule) {
+        let root =
+            std::env::temp_dir().join(format!("droidbridge-staged-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let live = root.join("modules/droidbridge");
+        for (directory, version) in [
+            (&live, "old"),
+            (&root.join("modules_update/droidbridge"), "new"),
+        ] {
+            fs::create_dir_all(directory.join("bin")).unwrap();
+            for file in REQUIRED.iter().chain(&["module.prop"]) {
+                fs::write(directory.join(file), version).unwrap();
+            }
+        }
+        fs::write(live.join("update"), "").unwrap();
+        let staged = StagedModule::of(&live).unwrap();
+        (root, live, staged)
+    }
+
+    #[test]
+    fn a_staged_version_takes_the_place_of_the_live_one() {
+        let (root, live, staged) = module("applied");
+        let replaced = root.join("replaced");
+        fs::create_dir_all(replaced.join("left over")).unwrap();
+        assert!(StagedModule::announced(&live) && staged.identity().is_some());
+
+        staged.apply(&replaced).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(live.join("bin/droidbridged")).unwrap(),
+            "new"
+        );
+        assert!(!StagedModule::announced(&live) && staged.identity().is_none());
+        assert!(!replaced.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_incomplete_or_unwanted_version_leaves_the_live_one_alone() {
+        let (root, live, staged) = module("kept");
+        fs::write(live.join("disable"), "").unwrap();
+        assert_eq!(staged.identity(), None);
+        fs::remove_file(live.join("disable")).unwrap();
+
+        fs::remove_file(root.join("modules_update/droidbridge/bin/droidbridged")).unwrap();
+        assert!(staged.apply(&root.join("replaced")).is_err());
+        assert_eq!(
+            fs::read_to_string(live.join("bin/droidbridged")).unwrap(),
+            "old"
+        );
+        assert!(staged.identity().is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

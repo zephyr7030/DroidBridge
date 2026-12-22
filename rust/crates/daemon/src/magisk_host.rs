@@ -123,6 +123,10 @@ impl HostSubmitter {
         .await)
     }
 
+    pub(crate) fn stop_main_screen_agent(&self) -> Result<(), DomainError> {
+        runtime::stop_main_screen_agent(&self.core)
+    }
+
     /// Submits one public envelope from a thread outside this host's reactor.
     pub(crate) fn submit_blocking(&self, encoded: Vec<u8>) -> Result<Vec<u8>, DomainError> {
         let submitter = self.clone();
@@ -354,6 +358,7 @@ impl MagiskHost {
             lease: Arc::clone(&lease),
             cleanup_watch: cleanup_watch.clone(),
             capabilities: capabilities.clone(),
+            frontend_package: identity.frontend_package,
             recovery_proof: if recovery.guards_are_clean() {
                 RecoveryProof::Clean
             } else {
@@ -720,7 +725,13 @@ pub(crate) fn observe_module(
         stable_present: stable.is_dir() && !stable.join("remove").exists(),
         debug_present: debug.is_dir() && !debug.join("remove").exists(),
         enabled: !module_root.join("disable").exists() && !module_root.join("remove").exists(),
-        module_version_code: property,
+        // A staged update has already replaced `module.prop`; the rest of the module is this
+        // daemon's own until the update is applied.
+        module_version_code: if persistence::StagedModule::announced(module_root) {
+            VERSION_CODE
+        } else {
+            property
+        },
         daemon_version_code: VERSION_CODE,
     })
 }
@@ -1082,6 +1093,7 @@ struct MagiskHostControl {
     recovery_proof: RecoveryProof,
     cleanup_watch: CleanupWatch,
     capabilities: ApkCapabilityPort,
+    frontend_package: &'static str,
 }
 
 impl HostControlPort for MagiskHostControl {
@@ -1145,6 +1157,10 @@ impl HostControlPort for MagiskHostControl {
         {
             eprintln!("droidbridged: cannot restore readiness: {:?}", failed.code);
         }
+    }
+
+    fn agent_on_main_screen(&self, notice: runtime::MainScreenNotice) {
+        crate::frontend::show_main_screen_notice(self.frontend_package, notice);
     }
 }
 

@@ -44,6 +44,7 @@ pub use core::*;
 pub use execution::*;
 pub use filesystem::*;
 pub use ingress::{ToolFailure, submit_public};
+pub use user_stop::stop_main_screen_agent;
 pub use mcp::*;
 pub use mcp_listener::McpListener;
 pub use network::*;

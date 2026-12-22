@@ -1,6 +1,7 @@
 package com.droidbridge.root
 
 import android.app.Application
+import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.ui.diagnostics.DiagnosticsExporter
 import com.droidbridge.ui.product.about.LicenseEntry
 import com.droidbridge.ui.product.about.ProductInfo
@@ -17,7 +18,7 @@ class RootApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
-        graph.connection.start()
+        graph.connection.start(graph.mainScreenNotice)
     }
 }
 
@@ -28,6 +29,10 @@ class AppGraph(application: Application) {
         packageName = application.packageName,
         socketName = "droidbridge.${application.packageName}.u0.v1",
     )
+    val mainScreenNotice =
+        MainScreenNotice(
+            application, MainScreenStopReceiver::class.java, announce = connection::announceMainScreenWindow,
+        )
     val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
     val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
 

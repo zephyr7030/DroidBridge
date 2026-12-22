@@ -8,6 +8,7 @@ mod locking;
 mod model;
 mod recovery;
 mod runtime_port;
+mod staged_module;
 
 pub use artifact::*;
 pub use atomic::*;
@@ -17,3 +18,4 @@ pub use locking::*;
 pub use model::*;
 pub use recovery::*;
 pub use runtime_port::*;
+pub use staged_module::*;

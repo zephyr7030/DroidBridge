@@ -162,8 +162,8 @@ class DroidBridgeClient(
     override suspend fun remoteSettings(): String = mcpCall(IDroidBridgeRuntime::getRemoteSettings)
 
     /** This edition does not offer Cloudflare, the only transport with a [token]. */
-    override suspend fun configureRemote(publicUrl: String, transport: String, token: String): String =
-        mcpCall { it.configureRemote(transport, publicUrl) }
+    override suspend fun configureRemote(publicUrl: String, transport: String, token: String, deviceName: String): String =
+        mcpCall { it.configureRemote(transport, publicUrl, deviceName) }
 
     override suspend fun pairRemote(): String = mcpCall(IDroidBridgeRuntime::pairRemote)
 

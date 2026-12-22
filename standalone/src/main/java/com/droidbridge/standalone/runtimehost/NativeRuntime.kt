@@ -22,6 +22,7 @@ internal object NativeRuntime {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
+        deviceName: String,
     ): String?
     external fun nativeRemotePair(
         baseDir: String,
@@ -98,6 +99,7 @@ internal object NativeRuntime {
         transport: String,
     ): Boolean
     external fun nativeAutomationWake(): Boolean
+    external fun nativeStopMainScreenAgent(): Boolean
     external fun nativeProbeAppGuard(guardPath: String): Boolean
     external fun nativePrepareShizukuGuardProof(executionId: String): Int
     external fun nativeSettleShizukuGuardProof(executionId: String): String

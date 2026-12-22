@@ -259,6 +259,15 @@ where
         }
     }
 
+    fn step_aside(&self, aside: bool) {
+        if let Err(error) = crate::move_main_screen_notice(aside) {
+            eprintln!(
+                "DroidBridge: main screen notice did not move: {:?} {}",
+                error.code, error.reason
+            );
+        }
+    }
+
     fn second_screen(
         &self,
         execution: &AdmittedExecution,

@@ -1,6 +1,7 @@
 package com.droidbridge.standalone.execution.android
 
 import android.os.ParcelFileDescriptor
+import com.droidbridge.secondscreen.MainScreenNotice
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -12,6 +13,9 @@ internal object NativeAndroidExecutionDispatcher {
     private var taskActivityHost: Pair<String, Long>? = null
     private var taskActivityRevision = -1L
     private var activeTaskCount = 0L
+
+    @Volatile
+    private var mainScreenNotice: MainScreenNotice? = null
 
     fun install(value: AndroidExecutionRegistry) {
         check(registry.compareAndSet(null, value) || registry.get() === value)
@@ -43,6 +47,20 @@ internal object NativeAndroidExecutionDispatcher {
         if (!hostChanged && activeTasks == activeTaskCount) return
         activeTaskCount = activeTasks
         taskActivitySink?.invoke(activeTasks)
+    }
+
+    fun installMainScreenNotice(value: MainScreenNotice) {
+        mainScreenNotice = value
+    }
+
+    @JvmStatic
+    fun agentOnMainScreen(agent: String?, renewal: Boolean, lifetimeMillis: Long) {
+        mainScreenNotice?.showSoon(agent, renewal, lifetimeMillis)
+    }
+
+    @JvmStatic
+    fun stepAside(aside: Boolean) {
+        mainScreenNotice?.let { runBlocking { it.stepAside(aside) } }
     }
 
     @JvmStatic

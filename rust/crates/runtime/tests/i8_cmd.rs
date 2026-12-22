@@ -1106,6 +1106,7 @@ async fn i8_cmd_g04_cleanup_uncertainty_is_explicit_for_sync_and_task_results() 
     let (core, executions) = make_core();
     let task_id = uuid(0x8700_0000, 3);
     core.admit_task(TaskAdmission {
+        agent: None,
         request_id: uuid(0x8700_0000, 4),
         payload_sha256: "22".repeat(32),
         task_id: task_id.clone(),

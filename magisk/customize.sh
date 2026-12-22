@@ -32,3 +32,14 @@ if [ -f "$MODPATH/frontend.apk" ]; then
         ui_print "- The app will be installed after the next boot"
     fi
 fi
+
+# A running DroidBridge from 0.8.5 (8005) on replaces itself once this installer is done; an older one
+# turns itself off until the restart. The live module.prop is still the old version's here.
+if [ "$BOOTMODE" = "true" ] && pidof droidbridge-supervisor >/dev/null; then
+    running=$(sed -n 's/^versionCode=//p' "/data/adb/modules/$(basename "$MODPATH")/module.prop")
+    if [ "${running:-0}" -ge 8005 ]; then
+        ui_print "- DroidBridge changes to this version by itself. Restart only if the app asks for it"
+    else
+        ui_print "- Restart the phone to finish the update"
+    fi
+fi

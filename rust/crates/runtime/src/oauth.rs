@@ -160,7 +160,76 @@ enum PairingNotice {
     Locked,
 }
 
+/// Why an agent that asked for an authorization, or for a new token of one, got none. The agent
+/// decides whether it shows the reason, so the owner sees the last one on the phone too.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthFailure {
+    OtherAddress,
+    CodeUnknown,
+    CodeExpired,
+    RedirectMismatch,
+    VerifierMismatch,
+    OtherClient,
+    RefreshReused,
+    RefreshUnknown,
+    RefreshExpired,
+    NotSaved,
+}
+
+impl AuthFailure {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::OtherAddress => "other_address",
+            Self::CodeUnknown => "code_unknown",
+            Self::CodeExpired => "code_expired",
+            Self::RedirectMismatch => "redirect_mismatch",
+            Self::VerifierMismatch => "verifier_mismatch",
+            Self::OtherClient => "other_client",
+            Self::RefreshReused => "refresh_reused",
+            Self::RefreshUnknown => "refresh_unknown",
+            Self::RefreshExpired => "refresh_expired",
+            Self::NotSaved => "not_saved",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::OtherAddress => {
+                "resource is not this phone's address; add the connection again with the address DroidBridge shows"
+            }
+            Self::CodeUnknown => "the code is unknown or was already used; connect again",
+            Self::CodeExpired => "the code expired, it is valid for 60 seconds; connect again",
+            Self::RedirectMismatch => {
+                "redirect_uri is not the one the authorization was requested with"
+            }
+            Self::VerifierMismatch => {
+                "code_verifier does not match the code_challenge the authorization was requested with"
+            }
+            Self::OtherClient => "it was issued to another client_id; connect again",
+            Self::RefreshReused => {
+                "the refresh token was already used, so its authorization was revoked; connect again"
+            }
+            Self::RefreshUnknown => {
+                "the refresh token is unknown, its authorization may have been revoked; connect again"
+            }
+            Self::RefreshExpired => {
+                "the refresh token expired after 30 days without use; connect again"
+            }
+            Self::NotSaved => "the grant could not be saved on the phone",
+        }
+    }
+
+    fn error(self) -> (u16, &'static str) {
+        match self {
+            Self::OtherAddress => (400, "invalid_target"),
+            Self::NotSaved => (500, "server_error"),
+            _ => (400, "invalid_grant"),
+        }
+    }
+}
+
 struct Inner {
+    last_failure: Option<(AuthFailure, u64)>,
     records: OAuthRecords,
     pending_clients: VecDeque<OAuthClient>,
     authorizations: HashMap<String, PendingAuthorization>,
@@ -213,6 +282,7 @@ impl OAuthServer {
             authority,
             persistence,
             inner: Mutex::new(Inner {
+                last_failure: None,
                 records,
                 pending_clients: VecDeque::new(),
                 authorizations: HashMap::new(),
@@ -293,6 +363,11 @@ impl OAuthServer {
             inner.pairing = None;
         }
         inner.pairing.as_ref().map(|pairing| pairing.expires_ms)
+    }
+
+    /// The last refused authorization and when it was, until an agent is authorized.
+    pub fn last_failure(&self) -> Option<(AuthFailure, u64)> {
+        self.lock().last_failure
     }
 
     /// The approved clients, one entry each, newest approval first.
@@ -565,24 +640,43 @@ impl OAuthServer {
             }
         };
         let state = param("state").map(str::to_owned);
-        let refuse = |error: &str, state: Option<&str>| {
-            self.redirect(&redirect_uri, &[("error", error)], state)
+        let refuse = |error: &str, description: &str, state: Option<&str>| {
+            self.redirect(
+                &redirect_uri,
+                &[("error", error), ("error_description", description)],
+                state,
+            )
         };
         if state
             .as_ref()
             .is_some_and(|state| state.len() > MAX_STATE_CHARS)
         {
-            return refuse("invalid_request", None);
+            return refuse("invalid_request", "state is too long", None);
         }
         if param("response_type") != Some("code") {
-            return refuse("unsupported_response_type", state.as_deref());
+            return refuse(
+                "unsupported_response_type",
+                "response_type must be code",
+                state.as_deref(),
+            );
         }
         let challenge = match (param("code_challenge"), param("code_challenge_method")) {
             (Some(challenge), Some("S256")) if is_code_challenge(challenge) => challenge.to_owned(),
-            _ => return refuse("invalid_request", state.as_deref()),
+            _ => {
+                return refuse(
+                    "invalid_request",
+                    "a code_challenge with the method S256 is required",
+                    state.as_deref(),
+                );
+            }
         };
         if param("resource").is_some_and(|resource| resource != self.resource()) {
-            return refuse("invalid_target", state.as_deref());
+            inner.last_failure = Some((AuthFailure::OtherAddress, now));
+            return refuse(
+                "invalid_target",
+                AuthFailure::OtherAddress.description(),
+                state.as_deref(),
+            );
         }
         inner
             .authorizations
@@ -714,8 +808,13 @@ impl OAuthServer {
             return oauth_error(400, "invalid_request", "the body is not a form");
         };
         let param = |name: &str| params.get(name).map(String::as_str);
+        let refuse = |inner: &mut Inner, failure: AuthFailure| {
+            inner.last_failure = Some((failure, now));
+            let (status, error) = failure.error();
+            oauth_error(status, error, failure.description())
+        };
         if param("resource").is_some_and(|resource| resource != self.resource()) {
-            return oauth_error(400, "invalid_target", "the resource is not this server");
+            return refuse(&mut self.lock(), AuthFailure::OtherAddress);
         }
         let Some(client_id) = param("client_id") else {
             return oauth_error(400, "invalid_client", "client_id is required");
@@ -731,21 +830,23 @@ impl OAuthServer {
                     );
                 };
                 let Some(issued) = inner.codes.remove(&token_hash(code)) else {
-                    return oauth_error(400, "invalid_grant", "the code is unknown or was used");
+                    return refuse(&mut inner, AuthFailure::CodeUnknown);
                 };
-                let redirect_matches = param("redirect_uri")
-                    .is_none_or(|redirect_uri| redirect_uri == issued.redirect_uri);
-                if issued.expires_ms <= now
-                    || issued.client_id != client_id
-                    || !redirect_matches
-                    || !is_code_verifier(verifier)
+                let mismatch = if issued.client_id != client_id {
+                    Some(AuthFailure::OtherClient)
+                } else if issued.expires_ms <= now {
+                    Some(AuthFailure::CodeExpired)
+                } else if param("redirect_uri").is_some_and(|uri| uri != issued.redirect_uri) {
+                    Some(AuthFailure::RedirectMismatch)
+                } else if !is_code_verifier(verifier)
                     || !constant_eq(&pkce_challenge(verifier), &issued.code_challenge)
                 {
-                    return oauth_error(
-                        400,
-                        "invalid_grant",
-                        "the code does not match this request",
-                    );
+                    Some(AuthFailure::VerifierMismatch)
+                } else {
+                    None
+                };
+                if let Some(failure) = mismatch {
+                    return refuse(&mut inner, failure);
                 }
                 let Some(client) = Self::client(&inner, client_id) else {
                     return oauth_error(400, "invalid_client", "the client is unknown");
@@ -762,8 +863,9 @@ impl OAuthServer {
                 records.grants.push(grant);
                 evict_oldest_grants(&mut records);
                 if self.persistence.commit(&records).is_err() {
-                    return oauth_error(500, "server_error", "the grant could not be saved");
+                    return refuse(&mut inner, AuthFailure::NotSaved);
                 }
+                inner.last_failure = None;
                 inner
                     .pending_clients
                     .retain(|pending| pending.client_id != client.client_id);
@@ -800,29 +902,21 @@ impl OAuthServer {
                     if self.persistence.commit(&records).is_ok() {
                         inner.records = records;
                     }
-                    return oauth_error(400, "invalid_grant", "the refresh token was already used");
+                    return refuse(&mut inner, AuthFailure::RefreshReused);
                 }
-                let Some(index) = replaced
-                    .or_else(|| {
-                        records
-                            .grants
-                            .iter()
-                            .position(|grant| constant_eq(&grant.refresh_hash, &hash))
-                    })
-                    .filter(|index| records.grants[*index].refresh_expires_ms > now)
-                else {
-                    return oauth_error(
-                        400,
-                        "invalid_grant",
-                        "the refresh token is unknown or expired",
-                    );
+                let Some(index) = replaced.or_else(|| {
+                    records
+                        .grants
+                        .iter()
+                        .position(|grant| constant_eq(&grant.refresh_hash, &hash))
+                }) else {
+                    return refuse(&mut inner, AuthFailure::RefreshUnknown);
                 };
                 if records.grants[index].client_id != client_id {
-                    return oauth_error(
-                        400,
-                        "invalid_grant",
-                        "the refresh token belongs to another client",
-                    );
+                    return refuse(&mut inner, AuthFailure::OtherClient);
+                }
+                if records.grants[index].refresh_expires_ms <= now {
+                    return refuse(&mut inner, AuthFailure::RefreshExpired);
                 }
                 let access = random_token();
                 let next_refresh = random_token();
@@ -835,7 +929,7 @@ impl OAuthServer {
                 grant.access_expires_ms = now + ACCESS_TOKEN_MS;
                 grant.refresh_expires_ms = now + REFRESH_TOKEN_MS;
                 if self.persistence.commit(&records).is_err() {
-                    return oauth_error(500, "server_error", "the grant could not be saved");
+                    return refuse(&mut inner, AuthFailure::NotSaved);
                 }
                 inner.records = records;
                 let reply = token_reply(&access, &next_refresh);
@@ -930,7 +1024,7 @@ impl OAuthServer {
         let name = client
             .client_name
             .as_deref()
-            .unwrap_or("未命名客户端 / Unnamed client");
+            .unwrap_or("未命名智能体 / Unnamed agent");
         let destination = Url::parse(redirect_uri)
             .ok()
             .and_then(|uri| uri.host_str().map(str::to_owned))
@@ -939,9 +1033,11 @@ impl OAuthServer {
             "<h1>授权远程访问 / Authorize remote access</h1>\
              <p><b>{}</b> 请求控制这台手机上的卓爱桥（DroidBridge）。<br>\
              <b>{}</b> is asking to control DroidBridge on this phone.</p>\
+             <p>授权后，它可以使用你已在手机上授予 DroidBridge 的全部权限。你可随时在手机上吊销。<br>\
+             It can then use every permission you have granted DroidBridge on this phone. You can revoke it there at any time.</p>\
              <p>授权后会返回到 / Returns to: <code>{}</code></p>\
-             <p>请在手机「卓爱桥 → 智能体连接 → 远程连接」的第 2 步点击<b>获取配对码</b>。<br>\
-             Tap <b>Get pairing code</b> under Step 2 in DroidBridge → Agent connection → Remote connection on your phone.</p>",
+             <p>请在手机「卓爱桥 → 智能体连接 → 远程连接」中点击<b>获取配对码</b>。<br>\
+             Tap <b>Get pairing code</b> in DroidBridge → Agent connection → Remote connection on your phone.</p>",
             escape_html(name),
             escape_html(name),
             escape_html(&destination),
@@ -1766,6 +1862,74 @@ mod tests {
         assert_eq!(json_body(&refresh(&first, after))["error"], "invalid_grant");
         assert!(server.clients().is_empty());
         assert_eq!(refresh(&third, after).status, 400);
+    }
+
+    #[test]
+    fn each_refused_grant_says_why_to_the_agent_and_to_the_owner() {
+        let (server, _) = server();
+        let client_id = register(&server);
+        let refused = |client: &str, redirect: &str, verifier: &str, expired: bool| {
+            let code = random_token();
+            let now = now_ms();
+            server.lock().codes.insert(
+                token_hash(&code),
+                IssuedCode {
+                    client_id: client_id.clone(),
+                    redirect_uri: REDIRECT.to_owned(),
+                    code_challenge: pkce_challenge(VERIFIER),
+                    expires_ms: if expired { now } else { now + CODE_MS },
+                },
+            );
+            let body = format!(
+                "grant_type=authorization_code&client_id={client}&code={code}&code_verifier={verifier}&redirect_uri={}",
+                encode(redirect),
+            );
+            let answer = server.token(body.as_bytes(), now);
+            (
+                json_body(&answer)["error"].as_str().map(str::to_owned),
+                json_body(&answer)["error_description"]
+                    .as_str()
+                    .map(str::to_owned),
+            )
+        };
+        let other_verifier = "a".repeat(43);
+        for (arguments, failure) in [
+            (
+                (&*client_id, REDIRECT, VERIFIER, true),
+                AuthFailure::CodeExpired,
+            ),
+            (
+                ("another", REDIRECT, VERIFIER, false),
+                AuthFailure::OtherClient,
+            ),
+            (
+                (&*client_id, "https://client.example.com/", VERIFIER, false),
+                AuthFailure::RedirectMismatch,
+            ),
+            (
+                (&*client_id, REDIRECT, &*other_verifier, false),
+                AuthFailure::VerifierMismatch,
+            ),
+        ] {
+            let (client, redirect, verifier, expired) = arguments;
+            assert_eq!(
+                refused(client, redirect, verifier, expired),
+                (
+                    Some("invalid_grant".to_owned()),
+                    Some(failure.description().to_owned())
+                )
+            );
+            assert_eq!(server.last_failure().unwrap().0, failure);
+        }
+        let other_address = server.token(
+            b"grant_type=refresh_token&client_id=c&resource=https%3A%2F%2Fold.example.xyz%2Fmcp",
+            1,
+        );
+        assert_eq!(json_body(&other_address)["error"], "invalid_target");
+        assert_eq!(server.last_failure(), Some((AuthFailure::OtherAddress, 1)));
+
+        assert_eq!(refused(&client_id, REDIRECT, VERIFIER, false), (None, None));
+        assert_eq!(server.last_failure(), None);
     }
 
     #[test]

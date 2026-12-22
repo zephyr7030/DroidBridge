@@ -153,6 +153,10 @@ impl<F: ExecutionPort, C: ExecutionPort, N: ExecutionPort, V: ExecutionPort, D: 
         self.visual.is_for_second_screen(call, offered)
     }
 
+    fn stop_main_screen(&self) {
+        self.visual.stop_main_screen();
+    }
+
     fn claim_and_start<'a>(
         &'a self,
         execution: AdmittedExecution,

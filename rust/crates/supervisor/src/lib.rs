@@ -29,7 +29,7 @@ pub mod process {
     use chrono::{SecondsFormat, Utc};
     use contract::{ErrorCode, UuidV4};
     use domain::DomainError;
-    use persistence::{FaultFileStore, FaultRecord, FaultRole};
+    use persistence::{FaultFileStore, FaultRecord, FaultRole, StagedModule, UPDATE_AT_BOOT};
     use std::{
         fs,
         os::unix::process::{CommandExt, ExitStatusExt},
@@ -83,6 +83,7 @@ pub mod process {
         }
         let canonical_base = PathBuf::from("/data/adb/droidbridge").join(module_id);
         let mut backoff = RestartBackoff::default();
+        let mut update_at_boot = false;
         loop {
             // The daemon's stderr outlives the process that wrote it: it is the only record of a
             // panic, which the fault store reports as an exit code alone. The log lives in the
@@ -99,6 +100,9 @@ pub mod process {
                 } else {
                     Stdio::null()
                 });
+            if update_at_boot {
+                command.env(UPDATE_AT_BOOT, "1");
+            }
             unsafe {
                 command.pre_exec(|| {
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
@@ -136,6 +140,30 @@ pub mod process {
             let status = child.wait().map_err(|_| error("cannot supervise daemon"))?;
             if let Some(draining) = draining {
                 let _ = draining.join();
+            }
+            if status.success() && !update_at_boot {
+                let failure = match StagedModule::of(&module_root)
+                    .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+                    .and_then(|staged| staged.apply(&canonical_base.join("replaced-module")))
+                {
+                    // Started as at boot, in the context the root manager gave this process.
+                    Ok(()) => Command::new("/system/bin/sh")
+                        .arg(module_root.join("service.sh"))
+                        .current_dir(&module_root)
+                        .exec(),
+                    Err(failure) => failure,
+                };
+                if let Some(directory) = &log_directory {
+                    let _ = stderr_log::append(
+                        directory,
+                        format!(
+                            "droidbridge-supervisor: the update waits for the next boot: {failure}\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+                update_at_boot = true;
+                continue;
             }
             if canonical_base.is_dir() {
                 let now = Utc::now();

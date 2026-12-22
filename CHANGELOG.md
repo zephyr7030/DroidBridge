@@ -1,5 +1,21 @@
 # Changelog / 更新日志
 
+## 0.8.5
+
+### English
+- While an agent works on the main screen, a small window shows its name with an End button. A notification takes its place when the window cannot be shown.
+- Home tells "on, waiting for an agent" apart from "connected"; tasks show which agent asked and for what.
+- The approval page says what the agent will be able to do, and missing permissions say what they are for.
+- You can name the phone in Tailscale, and a failed authorization now gives its reason.
+- Root edition: after this version, module updates no longer need a reboot.
+
+### 中文
+- 智能体操作主屏时，屏幕上显示小悬浮窗，标明智能体名称并可“终止对话”；悬浮窗无法显示时改为通知。
+- 首页区分“已开启，等待智能体”与“已连接”；任务记录显示由哪个智能体发起及操作对象。
+- 授权页说明智能体可使用的权限范围；未授予的权限注明用途。
+- 可自定义手机在 Tailscale 中的名称；授权失败时显示具体原因。
+- Root 版：此版本之后，更新模块无需重启。
+
 ## 0.8.4
 
 ### English

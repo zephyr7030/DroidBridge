@@ -135,6 +135,7 @@ fn make_core() -> (
 
 fn admission(index: u64) -> TaskAdmission {
     TaskAdmission {
+        agent: None,
         request_id: uuid(0x2000_0000, index),
         payload_sha256: format!("{index:064x}"),
         task_id: uuid(0x3000_0000, index),

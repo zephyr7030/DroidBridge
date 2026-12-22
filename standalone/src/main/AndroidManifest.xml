@@ -109,6 +109,11 @@
             android:process=":runtime" />
 
         <receiver
+            android:name=".runtimehost.MainScreenStopReceiver"
+            android:exported="false"
+            android:process=":runtime" />
+
+        <receiver
             android:name=".runtimehost.PackageInstallerResultReceiver"
             android:exported="false"
             android:process=":runtime" />

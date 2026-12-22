@@ -26,6 +26,8 @@ import com.droidbridge.ui.client.CapabilityAction
 import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.CapabilityRowKey
 import com.droidbridge.ui.client.CapabilityRowState
+import com.droidbridge.ui.client.checkingCapabilityStates
+import com.droidbridge.ui.client.settledCapabilityStates
 
 /** One capability fact with its next step; the page that lists it owns what the step does. */
 @Composable
@@ -43,7 +45,9 @@ fun CapabilityListItem(
         headlineContent = { Text(stringResource(rowTitle(row.key))) },
         supportingContent = {
             Column {
-                Text(stringResource(rowState(row)))
+                Text(
+                    listOfNotNull(rowState(row), rowPurpose(row)).map { stringResource(it) }.joinToString(" · "),
+                )
                 reason?.let { Text(stringResource(it)) }
             }
         },
@@ -98,6 +102,8 @@ fun CapabilityListItem(
     }
     CapabilityRowState.CompatRequired -> R.string.shizuku_state_compat_required
     CapabilityRowState.UpdateRequired -> R.string.state_update_required
+    CapabilityRowState.RestartToUpdate -> R.string.state_restart_to_update
+    CapabilityRowState.Updating -> R.string.state_updating
     CapabilityRowState.NotRunning -> R.string.shizuku_state_not_running
     CapabilityRowState.NotAuthorized -> R.string.shizuku_state_not_authorized
     CapabilityRowState.Connecting -> R.string.shizuku_state_connecting
@@ -137,6 +143,20 @@ fun CapabilityListItem(
     CapabilityAction.TurnOffKeepAlive -> R.string.action_turn_off
 }
 
+/** What a missing permission is for, unless its name says so already. */
+@StringRes private fun rowPurpose(row: CapabilityRow): Int? {
+    if (row.state in settledCapabilityStates || row.state in checkingCapabilityStates) return null
+    return when (row.key) {
+        CapabilityRowKey.Shizuku -> R.string.cap_shizuku_purpose
+        CapabilityRowKey.Accessibility -> R.string.cap_accessibility_purpose
+        CapabilityRowKey.NotificationAccess -> R.string.cap_notification_access_purpose
+        CapabilityRowKey.ExactAlarm -> R.string.cap_exact_schedules_purpose
+        CapabilityRowKey.LocalNetwork -> R.string.cap_local_network_purpose
+        CapabilityRowKey.ScreenCapture -> R.string.cap_screen_capture_purpose
+        else -> null
+    }
+}
+
 @StringRes private fun rowReason(row: CapabilityRow): Int? {
     if (row.key != CapabilityRowKey.Runtime) return null
     return row.reason?.let(ReasonText::resource)
@@ -146,7 +166,8 @@ fun CapabilityListItem(
     CapabilityRowState.Ready, CapabilityRowState.Connected, CapabilityRowState.Active,
     CapabilityRowState.KeptByModule, CapabilityRowState.KeptByShizuku, CapabilityRowState.Confirmed -> R.drawable.ic_status_success
     CapabilityRowState.NotConfirmed, CapabilityRowState.KeepAliveWaiting, CapabilityRowState.KeepAliveOff -> R.drawable.ic_status_unknown
-    CapabilityRowState.Starting, CapabilityRowState.Connecting -> R.drawable.ic_status_schedule
+    CapabilityRowState.Starting, CapabilityRowState.Connecting, CapabilityRowState.Updating ->
+        R.drawable.ic_status_schedule
     CapabilityRowState.Unknown -> R.drawable.ic_status_unknown
     else -> R.drawable.ic_status_error
 }

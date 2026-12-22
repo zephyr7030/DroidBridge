@@ -23,9 +23,15 @@ object RootCapabilities {
         overlayGranted: Boolean,
     ): List<CapabilityRow> {
         val snapshot = (client as? ClientState.Available)?.snapshot
+        val backend = backend(snapshot, daemon, frontendVersionCode)
+        // A daemon from before 0.8.5 turns itself off once its update is installed, so what it
+        // reports about itself is only a consequence.
+        if (backend.state == CapabilityRowState.RestartToUpdate && snapshot?.readiness != RuntimeReadiness.Ready) {
+            return listOf(backend)
+        }
         return buildList {
             add(runtime(client, snapshot))
-            add(backend(snapshot, daemon, frontendVersionCode))
+            add(backend)
             if (snapshot == null) return@buildList
             val notifications = snapshot.grant("magisk.notifications")
             if (notifications.state != AvailabilityState.Available) {
@@ -64,9 +70,16 @@ object RootCapabilities {
     )
 
     private fun backend(snapshot: RuntimeSnapshot?, daemon: DaemonStatus?, frontendVersionCode: Long): CapabilityRow {
-        // The module installs the frontend it carries; any other pairing is an incomplete update.
+        // The module installs the frontend it carries, before the daemon it carries runs.
         if (daemon != null && daemon.versionCode != frontendVersionCode) {
-            return CapabilityRow(CapabilityRowKey.RootBackend, CapabilityRowState.UpdateRequired)
+            return CapabilityRow(
+                CapabilityRowKey.RootBackend,
+                when {
+                    daemon.versionCode > frontendVersionCode -> CapabilityRowState.UpdateRequired
+                    daemon.updating -> CapabilityRowState.Updating
+                    else -> CapabilityRowState.RestartToUpdate
+                },
+            )
         }
         val root = snapshot?.grant("magisk.root")
         return when (root?.state) {

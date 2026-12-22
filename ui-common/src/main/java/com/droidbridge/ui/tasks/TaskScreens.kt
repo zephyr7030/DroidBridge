@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,7 +120,8 @@ internal fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults
         headlineContent = { Text(taskName(row.tool, row.action)) },
         supportingContent = {
             Column {
-                Text(stringResource(taskStateLabel(row.state)))
+                row.subject?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(listOfNotNull(stringResource(taskStateLabel(row.state)), row.agent).joinToString(" · "))
                 Text(instant(row.startedAt ?: row.createdAt))
             }
         },
@@ -183,7 +185,8 @@ private fun TaskDetailContent(snapshot: TaskSnapshot, failed: Boolean) {
                 headlineContent = { Text(taskName(snapshot.tool, snapshot.action), style = MaterialTheme.typography.titleMedium) },
                 supportingContent = {
                     Column {
-                        Text(stringResource(taskStateLabel(snapshot.state)))
+                        snapshot.subject?.let { SelectionContainer { Text(it) } }
+                        Text(listOfNotNull(stringResource(taskStateLabel(snapshot.state)), snapshot.agent).joinToString(" · "))
                         snapshot.executionClass?.let { value ->
                             Text(
                                 "${stringResource(R.string.task_detail_execution_class)}  ${executionClassName(value)}",

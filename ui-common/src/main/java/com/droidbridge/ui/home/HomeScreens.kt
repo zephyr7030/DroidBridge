@@ -65,6 +65,7 @@ import com.droidbridge.ui.product.home.HomeMcpRow
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
+import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
@@ -104,7 +105,7 @@ import kotlinx.serialization.json.contentOrNull
  * A fact whose last read failed keeps its value beside the flag that says so.
  */
 data class HomeUiState(
-    val mcp: HomeMcpRow? = null,
+    val mcp: McpSettingsView? = null,
     val mcpFailed: Boolean = false,
     val tunnel: TunnelSettingsView? = null,
     val tunnelFailed: Boolean = false,
@@ -126,14 +127,23 @@ data class HomeUiState(
 
     /** Whether any connection is switched on, as last read. */
     val connectionEnabled: Boolean
-        get() = tunnel?.enabled == true || remote?.enabled == true || (mcp != null && mcp != HomeMcpRow.Off)
+        get() = tunnel?.enabled == true || remote?.enabled == true || mcp?.enabled == true
 }
 
-/** Which agents are connected, once Home has read anything; Home and Settings both show it. */
+/**
+ * Which agents are connected, once Home has read anything; Home and Settings both show it. Only a
+ * remote connection knows its agents; the other two know one by its call since they started.
+ */
 fun HomeUiState.agentSummary(): AgentConnectionSummary? = if (!loaded) null else HomeProjection.agentConnections(
-    mcp = mcp?.takeUnless { mcpFailed }?.let { it == HomeMcpRow.Running },
-    tunnel = tunnel?.takeUnless { tunnelFailed }?.let { it.state == TunnelRuntimeState.Running },
-    remote = remote?.takeUnless { remoteFailed }?.let { it.state == "running" },
+    mcp = mcp?.takeUnless { mcpFailed }?.let {
+        HomeProjection.use(HomeProjection.mcpRow(it) == HomeMcpRow.Running, it.lastCallEpochMs != null)
+    },
+    tunnel = tunnel?.takeUnless { tunnelFailed }?.let {
+        HomeProjection.use(it.state == TunnelRuntimeState.Running, it.lastCallEpochMs != null)
+    },
+    remote = remote?.takeUnless { remoteFailed }?.let {
+        HomeProjection.use(it.state == "running", it.clients.isNotEmpty())
+    },
 )
 
 class HomeViewModel(
@@ -169,14 +179,14 @@ class HomeViewModel(
         // The App answers a store it could not read with a negative count.
         val stranded = async { answer { client.strandedExecutions() }?.takeIf { it >= 0 } }
         val rows = taskRows.await()
-        val mcpRow = mcp.await()?.let(HomeProjection::mcpRow)
+        val mcpSettings = mcp.await()
         val tunnelSettings = tunnel.await()
         val remoteSettings = remote.await()
         val strandedExecutions = stranded.await()
         mutableState.update { current ->
             current.copy(
-                mcp = mcpRow ?: current.mcp,
-                mcpFailed = mcpRow == null,
+                mcp = mcpSettings ?: current.mcp,
+                mcpFailed = mcpSettings == null,
                 tunnel = tunnelSettings ?: current.tunnel,
                 tunnelFailed = tunnelSettings == null,
                 remote = remoteSettings ?: current.remote,
@@ -535,6 +545,8 @@ private fun runtimeStatus(clientState: ClientState, usability: HomeUsability): R
     is ClientState.Available -> when (clientState.snapshot.readiness) {
         RuntimeReadiness.Ready -> when (usability) {
             HomeUsability.Usable -> RuntimeStatus(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)
+            HomeUsability.WaitingForAgent ->
+                RuntimeStatus(R.string.home_state_waiting, R.drawable.ic_status_schedule, StatusTone.Pending)
             HomeUsability.NoAgentConnected ->
                 RuntimeStatus(R.string.home_state_no_agent, R.drawable.ic_status_unknown, StatusTone.Pending)
             HomeUsability.NeedsAttention ->

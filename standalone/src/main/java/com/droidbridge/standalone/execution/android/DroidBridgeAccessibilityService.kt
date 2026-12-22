@@ -128,6 +128,7 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
             ),
         )
         registered = true
+        graph.accessibilityService = this
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -164,6 +165,7 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
 
     private fun disconnect(reason: String) {
         invalidateScenes()
+        graph().run { if (accessibilityService === this@DroidBridgeAccessibilityService) accessibilityService = null }
         val generation = componentGeneration.incrementAndGet()
         if (registered) {
             graph().androidExecutionRegistry.register(

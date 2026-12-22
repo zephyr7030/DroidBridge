@@ -201,6 +201,7 @@ const fn invalid_settlement(reason: &'static str) -> DomainError {
 pub async fn handle_command_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     request_id: RequestId,
+    agent: Option<String>,
     payload_sha256: String,
     call: CommandCall,
     timestamp: String,
@@ -222,6 +223,7 @@ where
         let admission = core
             .admit_task(TaskAdmission {
                 request_id,
+                agent,
                 payload_sha256,
                 task_id: task_id.clone(),
                 execution_id,

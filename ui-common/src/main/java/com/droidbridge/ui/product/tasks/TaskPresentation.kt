@@ -25,6 +25,10 @@ data class TaskSummary(
     val createdAt: String,
     val startedAt: String?,
     val endedAt: String?,
+    /** Who asked for it; null for the App itself, an automation, or an agent that gave no name. */
+    val agent: String? = null,
+    /** What it works on: a command, a file, an interface or an automation's name. */
+    val subject: String? = null,
 )
 
 /** One `task_control.get|cancel` snapshot exactly as the Runtime returned it. */
@@ -40,6 +44,8 @@ data class TaskSnapshot(
     val cancelRequested: Boolean,
     val result: JsonElement?,
     val error: JsonElement?,
+    val agent: String? = null,
+    val subject: String? = null,
 )
 
 object TaskPresentation {

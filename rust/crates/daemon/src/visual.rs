@@ -157,6 +157,10 @@ where
         self.interact_root(execution, request, claim)
     }
 
+    fn step_aside(&self, aside: bool) {
+        crate::frontend::MAIN_SCREEN_WINDOW.step_aside(aside);
+    }
+
     fn second_screen(
         &self,
         execution: &AdmittedExecution,

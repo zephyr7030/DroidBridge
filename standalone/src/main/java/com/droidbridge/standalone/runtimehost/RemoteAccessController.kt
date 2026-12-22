@@ -15,6 +15,7 @@ internal interface RemoteAccessPort {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
+        deviceName: String,
     ): String?
     fun pair(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String?
     fun setEnabled(
@@ -57,6 +58,7 @@ internal object NativeRemoteAccessPort : RemoteAccessPort {
         tsnetBinary: String?,
         transport: String,
         publicUrl: String,
+        deviceName: String,
     ): String? = NativeRuntime.nativeRemoteConfigure(
         baseDir,
         port,
@@ -64,6 +66,7 @@ internal object NativeRemoteAccessPort : RemoteAccessPort {
         tsnetBinary,
         transport,
         publicUrl,
+        deviceName,
     )
 
     override fun pair(baseDir: String, port: Int, productVersion: String, tsnetBinary: String?): String? =
@@ -135,6 +138,7 @@ internal class RemoteAccessController(
     fun configure(
         transport: String,
         publicUrl: String,
+        deviceName: String,
         foreground: (Boolean) -> Unit,
     ): String = synchronized(lock) {
         if (!ensureDirectory()) return IO_ERROR
@@ -144,7 +148,7 @@ internal class RemoteAccessController(
         } catch (_: RuntimeException) {
             if (!wasEnabled) return FGS_START_REJECTED
         }
-        val reply = native.configure(baseDir, port, productVersion, tsnetBinary, transport, publicUrl)
+        val reply = native.configure(baseDir, port, productVersion, tsnetBinary, transport, publicUrl, deviceName)
             ?: IO_ERROR
         if (!activeAfter(reply)) foreground(false)
         enabledObserver?.invoke(native.isEnabled(baseDir))

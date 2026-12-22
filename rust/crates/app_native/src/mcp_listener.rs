@@ -583,6 +583,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     tsnet_binary: JString,
     transport: JString,
     public_url: JString,
+    device_name: JString,
 ) -> jstring {
     match env
         .with_env(|owned| -> jni::errors::Result<jstring> {
@@ -592,6 +593,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
             let tsnet_binary = optional_path(owned, tsnet_binary)?;
             let transport_raw = transport.mutf8_chars(owned)?.to_str().into_owned();
             let public_url = public_url.mutf8_chars(owned)?.to_str().into_owned();
+            let device_name = device_name.mutf8_chars(owned)?.to_str().into_owned();
             let reply = match (
                 RemoteTransport::from_wire(&transport_raw),
                 validate_port(port).and_then(|port| Ok((port, ingress_slot()?))),
@@ -600,7 +602,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                 (Some(transport), Ok((port, mut state))) => {
                     let configured = state
                         .ensure_remote(&base_dir, port, &product_version, tsnet_binary.clone())
-                        .configure(transport, &public_url, "");
+                        .configure(transport, &public_url, "", &device_name);
                     match configured {
                         Ok(settings) => {
                             let _ = state.reconcile_listener();

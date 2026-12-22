@@ -220,6 +220,14 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         if let Some(reason) = reason {
             status["reason"] = Value::from(reason);
         }
+        if running
+            && let Some(call) = self
+                .listener
+                .as_ref()
+                .and_then(|(listener, _)| listener.last_local_call_ms())
+        {
+            status["last_call_epoch_ms"] = Value::from(call);
+        }
         status
     }
 
@@ -367,11 +375,15 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         transport: &str,
         public_url: &str,
         token: &str,
+        device_name: &str,
     ) -> Value {
         let Some(transport) = RemoteTransport::from_wire(transport) else {
             return failure("INVALID_TRANSPORT");
         };
-        match self.remote.configure(transport, public_url, token) {
+        match self
+            .remote
+            .configure(transport, public_url, token, device_name)
+        {
             Ok(settings) => {
                 self.reconcile_listener();
                 self.reconcile_transport();
@@ -664,10 +676,10 @@ mod tests {
         assert_eq!(ingress.mcp_set_enabled(true)["listener"], "running");
 
         assert_eq!(
-            ingress.remote_configure("external", "http://pad.example.xyz", "")["error"],
+            ingress.remote_configure("external", "http://pad.example.xyz", "", "")["error"],
             "INVALID_URL"
         );
-        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "");
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "", "");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(configured["endpoint"], "https://pad.example.xyz/mcp");
 
@@ -768,7 +780,7 @@ mod tests {
         assert_eq!(ingress.mcp_settings()["enabled"], false);
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 
-        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "");
+        let configured = ingress.remote_configure("external", "https://pad.example.xyz/", "", "");
         assert_eq!(configured["state"], "running", "{configured}");
         assert_eq!(ingress.mcp_settings()["listener"], "stopped");
 

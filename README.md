@@ -59,7 +59,7 @@ You need Android 13 to 17. Pick an edition:
 | **Root edition** | arm64 phones rooted with Magisk, KernelSU or APatch. Runs on its own in the background and starts at boot | `droidbridge-magisk-<version>.zip` from the newest [`magisk-v` release](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true) |
 
 - **DroidBridge:** install the APK and open it. The first-run guide helps you pick an agent and turn on permissions. Later versions arrive on the app's **Updates** page.
-- **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions.
+- **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions; from 0.8.5 on, they need no reboot.
 
 Both editions can be installed on the same phone without getting in each other's way.
 

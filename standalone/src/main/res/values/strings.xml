@@ -9,7 +9,7 @@
     <string name="agent_chatgpt">ChatGPT official tunnel</string>
     <string name="agent_chatgpt_body">For ChatGPT on the web</string>
     <string name="agent_local_mcp">Local MCP</string>
-    <string name="agent_local_mcp_body">For AI apps on this phone or a computer connected to it</string>
+    <string name="agent_local_mcp_body">For agents on this phone or a computer connected to it</string>
     <string name="agent_other">Remote connection (incl. Claude, Gemini, Antigravity)</string>
     <string name="agent_other_body">For agents in the cloud or on other devices</string>
     <string name="autostart_confirm_body">DroidBridge cannot read this setting. Please confirm it yourself.</string>

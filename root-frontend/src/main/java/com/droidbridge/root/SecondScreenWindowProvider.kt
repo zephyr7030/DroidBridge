@@ -18,7 +18,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 /**
  * Shows the small window of the second screen, which only an app may do. [SecondScreenServer] calls
@@ -41,6 +45,7 @@ internal class SecondScreenWindowProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         if (Binder.getCallingUid() != Process.ROOT_UID) throw SecurityException("only the root backend may call this")
+        if (method == MAIN_SCREEN) return showMainScreenNotice(requireNotNull(arg))
         val link = link(requireNotNull(extras))
         val request = Json.parseToJsonElement(requireNotNull(arg)).jsonObject
         val caller = Binder.clearCallingIdentity()
@@ -51,6 +56,25 @@ internal class SecondScreenWindowProvider : ContentProvider() {
         } finally {
             Binder.restoreCallingIdentity(caller)
         }
+    }
+
+    private fun showMainScreenNotice(notice: String): Bundle {
+        val facts = Json.parseToJsonElement(notice).jsonObject
+        val caller = Binder.clearCallingIdentity()
+        try {
+            runBlocking {
+                // A provider answers before the Application has been created; the main thread does not.
+                val app = requireNotNull(context).applicationContext as RootApplication
+                withContext(Dispatchers.Main) { app.graph }.mainScreenNotice.show(
+                    agent = facts["agent"]?.jsonPrimitive?.contentOrNull,
+                    renewal = facts.getValue("renewal").jsonPrimitive.boolean,
+                    lifetimeMillis = facts.getValue("lifetime_ms").jsonPrimitive.long,
+                )
+            }
+        } finally {
+            Binder.restoreCallingIdentity(caller)
+        }
+        return Bundle.EMPTY
     }
 
     @Synchronized
@@ -81,6 +105,7 @@ internal class SecondScreenWindowProvider : ContentProvider() {
 
     companion object {
         const val METHOD = "second_screen"
+        const val MAIN_SCREEN = "main_screen"
         const val HOST = "host"
         const val SESSION = "session"
         const val FACTS = "facts"

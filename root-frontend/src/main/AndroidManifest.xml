@@ -36,5 +36,9 @@
             android:name=".SecondScreenWindowProvider"
             android:authorities="${applicationId}.secondscreen"
             android:exported="false" />
+
+        <receiver
+            android:name=".MainScreenStopReceiver"
+            android:exported="false" />
     </application>
 </manifest>

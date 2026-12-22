@@ -92,10 +92,18 @@ struct HelperEvent {
     detail: Option<String>,
 }
 
+/// What the helper is started for; a change of any part needs another helper.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TsnetRoute {
+    pub mode: TsnetMode,
+    pub hostname: String,
+    /// The loopback listener it forwards to.
+    pub target: String,
+}
+
 /// Owns one running `tsnet` helper child process and guarantees bounded cleanup on stop or drop.
 pub struct TsnetHandle {
-    mode: TsnetMode,
-    target: String,
+    route: TsnetRoute,
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     status: Arc<Mutex<TsnetStatus>>,
@@ -107,8 +115,7 @@ impl TsnetHandle {
     pub fn start(
         binary: &Path,
         state_dir: &Path,
-        target: &str,
-        mode: TsnetMode,
+        route: TsnetRoute,
         dns_servers: &[String],
         on_origin: Arc<dyn Fn(String) + Send + Sync>,
         on_exit: Box<dyn FnOnce() + Send>,
@@ -121,11 +128,11 @@ impl TsnetHandle {
             .arg("--state-dir")
             .arg(state_dir)
             .arg("--target")
-            .arg(target)
+            .arg(&route.target)
             .arg("--mode")
-            .arg(mode.as_arg())
+            .arg(route.mode.as_arg())
             .arg("--hostname")
-            .arg("droidbridge");
+            .arg(&route.hostname);
         if !dns_servers.is_empty() {
             command.arg("--dns").arg(dns_servers.join(","));
         }
@@ -161,8 +168,7 @@ impl TsnetHandle {
             .map_err(|error| format!("cannot watch tsnet helper: {error}"))?;
 
         Ok(Self {
-            mode,
-            target: target.to_owned(),
+            route,
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(stdin),
             status,
@@ -171,12 +177,8 @@ impl TsnetHandle {
         })
     }
 
-    pub fn mode(&self) -> TsnetMode {
-        self.mode
-    }
-
-    pub fn target(&self) -> &str {
-        &self.target
+    pub fn route(&self) -> &TsnetRoute {
+        &self.route
     }
 
     pub fn status(&self) -> TsnetStatus {
@@ -312,6 +314,19 @@ fn read_events(
     unasked
 }
 
+/// The name Tailscale knows this phone by, which becomes the first part of its address, from what
+/// the owner typed: blank keeps the default, and none is returned for what cannot be such a name.
+pub fn device_name(typed: &str) -> Option<String> {
+    let name = typed.trim().to_ascii_lowercase();
+    let valid = name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    valid.then_some(name)
+}
+
 /// Removes the private `tsnet` state directory, ignoring `NotFound`.
 pub fn clear_tsnet_state(base: &Path) -> Result<(), std::io::Error> {
     let dir = base.join("tsnet");
@@ -328,7 +343,7 @@ pub fn tsnet_state_dir(base: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{TsnetPhase, TsnetStatus, read_events};
+    use super::{TsnetPhase, TsnetStatus, device_name, read_events};
     use std::sync::{
         Arc, Mutex,
         atomic::AtomicBool,
@@ -365,6 +380,15 @@ mod tests {
             Some("https://droidbridge.tail123.ts.net")
         );
         assert_eq!(final_status.auth_url, None);
+    }
+
+    #[test]
+    fn a_device_name_is_one_label_of_an_address() {
+        assert_eq!(device_name(" Pixel-9 ").as_deref(), Some("pixel-9"));
+        assert_eq!(device_name("").as_deref(), Some(""));
+        for refused in ["my phone", "手机", "a.b", "-a", "a-", &"a".repeat(64)] {
+            assert_eq!(device_name(refused), None, "{refused}");
+        }
     }
 
     #[test]

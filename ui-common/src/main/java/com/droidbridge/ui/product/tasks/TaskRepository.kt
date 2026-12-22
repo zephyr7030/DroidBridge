@@ -42,6 +42,8 @@ class TaskRepository(
                         createdAt = row.string("created_at"),
                         startedAt = row.optionalString("started_at"),
                         endedAt = row.optionalString("ended_at"),
+                        agent = row.optionalString("agent"),
+                        subject = row.optionalString("subject"),
                     )
                 }
             }
@@ -69,6 +71,8 @@ class TaskRepository(
                     cancelRequested = requireNotNull((row.getValue("cancel_requested") as JsonPrimitive).booleanOrNull),
                     result = row.optionalElement("result"),
                     error = row.optionalElement("error"),
+                    agent = row.optionalString("agent"),
+                    subject = row.optionalString("subject"),
                 )
             }
         }

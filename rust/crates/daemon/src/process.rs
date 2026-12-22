@@ -16,7 +16,7 @@ use contract::{ErrorCode, RuntimeHost, UuidV4};
 use domain::DomainError;
 use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
-    StateStore,
+    StagedIdentity, StagedModule, StateStore,
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,6 +36,8 @@ use std::{
 const TICK: Duration = Duration::from_secs(1);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
+/// How long a staged module version stays unchanged before its installer is taken to be done.
+const STAGED_QUIET: Duration = Duration::from_secs(3);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// How long a cleared stranded execution waits for an instance that still holds the live lock.
@@ -68,6 +70,8 @@ struct Daemon {
     /// Taken after [host] whenever both are held.
     ingress: Mutex<DaemonIngress<HostSubmitter>>,
     frontend_connected: AtomicBool,
+    /// None once the supervisor could not replace the module: the update then waits for the boot.
+    staged: Option<StagedModule>,
 }
 
 struct HostSlot {
@@ -120,6 +124,10 @@ impl Daemon {
         let cloudflared = crate::cloudflared::command(module_root.join("bin").join("cloudflared"));
         Ok(Self {
             identity,
+            staged: std::env::var_os(persistence::UPDATE_AT_BOOT)
+                .is_none()
+                .then(|| StagedModule::of(&module_root))
+                .flatten(),
             module_root,
             ingress: Mutex::new(
                 DaemonIngress::new(SettingsStore::new(base.clone()), port)
@@ -142,15 +150,16 @@ impl Daemon {
         })
     }
 
+    /// Ends well only to let the supervisor put a staged module version in this one's place.
     fn run(self: Arc<Self>) -> Result<(), DomainError> {
+        let mut staged = None;
         loop {
+            if self.update_ready(&mut staged) {
+                self.end_host(0);
+                return Ok(());
+            }
             if self.recycle.due() {
-                Recycle::bound_shutdown();
-                let host = self.slot().host.take();
-                self.ingress().attach(None);
-                if let Some(host) = host {
-                    host.shutdown();
-                }
+                self.end_host(1);
                 return Err(DomainError::new(
                     ErrorCode::IoError,
                     "execution cleanup is unverified; the supervisor restarts the daemon",
@@ -160,6 +169,29 @@ impl Daemon {
             self.ingress().poll_remote();
             self.connect_frontend();
             self.recycle.sleep(TICK);
+        }
+    }
+
+    fn end_host(&self, exit_code: i32) {
+        Recycle::bound_shutdown(exit_code);
+        let host = self.slot().host.take();
+        self.ingress().attach(None);
+        if let Some(host) = host {
+            host.shutdown();
+        }
+    }
+
+    fn update_ready(&self, seen: &mut Option<(StagedIdentity, Instant)>) -> bool {
+        let Some(identity) = self.staged.as_ref().and_then(StagedModule::identity) else {
+            *seen = None;
+            return false;
+        };
+        match seen {
+            Some((known, since)) if *known == identity => since.elapsed() >= STAGED_QUIET,
+            _ => {
+                *seen = Some((identity, Instant::now()));
+                false
+            }
         }
     }
 
@@ -273,6 +305,21 @@ impl Daemon {
         let answered = match operation {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
+            "stop_main_screen_agent" => self
+                .slot()
+                .host
+                .as_ref()
+                .map_or(Ok(()), |host| host.submitter().stop_main_screen_agent())
+                .map(|()| json!({})),
+            "main_screen_window" => flag("shown")
+                .map(|shown| json!({"aside": frontend::MAIN_SCREEN_WINDOW.shown(shown)}))
+                .ok_or_else(invalid_payload),
+            "main_screen_window_moved" => payload
+                .get("move")
+                .and_then(Value::as_u64)
+                .map(|number| frontend::MAIN_SCREEN_WINDOW.moved(number))
+                .map(|()| json!({}))
+                .ok_or_else(invalid_payload),
             "mcp_settings" => Ok(self.ingress().mcp_settings()),
             "mcp_set_enabled" => flag("enabled")
                 .map(|enabled| self.ingress().mcp_set_enabled(enabled))
@@ -295,9 +342,10 @@ impl Daemon {
                 let transport = text("transport").unwrap_or("external");
                 let public_url = text("public_url").unwrap_or("");
                 let token = text("token").unwrap_or("");
+                let device_name = text("device_name").unwrap_or("");
                 Ok(self
                     .ingress()
-                    .remote_configure(transport, public_url, token))
+                    .remote_configure(transport, public_url, token, device_name))
             }
             "remote_pair" => Ok(self.ingress().remote_pair()),
             "remote_set_enabled" => flag("enabled")
@@ -334,6 +382,7 @@ impl Daemon {
             "version_name": env!("CARGO_PKG_VERSION"),
             "version_code": VERSION_CODE,
             "started": slot.host.is_some(),
+            "updating": self.staged.as_ref().is_some_and(|staged| staged.identity().is_some()),
         });
         if let Some(host) = &slot.host {
             status["runtime_instance_id"] = Value::from(host.instance_id().as_str());

@@ -123,6 +123,31 @@ pub enum ExecutionPayload {
     AndroidCall(crate::AndroidExecutionEnvelope),
 }
 
+const SUBJECT_CHARS: usize = 200;
+
+impl ExecutionPayload {
+    /// What a Task works on, short enough for a list. A download is named by its file, because an
+    /// address can carry credentials.
+    pub(crate) fn subject(&self) -> Option<String> {
+        let subject = match self {
+            Self::CommandCall(CommandCall::Run(input)) => &input.command,
+            Self::FilesystemCall(FilesystemCall::Download(input)) => &input.destination.value,
+            Self::FilesystemCall(FilesystemCall::Archive(input)) => match input {
+                contract::FilesystemArchiveInput::Create { destination, .. } => &destination.value,
+                contract::FilesystemArchiveInput::List { target, .. }
+                | contract::FilesystemArchiveInput::Extract { target, .. } => &target.value,
+            },
+            Self::NetworkCall(NetworkCall::Capture(contract::NetworkCaptureInput::Start {
+                interface,
+                ..
+            })) => interface,
+            _ => return None,
+        };
+        let line = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(line.chars().take(SUBJECT_CHARS).collect())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdmittedExecution {
     pub execution_id: UuidV4,
@@ -188,6 +213,8 @@ pub trait ExecutionPort: Send + Sync {
     fn is_for_second_screen(&self, _call: &contract::VisualCall, _offered: bool) -> bool {
         false
     }
+    /// The user stopped the agent on the main screen: a sequence delivers no further step there.
+    fn stop_main_screen(&self) {}
 }
 
 #[derive(Clone, Default)]
@@ -451,4 +478,17 @@ pub trait HostControlPort: Send + Sync {
     /// a derived platform projection: it cannot recast an already committed mutation as failed,
     /// and an implementation must report its own delivery failure. Headless hosts do nothing.
     fn task_activity_changed(&self, _active_tasks: usize, _canonical_revision: u64) {}
+
+    /// Shows the notification through which the user stops the agent on the main screen. It must not
+    /// hold up the call that led to it, and a host that cannot show it reports that itself.
+    fn agent_on_main_screen(&self, _notice: MainScreenNotice) {}
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct MainScreenNotice {
+    pub agent: Option<String>,
+    /// It only lives on: one the user has swiped away stays away.
+    pub renewal: bool,
+    /// How long it stands unless it is renewed.
+    pub lifetime_ms: u64,
 }

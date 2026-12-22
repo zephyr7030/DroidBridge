@@ -375,6 +375,7 @@ func extractAuthURL(msg string) string {
 var (
 	errNodeOSChanged = errors.New("tailscale node OS changed since last connection")
 	errLoginExpired  = errors.New("tailscale login expired")
+	errRenamed       = errors.New("tailscale changed this device's address")
 )
 
 func hasNodeOSChangedHealth(health []string) bool {
@@ -399,15 +400,18 @@ func runTsnet(ctx context.Context, cfg config, emit *emitter) error {
 		case errors.Is(err, errLoginExpired):
 			// Start over, so the owner is asked to log in again instead of being shown a
 			// connection nobody can reach.
+		case errors.Is(err, errRenamed):
+			// Start over under the new address: a new hostname reaches the address only once the
+			// control server has seen it, and the owner can rename the device in its console.
 		default:
 			return err
 		}
 	}
 }
 
-// watchLogin closes expired once a running node needs its owner to log in again.
-func watchLogin(ctx context.Context, lc *local.Client, expired chan<- struct{}) {
-	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+// watchNode reports once why a running node can no longer be reached under dnsName.
+func watchNode(ctx context.Context, lc *local.Client, dnsName string, ended chan<- error) {
+	watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
 	if err != nil {
 		return
 	}
@@ -418,7 +422,17 @@ func watchLogin(ctx context.Context, lc *local.Client, expired chan<- struct{}) 
 			return
 		}
 		if n.State != nil && *n.State == ipn.NeedsLogin {
-			close(expired)
+			ended <- errLoginExpired
+			return
+		}
+		name := ""
+		if n.SelfChange != nil {
+			name = n.SelfChange.Name
+		} else if n.InitialStatus != nil && n.InitialStatus.Self != nil {
+			name = n.InitialStatus.Self.DNSName
+		}
+		if name != "" && strings.TrimSuffix(name, ".") != dnsName {
+			ended <- errRenamed
 			return
 		}
 	}
@@ -650,8 +664,8 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
-	expired := make(chan struct{})
-	go watchLogin(watchCtx, lc, expired)
+	ended := make(chan error, 1)
+	go watchNode(watchCtx, lc, dnsName, ended)
 
 	// Proactively warm up and cache the Let's Encrypt certificate in the background so the
 	// first external MCP/OAuth client connection does not time out waiting on DNS-01 issuance.
@@ -667,9 +681,9 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		_ = httpServer.Shutdown(shutdownCtx)
 		cancelShutdown()
 		return nil
-	case <-expired:
+	case err := <-ended:
 		_ = httpServer.Close()
-		return errLoginExpired
+		return err
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
 			return fmt.Errorf("proxy serve: %w", err)

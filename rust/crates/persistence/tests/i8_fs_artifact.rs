@@ -78,6 +78,7 @@ fn command_task(execution_id: UuidV4) -> CanonicalState {
         mutation_result: None,
     });
     state.tasks.push(StoredTask {
+        agent: None,
         request_id: Some(request_id.clone()),
         task_id: task_id.clone(),
         execution_id: execution_id.clone(),

@@ -8,16 +8,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.annotation.StringRes
 import com.droidbridge.ui.R
 
 /**
  * The notification beside the small window. Some apps, Settings among them, hide every floating
  * window while they are open, and the user must still be able to stop the agent then.
  */
-internal class SecondScreenNotice(private val context: Context, private val stop: () -> Unit) {
+class SecondScreenNotice(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val action = "${context.packageName}.SECOND_SCREEN_STOP"
     private var title: String? = null
+    private var stop: () -> Unit = {}
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = stop()
     }
@@ -35,15 +37,10 @@ internal class SecondScreenNotice(private val context: Context, private val stop
             manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
     /** Posted again only when [next] differs, so one the user swiped away stays away. */
-    fun show(next: String) {
+    fun show(next: String, stop: () -> Unit) {
+        this.stop = stop
         if (next == title) return
         if (!shown) {
-            manager.createNotificationChannel(
-                // Low ones have no icon in the status bar and end up at the bottom of the shade.
-                NotificationChannel(
-                    CHANNEL, context.getString(R.string.second_screen_title), NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply { setSound(null, null) },
-            )
             context.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
         }
         title = next
@@ -54,17 +51,7 @@ internal class SecondScreenNotice(private val context: Context, private val stop
         )
         manager.notify(
             NOTIFICATION_ID,
-            Notification.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_droidbridge)
-                .setContentTitle(next)
-                .setContentText(context.getString(R.string.second_screen_notice_folded))
-                .setStyle(Notification.BigTextStyle().bigText(context.getString(R.string.second_screen_notice)))
-                .setOngoing(true)
-                .setShowWhen(false)
-                .addAction(
-                    Notification.Action.Builder(null, context.getString(R.string.second_screen_stop), pressed).build(),
-                )
-                .build(),
+            agentNotice(context, next, R.string.second_screen_notice_folded, R.string.second_screen_notice, pressed).build(),
         )
     }
 
@@ -76,7 +63,33 @@ internal class SecondScreenNotice(private val context: Context, private val stop
     }
 
     private companion object {
-        const val CHANNEL = "droidbridge_second_screen"
         const val NOTIFICATION_ID = 1101
     }
+}
+
+private const val CHANNEL = "droidbridge_second_screen"
+
+/** A notification that names the agent at work and carries Stop, which [pressed] delivers. */
+internal fun agentNotice(
+    context: Context,
+    title: String,
+    @StringRes folded: Int,
+    @StringRes expanded: Int,
+    pressed: PendingIntent,
+): Notification.Builder {
+    context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+        // Low ones have no icon in the status bar and end up at the bottom of the shade.
+        NotificationChannel(
+            CHANNEL, context.getString(R.string.agent_notice_channel), NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply { setSound(null, null) },
+    )
+    return Notification.Builder(context, CHANNEL)
+        .setSmallIcon(R.drawable.ic_stat_droidbridge)
+        .setContentTitle(title)
+        .setContentText(context.getString(folded))
+        .setStyle(Notification.BigTextStyle().bigText(context.getString(expanded)))
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setShowWhen(false)
+        .addAction(Notification.Action.Builder(null, context.getString(R.string.second_screen_stop), pressed).build())
 }

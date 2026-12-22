@@ -76,6 +76,7 @@ impl From<&AdmittedExecutor> for ExecutorRecord {
 pub enum TaskOrigin {
     Request {
         request_id: RequestId,
+        agent: Option<String>,
         executor: ExecutorRecord,
         route: ExecutorRequest,
         payload: Box<ExecutionPayload>,
