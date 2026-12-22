@@ -536,9 +536,6 @@ pub mod unix_transport;
 pub mod frontend;
 
 #[cfg(unix)]
-mod settings;
-
-#[cfg(unix)]
 mod content;
 
 #[cfg(unix)]
@@ -558,9 +555,6 @@ mod cloudflared;
 
 #[cfg(unix)]
 mod second_screen;
-
-#[cfg(unix)]
-mod ingress;
 
 #[cfg(unix)]
 mod automation_wake;

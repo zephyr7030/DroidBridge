@@ -26,7 +26,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(not(test))]
 const API_BASE_URL: &str = "https://api.openai.com/";
+/// Tests never call the control plane.
+#[cfg(test)]
+const API_BASE_URL: &str = "https://127.0.0.1:9/";
 const CLIENT_NAME: &str = "droidbridge-android";
 const WIRE_PROTOCOL_VERSION: &str = "2026-08-25";
 const POLL_LIMIT: usize = 8;
@@ -489,11 +493,7 @@ pub struct TunnelRuntime {
 }
 
 impl TunnelRuntime {
-    pub fn start<H: McpHost + 'static>(client: TunnelClient<H>) -> Result<Self, TunnelError> {
-        Self::start_with_diagnostics(client, TunnelDiagnostics::new())
-    }
-
-    pub fn start_with_diagnostics<H: McpHost + 'static>(
+    pub fn start<H: McpHost + 'static>(
         mut client: TunnelClient<H>,
         diagnostics: TunnelDiagnostics,
     ) -> Result<Self, TunnelError> {
@@ -524,6 +524,11 @@ impl TunnelRuntime {
             instance_id,
             diagnostics,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_call(&self, at_epoch_ms: i64) {
+        self.last_call_epoch_ms.store(at_epoch_ms, Ordering::SeqCst);
     }
 
     pub fn diagnostics_snapshot(&self) -> Value {

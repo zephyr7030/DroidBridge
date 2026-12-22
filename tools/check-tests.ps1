@@ -27,7 +27,8 @@ $stages = @(
             (Step 'Android clippy (runtime)' 'rust' 'cargo' ($clippy + @('-p', 'runtime', '--', '-D', 'warnings')))
         ) },
         @{ Steps = @(
-            (Script 'check-architecture'), (Script 'check-dependency-policy'), (Script 'test-notice-dependencies'),
+            (Script 'check-architecture'), (Script 'test-architecture-gate'), (Script 'check-dependency-policy'),
+            (Script 'test-notice-dependencies'),
             (Step 'tool tests' '.' 'python' @('-m', 'unittest', 'discover', '-s', 'tools', '-p', 'test_*.py')),
             (Step 'tsnet helper tests' 'go/tsnet-helper' 'go' @('test', './...'))
         ) }

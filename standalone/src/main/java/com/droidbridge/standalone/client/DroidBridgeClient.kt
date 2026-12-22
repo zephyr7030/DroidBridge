@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import org.json.JSONObject
 
 class DroidBridgeClient(
@@ -140,69 +141,34 @@ class DroidBridgeClient(
         }
     }
 
-    /** The S-MCP-003 settings reply `{schema_version,enabled,listener,...}` or `{error}`. */
-    override suspend fun mcpSettings(): String = mcpCall(IDroidBridgeRuntime::getMcpSettings)
-
-    /** Returns only after the listener is live or has failed (S-MCP-004). */
-    override suspend fun setMcpEnabled(enabled: Boolean): String = mcpCall { it.setMcpEnabled(enabled) }
-
-    override suspend fun rotateMcpToken(): String = mcpCall(IDroidBridgeRuntime::rotateMcpToken)
-
-    override suspend fun revealMcpToken(): String = mcpCall(IDroidBridgeRuntime::revealMcpToken)
-
-    override suspend fun tunnelSettings(): String = mcpCall(IDroidBridgeRuntime::getTunnelSettings)
-
-    override suspend fun configureTunnel(tunnelId: String, apiKey: String): String =
-        mcpCall { it.configureTunnel(tunnelId, apiKey) }
-
-    override suspend fun setTunnelEnabled(enabled: Boolean): String = mcpCall { it.setTunnelEnabled(enabled) }
-
-    override suspend fun clearTunnel(): String = mcpCall(IDroidBridgeRuntime::clearTunnel)
-
-    override suspend fun remoteSettings(): String = mcpCall(IDroidBridgeRuntime::getRemoteSettings)
-
-    /** This edition does not offer Cloudflare, the only transport with a [token]. */
-    override suspend fun configureRemote(publicUrl: String, transport: String, token: String, deviceName: String): String =
-        mcpCall { it.configureRemote(transport, publicUrl, deviceName) }
-
-    override suspend fun pairRemote(): String = mcpCall(IDroidBridgeRuntime::pairRemote)
-
-    override suspend fun setRemoteEnabled(enabled: Boolean): String =
-        mcpCall { it.setRemoteEnabled(enabled) }
-
-    override suspend fun revokeRemoteClient(clientId: String): String =
-        mcpCall { it.revokeRemoteClient(clientId) }
-
-    override suspend fun renameRemoteClient(clientId: String, name: String): String =
-        mcpCall { it.renameRemoteClient(clientId, name) }
-
-    override suspend fun clearRemote(): String = mcpCall(IDroidBridgeRuntime::clearRemote)
+    override suspend fun connections(operation: String, payload: JsonObject): String =
+        serviceCall { it.connections(operation, payload.toString()) }
 
     /** The S-UI-017 `{schema_version,blocker,cleanup}` reply or `{error}`. */
-    override suspend fun maintenanceState(): String = mcpCall(IDroidBridgeRuntime::getMaintenanceState)
+    override suspend fun maintenanceState(): String = serviceCall(IDroidBridgeRuntime::getMaintenanceState)
 
     /** The S-UI-017 live diagnostics snapshot; the Service bounds it to 2000 ms. */
-    override suspend fun diagnosticsSnapshot(): String = mcpCall(IDroidBridgeRuntime::getDiagnosticsSnapshot)
+    override suspend fun diagnosticsSnapshot(): String = serviceCall(IDroidBridgeRuntime::getDiagnosticsSnapshot)
 
     /** Returns only after the fresh APK Runtime instance is active or the reset failed. */
-    override suspend fun resetRuntimeData(): String = mcpCall(IDroidBridgeRuntime::resetRuntimeData)
+    override suspend fun resetRuntimeData(): String = serviceCall(IDroidBridgeRuntime::resetRuntimeData)
 
     override suspend fun strandedExecutions(): Int {
         val service = runtime ?: error("Runtime unavailable")
         return withContext(Dispatchers.IO) { service.strandedExecutions }
     }
 
-    override suspend fun clearStrandedExecutions(): String = mcpCall(IDroidBridgeRuntime::clearStrandedExecutions)
+    override suspend fun clearStrandedExecutions(): String = serviceCall(IDroidBridgeRuntime::clearStrandedExecutions)
 
     /** The S-UPD-002 `{schema_version,configured,privileged_install,installed_version_code,record}` reply. */
-    suspend fun updateMaintenance(): String = mcpCall(IDroidBridgeRuntime::getUpdateMaintenance)
+    suspend fun updateMaintenance(): String = serviceCall(IDroidBridgeRuntime::getUpdateMaintenance)
 
     suspend fun beginProductUpdate(manifest: ByteArray, signature: ByteArray): String =
-        mcpCall { it.beginProductUpdate(manifest, signature) }
+        serviceCall { it.beginProductUpdate(manifest, signature) }
 
-    suspend fun installUpdateApk(updateId: String): String = mcpCall { it.installUpdateApk(updateId) }
+    suspend fun installUpdateApk(updateId: String): String = serviceCall { it.installUpdateApk(updateId) }
 
-    suspend fun cancelUpdate(updateId: String): String = mcpCall { it.cancelUpdate(updateId) }
+    suspend fun cancelUpdate(updateId: String): String = serviceCall { it.cancelUpdate(updateId) }
 
     suspend fun keepAlive(): KeepAlive = runtimeCall { KeepAlive(it.keepAliveEnabled, it.keepAliveInEffect) }
 
@@ -213,7 +179,7 @@ class DroidBridgeClient(
         return withContext(Dispatchers.IO) { call(service) }
     }
 
-    private suspend fun mcpCall(call: (IDroidBridgeRuntime) -> String): String {
+    private suspend fun serviceCall(call: (IDroidBridgeRuntime) -> String): String {
         val service = runtime ?: error("Runtime unavailable")
         return withContext(Dispatchers.IO) { call(service) }
     }

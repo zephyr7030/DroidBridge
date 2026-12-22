@@ -8,6 +8,8 @@ mod automation_scheduler;
 mod automation_tool;
 mod cloudflared;
 mod command;
+mod connection_settings;
+mod connections;
 mod context;
 mod core;
 mod execution;
@@ -39,6 +41,8 @@ pub use automation_scheduler::*;
 pub use automation_tool::*;
 pub use cloudflared::*;
 pub use command::*;
+pub use connection_settings::{SealedApiKey, TunnelKeySeal};
+pub use connections::{AgentConnection, AgentConnections, ConnectionsConfig};
 pub use context::*;
 pub use core::*;
 pub use execution::*;
@@ -53,9 +57,6 @@ pub use ports::*;
 pub use remote_store::*;
 pub use state::*;
 pub use tsnet::*;
-pub use tunnel::{
-    TunnelClient, TunnelDiagnostics, TunnelError, TunnelRuntime, validate_tunnel_credentials,
-};
 pub use vertical::*;
 pub use visual::*;
 pub use visual_input::*;

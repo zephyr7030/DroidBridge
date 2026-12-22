@@ -636,7 +636,6 @@ private fun tunnelReadinessLabel(settings: TunnelSettingsView): Int = when {
 
 private fun tunnelReason(reason: String?): Int? = when (reason) {
     "FGS_START_REJECTED" -> R.string.reason_fgs_start_rejected
-    "NETWORK_MONITOR_FAILED" -> R.string.reason_tunnel_network_monitor_failed
     "CREDENTIALS_UNAVAILABLE" -> R.string.reason_tunnel_credentials_unavailable
     "TUNNEL_RUNTIME_FAILED" -> R.string.reason_tunnel_runtime_failed
     else -> null

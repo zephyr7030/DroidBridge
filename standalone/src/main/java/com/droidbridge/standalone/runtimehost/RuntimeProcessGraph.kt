@@ -35,9 +35,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal class RuntimeProcessGraph(application: Application) {
     val hostController: RuntimeHostController
-    val mcpSettings: McpSettingsController
-    val remoteSettings: RemoteAccessController
-    val tunnelSettings: TunnelSettingsController
+    val connections = AgentConnections()
     val keepAliveSettings: KeepAliveSettings
     val androidExecutionRegistry: AndroidExecutionRegistry
     val visualDisplay: VisualDisplayTracker
@@ -62,26 +60,14 @@ internal class RuntimeProcessGraph(application: Application) {
         McpHostBridge.install(hostController)
         val mcpPort = if (application.packageName.endsWith(DEBUG_PACKAGE_SUFFIX)) MCP_DEBUG_PORT else MCP_STABLE_PORT
         val settingsDirectory = File(application.createDeviceProtectedStorageContext().filesDir, "droidbridge")
-        mcpSettings = McpSettingsController(
-            settingsDirectory,
-            NativeMcpListener(BuildConfig.VERSION_NAME),
-            mcpPort,
-            AndroidMcpSettingsFileSystem(),
-        )
-        val tsnetBinary = File(application.applicationInfo.nativeLibraryDir, "libdroidbridge_tsnet.so").absolutePath
-        remoteSettings = RemoteAccessController(
-            settingsDirectory,
-            mcpPort,
-            BuildConfig.VERSION_NAME,
-            tsnetBinary,
-        )
-        tunnelSettings = TunnelSettingsController(
-            settingsDirectory,
-            NativeTunnelRuntime(BuildConfig.VERSION_NAME),
-            AndroidTunnelNetworkMonitor(application.getSystemService(ConnectivityManager::class.java)),
-            AndroidTunnelCredentialCipher(),
-            AndroidMcpSettingsFileSystem(),
-        )
+        check(
+            NativeRuntime.nativeConnectionsOpen(
+                settingsDirectory.apply { mkdirs() }.absolutePath,
+                mcpPort,
+                BuildConfig.VERSION_NAME,
+                File(application.applicationInfo.nativeLibraryDir, "libdroidbridge_tsnet.so").absolutePath,
+            ),
+        ) { "agent connections failed to open" }
         keepAliveSettings = KeepAliveSettings(settingsDirectory)
         visualDisplay = VisualDisplayTracker(application)
         visualEncoder = VisualImageEncoder(application)

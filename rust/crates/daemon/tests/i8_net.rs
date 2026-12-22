@@ -8,15 +8,15 @@
 
 use contract::{
     Availability, CapabilityState, DiagnosticOutcome, ErrorCode, FileTarget, FileTargetType,
-    GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, RouteEntry,
-    RuntimeReadiness, UuidV4,
+    GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, RuntimeReadiness,
+    UuidV4,
 };
 use daemon::network::{
     CaptureActivation, CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress,
     CaptureRegistry, CaptureStep, LinkFacts, NativeNetworkPort, NetworkHostSource, SOCKET_TABLES,
-    SourceDump, complete_prefix, dns_servers_from_snapshot, interface_entries, link_facts,
-    native_default_event_from_routes, parse_sockets, reply_is_complete, route_entries,
-    route_prefix, socket_protocol_for_table,
+    SourceDump, complete_prefix, default_interface_of, dns_servers_from_snapshot,
+    interface_entries, link_facts, parse_sockets, reply_is_complete, route_entries, route_prefix,
+    socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -2116,46 +2116,40 @@ fn i8_net_g15_the_port_owns_one_device_seam_and_closes_it_on_every_path() {
 }
 
 #[test]
-fn i8_net_g16_native_default_source_uses_only_direct_route_identity_facts() {
-    let routes = vec![
-        RouteEntry {
-            destination: "192.0.2.0/24".to_owned(),
-            gateway: None,
-            interface: Some("rmnet0".to_owned()),
-            metric: Some(1),
-        },
-        RouteEntry {
-            destination: "0.0.0.0/0".to_owned(),
-            gateway: Some("192.0.2.1".to_owned()),
-            interface: Some("wlan0".to_owned()),
-            metric: Some(20),
-        },
-        RouteEntry {
-            destination: "::/0".to_owned(),
-            gateway: None,
-            interface: Some("wlan0".to_owned()),
-            metric: Some(30),
-        },
+fn i8_net_g16_the_default_network_is_the_interface_that_holds_the_source_address() {
+    let link = |name: &str, addresses: &[&str]| LinkFacts {
+        index: 1,
+        name: name.to_owned(),
+        up: true,
+        loopback: false,
+        mtu: None,
+        addresses: addresses
+            .iter()
+            .map(|address| contract::InterfaceAddress {
+                address: (*address).to_owned(),
+                prefix_length: None,
+            })
+            .collect(),
+    };
+    let links = [
+        link("dummy0", &["fe80::1"]),
+        link("rmnet0", &["198.51.100.4", "2001:db8::4"]),
+        link("wlan0", &["192.0.2.9"]),
     ];
-    let observed = native_default_event_from_routes(&routes).expect("default route");
-    assert_eq!(observed.network_id.as_deref(), Some("wlan0"));
+    let default =
+        |source: Option<&str>| default_interface_of(source.map(|it| it.parse().unwrap()), &links);
     assert_eq!(
-        observed.transport, None,
-        "netlink does not establish Android transport"
+        default(Some("192.0.2.9")).unwrap().as_deref(),
+        Some("wlan0")
     );
-
-    let lost = native_default_event_from_routes(&[]).expect("established route loss");
-    assert_eq!((lost.network_id, lost.transport), (None, None));
-
-    let unresolved = vec![RouteEntry {
-        destination: "0.0.0.0/0".to_owned(),
-        gateway: None,
-        interface: None,
-        metric: None,
-    }];
     assert_eq!(
-        native_default_event_from_routes(&unresolved)
-            .expect_err("an unresolved interface is not an established loss")
+        default(Some("2001:db8::4")).unwrap().as_deref(),
+        Some("rmnet0")
+    );
+    assert_eq!(default(None).unwrap(), None);
+    assert_eq!(
+        default(Some("203.0.113.1"))
+            .expect_err("an address no interface holds is not an established loss")
             .code,
         ErrorCode::IoError,
     );

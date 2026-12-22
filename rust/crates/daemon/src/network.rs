@@ -1293,45 +1293,57 @@ impl MagiskNetworkSource {
     }
 }
 
-/// Projects the daemon's directly observed preferred default route into the event tuple.
-/// The route's interface name is the native source identity; transport is omitted because
-/// netlink does not establish Android's transport classification.
-pub fn native_default_event_from_routes(
-    routes: &[RouteEntry],
-) -> Result<NetworkDefaultChangedEvent, DomainError> {
-    let defaults = routes
+/// The interface that holds the address the kernel gives this daemon's own connections. Every
+/// Android network has a routing table of its own, so comparing their routes cannot tell the default
+/// one. None is an established loss; an address no interface holds is not.
+pub fn default_interface_of(
+    source: Option<IpAddr>,
+    links: &[LinkFacts],
+) -> Result<Option<String>, DomainError> {
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    links
         .iter()
-        .filter(|route| route_prefix(&route.destination) == Some(0))
-        .collect::<Vec<_>>();
-    if defaults.is_empty() {
-        return Ok(NetworkDefaultChangedEvent::new(None, None));
-    }
-    let selected = defaults
-        .into_iter()
-        .filter_map(|route| {
-            route
-                .interface
-                .as_ref()
-                .map(|interface| (route.metric.unwrap_or(u64::MAX), interface))
+        .find(|link| {
+            link.addresses
+                .iter()
+                .any(|held| held.address.parse() == Ok(source))
         })
-        .min_by(|left, right| left.cmp(right))
-        .ok_or_else(|| io_error("default route interface is unavailable"))?;
-    Ok(NetworkDefaultChangedEvent::new(
-        Some(selected.1.clone()),
-        None,
-    ))
+        .map(|link| Some(link.name.clone()))
+        .ok_or_else(|| io_error("the interface of the default network is unavailable"))
 }
 
+/// The interface of the network this daemon's connections use now, or none while there is no network.
 #[cfg(unix)]
-fn observe_native_default() -> Result<NetworkDefaultChangedEvent, DomainError> {
+pub(crate) fn default_interface() -> Result<Option<String>, DomainError> {
+    // Connecting a datagram socket only picks its route; nothing is sent.
+    let source = [
+        (IpAddr::V4(Ipv4Addr::UNSPECIFIED), "1.1.1.1:53"),
+        (
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            "[2606:4700:4700::1111]:53",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(any, target)| {
+        let socket = std::net::UdpSocket::bind((any, 0)).ok()?;
+        socket.connect(target).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    });
     let links = MagiskNetworkSource::dump(RTM_GETLINK)?;
     let addresses = MagiskNetworkSource::dump(RTM_GETADDR)?;
-    let routes = MagiskNetworkSource::dump(RTM_GETROUTE)?;
-    if links.truncated || addresses.truncated || routes.truncated {
-        return Err(io_error("native default route observation is incomplete"));
+    if links.truncated || addresses.truncated {
+        return Err(io_error("default network observation is incomplete"));
     }
-    let links = link_facts(&links.bytes, &addresses.bytes)?;
-    native_default_event_from_routes(&route_entries(&routes.bytes, &links)?)
+    default_interface_of(source, &link_facts(&links.bytes, &addresses.bytes)?)
+}
+
+/// The interface name is the native source identity; transport is omitted because netlink does not
+/// establish Android's transport classification.
+#[cfg(unix)]
+fn observe_native_default() -> Result<NetworkDefaultChangedEvent, DomainError> {
+    Ok(NetworkDefaultChangedEvent::new(default_interface()?, None))
 }
 
 #[cfg(unix)]
@@ -1349,7 +1361,9 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
     let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     address.nl_family = libc::AF_NETLINK as u16;
-    address.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
+    // Android moves the default network by changing rules, after the routes are in place.
+    address.nl_groups =
+        RTMGRP_LINK | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE | RTMGRP_IPV4_RULE | RTMGRP_IPV6_RULE;
     if unsafe {
         libc::bind(
             socket.as_raw_fd(),
@@ -1394,19 +1408,25 @@ fn run_route_observer(socket: OwnedFd, mut stop: UnixStream, ingress: NetworkDef
         if descriptors[0].revents == 0 {
             continue;
         }
-        let count = unsafe {
-            libc::recv(
-                socket.as_raw_fd(),
-                notification.as_mut_ptr().cast(),
-                notification.len(),
-                0,
-            )
-        };
-        if count < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        if count <= 0 {
-            return;
+        // Android changes many rules at once, and one fresh read covers all that are queued.
+        loop {
+            let count = unsafe {
+                libc::recv(
+                    socket.as_raw_fd(),
+                    notification.as_mut_ptr().cast(),
+                    notification.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if count > 0 {
+                continue;
+            }
+            match std::io::Error::last_os_error().raw_os_error() {
+                // Changes the queue had no room for are covered by the same read.
+                Some(libc::EINTR | libc::ENOBUFS) if count < 0 => {}
+                Some(libc::EAGAIN) if count < 0 => break,
+                _ => return,
+            }
         }
         if let Ok(observed) = observe_native_default() {
             let _ = ingress.observe(observed);
@@ -1421,7 +1441,7 @@ struct NativeRouteObserver {
 }
 
 /// The Magisk Runtime fallback when no authenticated APK companion owns the Android callback.
-/// One netlink subscription watches link and v4/v6 route groups; each notification triggers a
+/// One netlink subscription watches the link, route and rule groups; each notification triggers a
 /// bounded fresh dump, while the shared event plane owns baseline, equality and saturation.
 #[derive(Default)]
 pub struct NativeNetworkDefaultEventSource {
@@ -1515,6 +1535,10 @@ const RTMGRP_LINK: u32 = 0x1;
 const RTMGRP_IPV4_ROUTE: u32 = 0x40;
 #[cfg(unix)]
 const RTMGRP_IPV6_ROUTE: u32 = 0x400;
+#[cfg(unix)]
+const RTMGRP_IPV4_RULE: u32 = 0x80;
+#[cfg(unix)]
+const RTMGRP_IPV6_RULE: u32 = 0x4_0000;
 
 #[cfg(unix)]
 impl NetworkHostSource for MagiskNetworkSource {

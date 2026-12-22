@@ -200,9 +200,8 @@
     <string name="reason_runtime_unavailable">运行环境不可用。</string>
     <string name="reason_store_unavailable">运行数据不可用。</string>
     <string name="reason_tunnel_api_key_invalid">Runtime API Key 无效。</string>
-    <string name="reason_tunnel_credentials_unavailable">加密的隧道凭据不可用。请更换凭据。</string>
+    <string name="reason_tunnel_credentials_unavailable">隧道凭据不可用。请更换凭据。</string>
     <string name="reason_tunnel_invalid_config">请检查 Tunnel ID 和 Runtime API Key 格式。</string>
-    <string name="reason_tunnel_network_monitor_failed">Android 网络监控无法启动。</string>
     <string name="reason_tunnel_not_configured">请先保存隧道凭据。</string>
     <string name="reason_tunnel_not_found">这个 Tunnel ID 不存在，或当前项目无权访问。</string>
     <string name="reason_tunnel_openai_unavailable">无法连接 OpenAI。请检查网络后重试。</string>
@@ -361,8 +360,8 @@
     <string name="trigger_starts">从 %1$s 开始</string>
     <string name="trigger_weekly">每%1$s %2$s</string>
     <string name="tunnel_api_key">Runtime API Key</string>
-    <string name="tunnel_api_key_storage">保存后会加密存储在此设备上，此凭据和 OpenAI 凭据创建显示后无法再次显示，丢失后请重建，再点「更换凭据」。</string>
-    <string name="tunnel_clear_body">隧道会立即停止，并从此设备删除加密的 API 凭据。</string>
+    <string name="tunnel_api_key_storage">保存在此设备上，此凭据和 OpenAI 凭据创建显示后无法再次显示，丢失后请重建，再点「更换凭据」。</string>
+    <string name="tunnel_clear_body">隧道会立即停止，并从此设备删除 API 凭据。</string>
     <string name="tunnel_clear_title">断开并忘记凭据？</string>
     <string name="tunnel_connection_status">连接状态</string>
     <string name="tunnel_create_plugin_instructions">&#x2022; 点右上角「添加」，再点「创建 MCP 应用」\n&#x2022; 认证选「无」</string>

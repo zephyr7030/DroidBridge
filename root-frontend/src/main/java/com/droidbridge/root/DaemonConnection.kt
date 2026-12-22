@@ -119,63 +119,8 @@ class DaemonConnection(
         return reply.toString().encodeToByteArray()
     }
 
-    override suspend fun mcpSettings(): String = request("mcp_settings").toString()
-
-    override suspend fun setMcpEnabled(enabled: Boolean): String =
-        request("mcp_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
-
-    override suspend fun rotateMcpToken(): String = request("mcp_rotate_token").toString()
-
-    override suspend fun revealMcpToken(): String = request("mcp_reveal_token").toString()
-
-    override suspend fun tunnelSettings(): String = request("tunnel_settings").toString()
-
-    override suspend fun configureTunnel(tunnelId: String, apiKey: String): String =
-        request(
-            "tunnel_configure",
-            buildJsonObject {
-                put("tunnel_id", tunnelId)
-                put("api_key", apiKey)
-            },
-        ).toString()
-
-    override suspend fun setTunnelEnabled(enabled: Boolean): String =
-        request("tunnel_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
-
-    override suspend fun clearTunnel(): String = request("tunnel_clear").toString()
-
-    /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
-    override suspend fun remoteSettings(): String = request("remote_settings").toString()
-
-    override suspend fun configureRemote(publicUrl: String, transport: String, token: String, deviceName: String): String =
-        request(
-            "remote_configure",
-            buildJsonObject {
-                put("transport", transport)
-                put("public_url", publicUrl)
-                put("token", token)
-                put("device_name", deviceName)
-            },
-        ).toString()
-
-    override suspend fun pairRemote(): String = request("remote_pair").toString()
-
-    override suspend fun setRemoteEnabled(enabled: Boolean): String =
-        request("remote_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
-
-    override suspend fun revokeRemoteClient(clientId: String): String =
-        request("remote_revoke", buildJsonObject { put("client_id", clientId) }).toString()
-
-    override suspend fun renameRemoteClient(clientId: String, name: String): String =
-        request(
-            "remote_rename",
-            buildJsonObject {
-                put("client_id", clientId)
-                put("name", name)
-            },
-        ).toString()
-
-    override suspend fun clearRemote(): String = request("remote_clear").toString()
+    override suspend fun connections(operation: String, payload: JsonObject): String =
+        request(operation, payload).toString()
 
     override suspend fun maintenanceState(): String = request("maintenance_state").toString()
 

@@ -203,9 +203,8 @@
     <string name="reason_runtime_unavailable">DroidBridge Runtime is unavailable.</string>
     <string name="reason_store_unavailable">Runtime data is unavailable.</string>
     <string name="reason_tunnel_api_key_invalid">The Runtime API Key is invalid.</string>
-    <string name="reason_tunnel_credentials_unavailable">The encrypted tunnel credential is unavailable. Replace the credentials.</string>
+    <string name="reason_tunnel_credentials_unavailable">The tunnel credential is unavailable. Replace the credentials.</string>
     <string name="reason_tunnel_invalid_config">Check the Tunnel ID and Runtime API Key format.</string>
-    <string name="reason_tunnel_network_monitor_failed">Android network monitoring could not start.</string>
     <string name="reason_tunnel_not_configured">Save the tunnel credentials first.</string>
     <string name="reason_tunnel_not_found">This Tunnel ID does not exist or is not available to this project.</string>
     <string name="reason_tunnel_openai_unavailable">OpenAI could not be reached. Check the network and try again.</string>
@@ -362,8 +361,8 @@
     <string name="trigger_starts">Starts %1$s</string>
     <string name="trigger_weekly">Every %1$s at %2$s</string>
     <string name="tunnel_api_key">Runtime API Key</string>
-    <string name="tunnel_api_key_storage">Stored encrypted on this device. Neither this app nor OpenAI shows the key again: if you lose it, create a new one and tap Replace credentials.</string>
-    <string name="tunnel_clear_body">The tunnel stops immediately and its encrypted API credential is deleted from this device.</string>
+    <string name="tunnel_api_key_storage">Stored on this device. Neither this app nor OpenAI shows the key again: if you lose it, create a new one and tap Replace credentials.</string>
+    <string name="tunnel_clear_body">The tunnel stops immediately and its API credential is deleted from this device.</string>
     <string name="tunnel_clear_title">Disconnect and forget credentials?</string>
     <string name="tunnel_connection_status">Connection status</string>
     <string name="tunnel_create_plugin_instructions">&#x2022; Tap Add at the top right, then Create MCP app\n&#x2022; Set Authentication to None</string>

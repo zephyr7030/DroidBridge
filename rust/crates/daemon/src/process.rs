@@ -5,11 +5,9 @@
 use crate::{
     ModuleIdentity, ModuleObservation,
     frontend::{self, Handler, error_payload},
-    ingress::DaemonIngress,
     magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{HostSubmitter, MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
-    settings::SettingsStore,
     unix_transport::connect_abstract,
 };
 use contract::{ErrorCode, RuntimeHost, UuidV4};
@@ -18,6 +16,7 @@ use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
     StagedIdentity, StagedModule, StateStore,
 };
+use runtime::{AgentConnections, ConnectionsConfig};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -67,8 +66,7 @@ struct Daemon {
     store: Arc<StateStore>,
     recycle: Arc<Recycle>,
     host: Mutex<HostSlot>,
-    /// Taken after [host] whenever both are held.
-    ingress: Mutex<DaemonIngress<HostSubmitter>>,
+    connections: AgentConnections<HostSubmitter>,
     frontend_connected: AtomicBool,
     /// None once the supervisor could not replace the module: the update then waits for the boot.
     staged: Option<StagedModule>,
@@ -120,8 +118,15 @@ impl Daemon {
         } else {
             runtime::MCP_ROOT_STABLE_PORT
         };
-        let tsnet_binary = module_root.join("bin").join("droidbridge-tsnet");
-        let cloudflared = crate::cloudflared::command(module_root.join("bin").join("cloudflared"));
+        let connections = AgentConnections::new(ConnectionsConfig {
+            base: base.clone(),
+            port,
+            product_version: env!("CARGO_PKG_VERSION").to_owned(),
+            tunnel_key_seal: None,
+            tsnet_binary: Some(module_root.join("bin").join("droidbridge-tsnet")),
+            cloudflared: crate::cloudflared::command(module_root.join("bin").join("cloudflared")),
+        });
+        connections.attach(None);
         Ok(Self {
             identity,
             staged: std::env::var_os(persistence::UPDATE_AT_BOOT)
@@ -129,11 +134,7 @@ impl Daemon {
                 .then(|| StagedModule::of(&module_root))
                 .flatten(),
             module_root,
-            ingress: Mutex::new(
-                DaemonIngress::new(SettingsStore::new(base.clone()), port)
-                    .with_tsnet_binary(tsnet_binary)
-                    .with_cloudflared(cloudflared),
-            ),
+            connections,
             base,
             sdk_int,
             store,
@@ -166,7 +167,6 @@ impl Daemon {
                 ));
             }
             self.maintain_host();
-            self.ingress().poll_remote();
             self.connect_frontend();
             self.recycle.sleep(TICK);
         }
@@ -175,7 +175,7 @@ impl Daemon {
     fn end_host(&self, exit_code: i32) {
         Recycle::bound_shutdown(exit_code);
         let host = self.slot().host.take();
-        self.ingress().attach(None);
+        self.connections.attach(None);
         if let Some(host) = host {
             host.shutdown();
         }
@@ -209,7 +209,10 @@ impl Daemon {
             return;
         }
         slot.refreshed_at = now;
-        self.ingress().update_tsnet_dns(read_android_dns_servers());
+        self.connections.update_dns(read_android_dns_servers());
+        if let Ok(interface) = crate::network::default_interface() {
+            self.connections.default_network(interface);
+        }
         let observed = observe_module(&self.module_root, &self.identity);
         let module_ready = observed
             .as_ref()
@@ -253,7 +256,7 @@ impl Daemon {
         })();
         match activated {
             Ok(host) => {
-                self.ingress().attach(Some(host.submitter()));
+                self.connections.attach(Some(host.submitter()));
                 slot.host = Some(host);
                 slot.failure = None;
                 slot.failures = 0;
@@ -300,8 +303,10 @@ impl Daemon {
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
+        if let Some(answered) = self.connections.handle(operation, payload) {
+            return answered;
+        }
         let flag = |name: &str| payload.get(name).and_then(Value::as_bool);
-        let text = |name: &str| payload.get(name).and_then(Value::as_str);
         let answered = match operation {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
@@ -320,45 +325,6 @@ impl Daemon {
                 .map(|number| frontend::MAIN_SCREEN_WINDOW.moved(number))
                 .map(|()| json!({}))
                 .ok_or_else(invalid_payload),
-            "mcp_settings" => Ok(self.ingress().mcp_settings()),
-            "mcp_set_enabled" => flag("enabled")
-                .map(|enabled| self.ingress().mcp_set_enabled(enabled))
-                .ok_or_else(invalid_payload),
-            "mcp_rotate_token" => Ok(self.ingress().mcp_rotate()),
-            "mcp_reveal_token" => Ok(self.ingress().mcp_reveal()),
-            "tunnel_settings" => Ok(self.ingress().tunnel_settings()),
-            "tunnel_configure" => match (text("tunnel_id"), text("api_key")) {
-                (Some(tunnel_id), Some(api_key)) => {
-                    Ok(self.ingress().tunnel_configure(tunnel_id, api_key))
-                }
-                _ => Err(invalid_payload()),
-            },
-            "tunnel_set_enabled" => flag("enabled")
-                .map(|enabled| self.ingress().tunnel_set_enabled(enabled))
-                .ok_or_else(invalid_payload),
-            "tunnel_clear" => Ok(self.ingress().tunnel_clear()),
-            "remote_settings" => Ok(self.ingress().remote_settings()),
-            "remote_configure" => {
-                let transport = text("transport").unwrap_or("external");
-                let public_url = text("public_url").unwrap_or("");
-                let token = text("token").unwrap_or("");
-                let device_name = text("device_name").unwrap_or("");
-                Ok(self
-                    .ingress()
-                    .remote_configure(transport, public_url, token, device_name))
-            }
-            "remote_pair" => Ok(self.ingress().remote_pair()),
-            "remote_set_enabled" => flag("enabled")
-                .map(|enabled| self.ingress().remote_set_enabled(enabled))
-                .ok_or_else(invalid_payload),
-            "remote_revoke" => text("client_id")
-                .map(|client_id| self.ingress().remote_revoke(client_id))
-                .ok_or_else(invalid_payload),
-            "remote_rename" => text("client_id")
-                .zip(text("name"))
-                .map(|(client_id, name)| self.ingress().remote_rename(client_id, name))
-                .ok_or_else(invalid_payload),
-            "remote_clear" => Ok(self.ingress().remote_clear()),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),
             "maintenance_state" => self.maintenance_state(),
             "fault_files" => Ok(self.fault_files()),
@@ -438,7 +404,7 @@ impl Daemon {
         {
             snapshot["status"] = result.clone();
         }
-        snapshot["tunnel"] = self.ingress().tunnel_diagnostics();
+        snapshot["tunnel"] = self.connections.tunnel_diagnostics();
         snapshot
     }
 
@@ -493,7 +459,7 @@ impl Daemon {
             if let Some(host) = slot.host.as_ref() {
                 let owner = self.store.read_owner()?;
                 host.record_reset_intent(&reset_intent_for(&owner)?)?;
-                self.ingress().attach(None);
+                self.connections.attach(None);
                 if let Some(host) = slot.host.take() {
                     host.shutdown();
                 }
@@ -532,7 +498,7 @@ impl Daemon {
         if let Err(error) = reset {
             return error_payload(&error);
         }
-        let remote = self.ingress().remote_clear();
+        let remote = self.connections.clear_remote();
         slot.failures = 0;
         self.activate(&mut slot);
         match &slot.failure {
@@ -549,7 +515,7 @@ impl Daemon {
         await_live_lock_release(&self.base)?;
         let cleanup =
             persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-        if self.ingress().remote_clear().get("error").is_some() {
+        if self.connections.clear_remote().get("error").is_some() {
             return Err(DomainError::new(
                 ErrorCode::IoError,
                 "remote access was not cleared",
@@ -590,10 +556,6 @@ impl Daemon {
 
     fn slot(&self) -> MutexGuard<'_, HostSlot> {
         self.host.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn ingress(&self) -> MutexGuard<'_, DaemonIngress<HostSubmitter>> {
-        self.ingress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

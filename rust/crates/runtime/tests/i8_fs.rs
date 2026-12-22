@@ -415,27 +415,6 @@ async fn i8_fs_g04_apk_and_magisk_hosts_execute_one_filesystem_semantics_without
     }
 }
 
-#[cfg(windows)]
-#[test]
-fn i8_fs_g06_architecture_gate_rejects_both_forbidden_filesystem_boundaries() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .unwrap();
-    let status = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            "tools/test-architecture-gate.ps1",
-        ])
-        .current_dir(repository)
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
 #[derive(Clone, Copy)]
 struct FixturePrimitivePort;
 

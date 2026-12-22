@@ -4,76 +4,19 @@ internal object NativeRuntime {
     external fun nativeStart(canonicalBase: String, environmentJson: String): String
     external fun nativeSubmit(envelope: ByteArray): ByteArray
     external fun nativeQueryArtifacts(query: ByteArray, descriptor: IntArray): ByteArray?
-    external fun nativeMcpStart(port: Int, token: String, productVersion: String): Boolean
-    external fun nativeMcpSetToken(token: String): Boolean
-    external fun nativeMcpStop(): Boolean
-    external fun nativeMcpState(): String?
-    external fun nativeMcpLastCall(): Long
-    external fun nativeRemoteSettings(
-        baseDir: String,
+    external fun nativeConnectionsOpen(
+        directory: String,
         port: Int,
         productVersion: String,
-        tsnetBinary: String?,
-    ): String?
-    external fun nativeRemoteConfigure(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-        transport: String,
-        publicUrl: String,
-        deviceName: String,
-    ): String?
-    external fun nativeRemotePair(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-    ): String?
-    external fun nativeRemoteSetEnabled(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-        enabled: Boolean,
-    ): String?
-    external fun nativeRemoteRevoke(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-        clientId: String,
-    ): String?
-    external fun nativeRemoteRename(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-        clientId: String,
-        name: String,
-    ): String?
-    external fun nativeRemoteClear(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
-    ): String?
-    external fun nativeRemoteRestore(
-        baseDir: String,
-        port: Int,
-        productVersion: String,
-        tsnetBinary: String?,
+        tsnetBinary: String,
     ): Boolean
-    external fun nativeRemoteSuspend(): Boolean
-    external fun nativeRemoteIsEnabled(baseDir: String): Boolean
-    external fun nativeRemoteUpdateDns(serversCsv: String): Boolean
-    external fun nativeTunnelStart(tunnelId: String, apiKey: String, productVersion: String): Boolean
-
-    external fun nativeTunnelValidate(tunnelId: String, apiKey: String, productVersion: String): String?
-    external fun nativeTunnelStop(): Boolean
-    external fun nativeTunnelState(): String?
-    external fun nativeTunnelLastCall(): Long
-    external fun nativeTunnelLastError(): String?
+    external fun nativeConnectionsCall(operation: String, payload: String): String?
+    external fun nativeConnectionServe(connection: Int)
+    external fun nativeConnectionWithhold(connection: Int, rejected: Boolean)
+    external fun nativeConnectionEnabled(connection: Int): Boolean
+    external fun nativeConnectionHeld(connection: Int): Boolean
+    external fun nativeConnectionsNetwork(handle: Long)
+    external fun nativeConnectionsDns(serversCsv: String)
     external fun nativeTunnelDiagnostics(): String?
     external fun nativeMaintenanceState(canonicalBase: String): String?
     external fun nativeResetRuntimeHostToApk(canonicalBase: String): String?

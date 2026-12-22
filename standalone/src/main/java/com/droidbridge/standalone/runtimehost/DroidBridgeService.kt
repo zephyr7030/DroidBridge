@@ -32,6 +32,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
 class DroidBridgeService : Service() {
@@ -42,14 +45,10 @@ class DroidBridgeService : Service() {
     private lateinit var foregroundReasons: ForegroundReasonRegistry
     private lateinit var shizukuController: ShizukuController
     private lateinit var mediaProjection: MediaProjectionVisualController
-    private lateinit var mcpSettings: McpSettingsController
-    private lateinit var remoteSettings: RemoteAccessController
-    private lateinit var tunnelSettings: TunnelSettingsController
+    private lateinit var connections: AgentConnections
     private lateinit var keepAliveSettings: KeepAliveSettings
-    @Volatile private var tunnelEnabled = false
-    @Volatile private var mcpEnabled = false
-    @Volatile private var remoteEnabled = false
-    private var dnsMonitor: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var connectionEnabled = false
+    private var networkMonitor: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeTaskCount = 0L
     @Volatile private var latestStartId = 0
@@ -126,88 +125,12 @@ class DroidBridgeService : Service() {
             return shizukuController.requestAuthorization()
         }
 
-        override fun getMcpSettings(): String {
+        override fun connections(operation: String?, payload: String?): String {
             verifyCaller()
-            return this@DroidBridgeService.mcpSettings.settings()
-        }
-
-        override fun setMcpEnabled(enabled: Boolean): String {
-            verifyCaller()
-            return this@DroidBridgeService.mcpSettings.setEnabled(enabled, ::setMcpForeground)
-        }
-
-        override fun rotateMcpToken(): String {
-            verifyCaller()
-            return this@DroidBridgeService.mcpSettings.rotate()
-        }
-
-        override fun revealMcpToken(): String {
-            verifyCaller()
-            return this@DroidBridgeService.mcpSettings.reveal()
-        }
-
-        override fun getTunnelSettings(): String {
-            verifyCaller()
-            return this@DroidBridgeService.tunnelSettings.settings()
-        }
-
-        override fun configureTunnel(tunnelId: String?, apiKey: String?): String {
-            verifyCaller()
-            return this@DroidBridgeService.tunnelSettings.configure(
-                requireNotNull(tunnelId),
-                requireNotNull(apiKey),
-                ::setTunnelForeground,
+            return this@DroidBridgeService.connections.call(
+                requireNotNull(operation),
+                Json.parseToJsonElement(requireNotNull(payload)).jsonObject,
             )
-        }
-
-        override fun setTunnelEnabled(enabled: Boolean): String {
-            verifyCaller()
-            return this@DroidBridgeService.tunnelSettings.setEnabled(enabled, ::setTunnelForeground)
-        }
-
-        override fun clearTunnel(): String {
-            verifyCaller()
-            return this@DroidBridgeService.tunnelSettings.clear(::setTunnelForeground)
-        }
-
-        override fun getRemoteSettings(): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.settings()
-        }
-
-        override fun configureRemote(transport: String?, publicUrl: String?, deviceName: String?): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.configure(
-                requireNotNull(transport),
-                publicUrl.orEmpty(),
-                deviceName.orEmpty(),
-                ::setRemoteForeground,
-            )
-        }
-
-        override fun pairRemote(): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.pair()
-        }
-
-        override fun setRemoteEnabled(enabled: Boolean): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.setEnabled(enabled, ::setRemoteForeground)
-        }
-
-        override fun revokeRemoteClient(clientId: String?): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.revoke(requireNotNull(clientId))
-        }
-
-        override fun renameRemoteClient(clientId: String?, name: String?): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.rename(requireNotNull(clientId), requireNotNull(name))
-        }
-
-        override fun clearRemote(): String {
-            verifyCaller()
-            return this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
         }
 
         override fun getMaintenanceState(): String {
@@ -253,7 +176,7 @@ class DroidBridgeService : Service() {
             val reply = hostController.resetRuntimeData()
             // Remote access is Runtime data too: a reset that could not clear it did not finish.
             val finished = if (runCatching { JSONObject(reply).optBoolean("reset", false) }.getOrDefault(false)) {
-                val remote = this@DroidBridgeService.remoteSettings.clear(::setRemoteForeground)
+                val remote = this@DroidBridgeService.connections.call("remote_clear", JsonObject(emptyMap()))
                 if (runCatching { JSONObject(remote).has("error") }.getOrDefault(true)) remote else reply
             } else {
                 reply
@@ -288,9 +211,7 @@ class DroidBridgeService : Service() {
         super.onCreate()
         val graph = (application as DroidBridgeApplication).requireRuntimeGraph()
         hostController = graph.hostController
-        mcpSettings = graph.mcpSettings
-        remoteSettings = graph.remoteSettings
-        tunnelSettings = graph.tunnelSettings
+        connections = graph.connections
         keepAliveSettings = graph.keepAliveSettings
         hostController.setHintSink(::publishHint)
         foregroundReasons = ForegroundReasonRegistry(
@@ -302,7 +223,7 @@ class DroidBridgeService : Service() {
         graph.setNetworkDefaultForegroundSink { active ->
             foregroundReasons.set(ForegroundReason.SpecialUse, active)
         }
-        tunnelSettings.restore(::setTunnelForeground)
+        startNetworkMonitor()
         mediaProjection = MediaProjectionVisualController(
             service = this,
             registry = graph.androidExecutionRegistry,
@@ -325,19 +246,12 @@ class DroidBridgeService : Service() {
         )
         graph.setShizukuPrimitiveBridge(shizukuController.primitiveBridge())
         shizukuController.start()
-        tunnelSettings.enabledObserver = { enabled ->
-            tunnelEnabled = enabled
+        connections.attach(::setConnectionForeground) { enabled ->
+            connectionEnabled = enabled
             publishKeepAlive()
         }
-        mcpSettings.enabledObserver = { enabled ->
-            mcpEnabled = enabled
-            publishKeepAlive()
-        }
-        remoteSettings.enabledObserver = { enabled ->
-            remoteEnabled = enabled
-            publishKeepAlive()
-        }
-        startDnsMonitor()
+        // Off the main thread: opening the key and starting the tunnel wait for the Keystore.
+        scope.launch { connections.restore(AgentConnection.Tunnel) }
         hostController.setGuardScopeSink(shizukuController::onGuardScopeReplaced)
         startRuntime()
     }
@@ -374,23 +288,17 @@ class DroidBridgeService : Service() {
     private fun restoreMcpForUi(intent: Intent?) {
         if (intent?.action != ACTION_UI_BIND) return
         scope.launch {
-            mcpSettings.restore(::setMcpForeground)
-            remoteSettings.restore(::setRemoteForeground)
+            connections.restore(AgentConnection.Local, AgentConnection.Remote)
         }
     }
 
     /**
-     * An enabled listener needs a started Service, since a bound-only one ends with its last
-     * client even while foreground. A rejected start is the listener's FGS_START_REJECTED.
+     * An enabled connection needs a started Service, since a bound-only one ends with its last
+     * client even while foreground. A rejected start is the connection's FGS_START_REJECTED.
      */
-    private fun setMcpForeground(active: Boolean) {
+    private fun setConnectionForeground(connection: AgentConnection, active: Boolean) {
         if (active) startService(Intent(this, DroidBridgeService::class.java))
-        foregroundReasons.set(ForegroundReason.SpecialUse, active, MCP_FOREGROUND_OWNER)
-    }
-
-    private fun setRemoteForeground(active: Boolean) {
-        if (active) startService(Intent(this, DroidBridgeService::class.java))
-        foregroundReasons.set(ForegroundReason.SpecialUse, active, REMOTE_FOREGROUND_OWNER)
+        foregroundReasons.set(ForegroundReason.SpecialUse, active, connection.name)
     }
 
     /**
@@ -405,12 +313,15 @@ class DroidBridgeService : Service() {
             NativeRuntime.nativeRecordHostFault("FGS_START_REJECTED", "keepalive_wake")
             return
         }
-        tunnelSettings.restore(::setTunnelForeground)
         // The wake follows a Runtime the system ended, so restoring returns a listener it ran;
         // a boot still never starts local MCP.
-        mcpSettings.restore(::setMcpForeground)
-        remoteSettings.restore(::setRemoteForeground)
-        foregroundReasons.set(ForegroundReason.SpecialUse, false, KEEPALIVE_WAKE_OWNER)
+        scope.launch {
+            try {
+                connections.restore(*AgentConnection.entries.toTypedArray())
+            } finally {
+                foregroundReasons.set(ForegroundReason.SpecialUse, false, KEEPALIVE_WAKE_OWNER)
+            }
+        }
     }
 
     /**
@@ -419,41 +330,55 @@ class DroidBridgeService : Service() {
      */
     private fun publishKeepAlive() {
         val allowed = keepAliveSettings.state().getOrNull()?.enabled == true
-        shizukuController.setKeepAliveWanted(allowed && (tunnelEnabled || mcpEnabled || remoteEnabled))
+        shizukuController.setKeepAliveWanted(allowed && connectionEnabled)
     }
 
-    /** Supplies Android's active network DNS servers to the embedded `tsnet` helper (no `/etc/resolv.conf`). */
-    private fun startDnsMonitor() {
-        val manager = getSystemService(ConnectivityManager::class.java) ?: return
-        val push: (LinkProperties?) -> Unit = { props ->
-            val servers = props?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
-            remoteSettings.updateDns(servers)
-        }
-        runCatching { push(manager.getLinkProperties(manager.activeNetwork)) }
+    /**
+     * Tells the connections which network is the default one, so the ChatGPT tunnel moves with it,
+     * and its DNS servers, which the embedded `tsnet` helper has no `/etc/resolv.conf` to read from.
+     */
+    private fun startNetworkMonitor() {
+        val manager = getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private var current: Network? = null
+
             override fun onAvailable(network: Network) {
-                runCatching { push(manager.getLinkProperties(network)) }
+                synchronized(this) {
+                    current = network
+                    NativeRuntime.nativeConnectionsNetwork(network.networkHandle)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                synchronized(this) {
+                    if (current != network) return
+                    current = null
+                    NativeRuntime.nativeConnectionsNetwork(0)
+                }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                push(linkProperties)
+                NativeRuntime.nativeConnectionsDns(
+                    linkProperties.dnsServers.mapNotNull { it.hostAddress }.distinct().joinToString(","),
+                )
             }
         }
-        runCatching {
-            manager.registerDefaultNetworkCallback(callback)
-            dnsMonitor = callback
-        }
+        // Without it a connection is tried whatever the network does and recovers on its own time.
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkMonitor = callback }
+            .onFailure {
+                scope.launch {
+                    // Only a started Runtime records faults.
+                    hostController.start()
+                    NativeRuntime.nativeRecordHostFault("NETWORK_MONITOR_FAILED", "connections")
+                }
+            }
     }
 
-    private fun stopDnsMonitor() {
-        val callback = dnsMonitor ?: return
-        dnsMonitor = null
-        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
-    }
-
-    private fun setTunnelForeground(active: Boolean) {
-        if (active) startService(Intent(this, DroidBridgeService::class.java))
-        foregroundReasons.set(ForegroundReason.SpecialUse, active, TUNNEL_FOREGROUND_OWNER)
+    private fun stopNetworkMonitor() {
+        val callback = networkMonitor ?: return
+        networkMonitor = null
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
     }
 
     private fun setTaskActivity(activeTasks: Long) {
@@ -490,7 +415,7 @@ class DroidBridgeService : Service() {
             try {
                 // Remote access is for a phone nobody is holding, so an enabled one returns after a
                 // boot or an update without the App being opened.
-                remoteSettings.restore(::setRemoteForeground)
+                connections.restore(AgentConnection.Remote)
                 if (!hostController.wakeAutomation()) {
                     NativeRuntime.nativeRecordHostFault("RUNTIME_UNAVAILABLE", phase)
                 }
@@ -546,14 +471,9 @@ class DroidBridgeService : Service() {
 
     override fun onDestroy() {
         events.kill()
-        // The listener never outlives its foreground keeper; the committed preference stays.
-        stopDnsMonitor()
-        mcpSettings.suspendListener()
-        remoteSettings.suspend(::setRemoteForeground)
-        tunnelSettings.enabledObserver = null
-        mcpSettings.enabledObserver = null
-        remoteSettings.enabledObserver = null
-        tunnelSettings.suspendRuntime(::setTunnelForeground)
+        // No connection outlives its foreground keeper; the committed settings stay.
+        stopNetworkMonitor()
+        connections.detach()
         mediaProjection.stop()
         shizukuController.stop()
         (application as DroidBridgeApplication).requireRuntimeGraph().let { graph ->
@@ -611,9 +531,6 @@ class DroidBridgeService : Service() {
         const val ACTION_AUTOMATION_WAKE = "com.droidbridge.standalone.action.AUTOMATION_WAKE"
         const val EXTRA_AUTOMATION_PHASE = "automation_phase"
         private const val KEEPALIVE_WAKE_OWNER = "keepalive_wake"
-        private const val MCP_FOREGROUND_OWNER = "mcp"
-        private const val REMOTE_FOREGROUND_OWNER = "remote"
-        private const val TUNNEL_FOREGROUND_OWNER = "tunnel"
         private const val TASK_FOREGROUND_OWNER = "task"
         private const val AUTOMATION_WAKE_OWNER = "automation_wake"
         private const val EXTRA_RESULT_CODE = "result_code"

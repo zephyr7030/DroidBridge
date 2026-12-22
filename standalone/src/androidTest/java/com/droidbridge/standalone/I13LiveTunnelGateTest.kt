@@ -1,9 +1,11 @@
 package com.droidbridge.standalone
 
+import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.standalone.client.DroidBridgeClient
+import com.droidbridge.standalone.runtimehost.AndroidTunnelKeySeal
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsError
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
@@ -77,6 +79,44 @@ class I13LiveTunnelGateTest {
         } finally {
             client.unbind()
         }
+    }
+
+    /** The native connections read back the key the App stored, and only for the tunnel it is for. */
+    @Test
+    fun aSealedKeyIsOpenedOnlyForItsTunnel() = runBlocking {
+        val file = File(context.createDeviceProtectedStorageContext().filesDir, "droidbridge/tunnel.json")
+        assumeTrue(!file.exists())
+        val (ciphertext, iv) = AndroidTunnelKeySeal.run("seal", TUNNEL_ID, PROBE_KEY, "").split('.')
+        assertFalse(ciphertext.contains(PROBE_KEY))
+        val client = DroidBridgeClient(context)
+        try {
+            client.bind()
+            withTimeout(RUNTIME_AVAILABLE_TIMEOUT_MS) {
+                client.state.filterIsInstance<ClientState.Available>().first()
+            }
+            suspend fun reasonFor(tunnelId: String): String? {
+                file.writeText(
+                    JSONObject()
+                        .put("schema_version", 1)
+                        .put("enabled", false)
+                        .put("tunnel_id", tunnelId)
+                        .put("ciphertext", ciphertext)
+                        .put("iv", iv)
+                        .toString(),
+                )
+                Os.chmod(file.path, 384)
+                val settings = JSONObject(client.setTunnelEnabled(true))
+                assertTrue(settings.toString(), settings.getBoolean("enabled"))
+                client.setTunnelEnabled(false)
+                return settings.optString("reason").ifEmpty { null }
+            }
+            assertEquals(null, reasonFor(TUNNEL_ID))
+            assertEquals("CREDENTIALS_UNAVAILABLE", reasonFor(TUNNEL_ID.dropLast(1) + "1"))
+        } finally {
+            client.clearTunnel()
+            client.unbind()
+        }
+        assertFalse(file.exists())
     }
 
     private companion object {

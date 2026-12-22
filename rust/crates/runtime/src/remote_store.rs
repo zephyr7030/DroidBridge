@@ -326,8 +326,9 @@ impl RemoteAccessManager {
         }
     }
 
-    pub fn is_suspended(&self) -> bool {
-        self.suspended
+    /// Whether a program that carries the transport was started and is started again when it ends.
+    pub(crate) fn has_transport_program(&self) -> bool {
+        self.tsnet.is_some() || self.cloudflared.is_some()
     }
 
     pub fn store(&self) -> &RemoteStore {
@@ -836,7 +837,7 @@ fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs(5 << failures.min(6)).min(MAX_RETRY_DELAY)
 }
 
-fn read_bounded<T: for<'de> Deserialize<'de>>(
+pub(crate) fn read_bounded<T: for<'de> Deserialize<'de>>(
     path: &Path,
     bound: u64,
 ) -> Result<Option<T>, DomainError> {
@@ -883,7 +884,11 @@ fn read_bounded<T: for<'de> Deserialize<'de>>(
         .map_err(|_| DomainError::new(ErrorCode::IoError, "settings are not valid JSON"))
 }
 
-fn write_owner_only<T: Serialize>(base: &Path, name: &str, value: &T) -> Result<(), DomainError> {
+pub(crate) fn write_owner_only<T: Serialize>(
+    base: &Path,
+    name: &str,
+    value: &T,
+) -> Result<(), DomainError> {
     let body = serde_json::to_vec(value)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "settings encoding failed"))?;
     if body.len() as u64 > MAX_REMOTE_BYTES {
@@ -933,7 +938,7 @@ fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), DomainError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), DomainError> {
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| {
@@ -942,7 +947,7 @@ fn sync_directory(path: &Path) -> Result<(), DomainError> {
 }
 
 #[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<(), DomainError> {
+pub(crate) fn sync_directory(_path: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 

@@ -1,6 +1,8 @@
 package com.droidbridge.ui.client
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The one way the UI reaches the Runtime host of its edition. Every reply is the host's own JSON
@@ -14,26 +16,34 @@ interface RuntimeConnection {
 
     suspend fun submit(envelope: ByteArray): ByteArray
 
+    /**
+     * Runs one operation of the agent connections, which both editions share, and returns its reply:
+     * the committed state or `{schema_version,error}`.
+     */
+    suspend fun connections(operation: String, payload: JsonObject = JsonObject(emptyMap())): String
+
     /** The S-MCP-003 settings reply `{schema_version,enabled,listener,...}` or `{error}`. */
-    suspend fun mcpSettings(): String
+    suspend fun mcpSettings(): String = connections("mcp_settings")
 
     /** Returns only after the listener is live or has failed (S-MCP-004). */
-    suspend fun setMcpEnabled(enabled: Boolean): String
+    suspend fun setMcpEnabled(enabled: Boolean): String = connections("mcp_set_enabled", fields("enabled" to enabled))
 
-    suspend fun rotateMcpToken(): String
+    suspend fun rotateMcpToken(): String = connections("mcp_rotate_token")
 
-    suspend fun revealMcpToken(): String
+    suspend fun revealMcpToken(): String = connections("mcp_reveal_token")
 
-    suspend fun tunnelSettings(): String
+    suspend fun tunnelSettings(): String = connections("tunnel_settings")
 
-    suspend fun configureTunnel(tunnelId: String, apiKey: String): String
+    suspend fun configureTunnel(tunnelId: String, apiKey: String): String =
+        connections("tunnel_configure", fields("tunnel_id" to tunnelId, "api_key" to apiKey))
 
-    suspend fun setTunnelEnabled(enabled: Boolean): String
+    suspend fun setTunnelEnabled(enabled: Boolean): String =
+        connections("tunnel_set_enabled", fields("enabled" to enabled))
 
-    suspend fun clearTunnel(): String
+    suspend fun clearTunnel(): String = connections("tunnel_clear")
 
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
-    suspend fun remoteSettings(): String
+    suspend fun remoteSettings(): String = connections("remote_settings")
 
     /**
      * Saves the transport and what it needs: the public address, Cloudflare's [token] with it, or for
@@ -44,18 +54,24 @@ interface RuntimeConnection {
         transport: String = "external",
         token: String = "",
         deviceName: String = "",
-    ): String
+    ): String = connections(
+        "remote_configure",
+        fields("transport" to transport, "public_url" to publicUrl, "token" to token, "device_name" to deviceName),
+    )
 
     /** Issues a temporary 6-digit pairing code on the running remote OAuth server. */
-    suspend fun pairRemote(): String
+    suspend fun pairRemote(): String = connections("remote_pair")
 
-    suspend fun setRemoteEnabled(enabled: Boolean): String
+    suspend fun setRemoteEnabled(enabled: Boolean): String =
+        connections("remote_set_enabled", fields("enabled" to enabled))
 
-    suspend fun revokeRemoteClient(clientId: String): String
+    suspend fun revokeRemoteClient(clientId: String): String =
+        connections("remote_revoke", fields("client_id" to clientId))
 
-    suspend fun renameRemoteClient(clientId: String, name: String): String
+    suspend fun renameRemoteClient(clientId: String, name: String): String =
+        connections("remote_rename", fields("client_id" to clientId, "name" to name))
 
-    suspend fun clearRemote(): String
+    suspend fun clearRemote(): String = connections("remote_clear")
 
     /** The S-UI-017 `{schema_version,blocker,cleanup}` reply or `{error}`. */
     suspend fun maintenanceState(): String
@@ -70,3 +86,9 @@ interface RuntimeConnection {
 
     suspend fun clearStrandedExecutions(): String
 }
+
+private fun fields(vararg fields: Pair<String, Any>): JsonObject = JsonObject(
+    fields.associate { (name, value) ->
+        name to if (value is Boolean) JsonPrimitive(value) else JsonPrimitive(value.toString())
+    },
+)

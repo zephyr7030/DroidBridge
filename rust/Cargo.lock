@@ -41,7 +41,6 @@ dependencies = [
  "jni",
  "libc",
  "persistence",
- "reqwest",
  "runtime",
  "rustix",
  "rustls",
@@ -223,7 +222,6 @@ dependencies = [
 name = "daemon"
 version = "0.8.5"
 dependencies = [
- "base64 0.23.1",
  "chrono",
  "contract",
  "domain",

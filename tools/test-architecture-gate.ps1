@@ -18,112 +18,60 @@ function Write-Fixture([string]$RelativePath, [string]$Content) {
     [IO.File]::WriteAllText($path, $Content, [Text.UTF8Encoding]::new($false))
 }
 
-function Invoke-Gate([string]$Through) {
-    try { & $checker -RepositoryRoot $fixture -Through $Through | Out-Null }
+function Invoke-Gate {
+    try { & $checker -RepositoryRoot $fixture | Out-Null }
     finally { Set-Location $root }
 }
 
-function Assert-Rejected([scriptblock]$Mutation, [scriptblock]$Restore, [string]$Message) {
-    & $Mutation
-    $rejected = $false
-    try { Invoke-Gate 'I8-FS' } catch { $rejected = $true }
-    try { Assert-True $rejected $Message } finally { & $Restore }
+# Rejected for its own reason: a fixture that lacks a file would be rejected as well.
+function Assert-Rejected([string]$RelativePath, [string]$Content, [string]$Reason) {
+    Write-Fixture $RelativePath $Content
+    $refusal = ''
+    try { Invoke-Gate } catch { $refusal = "$_" }
+    if ($sources.Contains($RelativePath)) { Write-Fixture $RelativePath $sources[$RelativePath] }
+    else { Remove-Item -LiteralPath (Join-Path $fixture $RelativePath) -Force }
+    Assert-True ($refusal -like "*$Reason*") "$RelativePath should be refused with '$Reason', got '$refusal'"
+}
+
+$standalone = 'standalone/src/main/java/com/droidbridge/standalone'
+$rootOnly = 'impl CommandProcessPort for Magisk { fn run() { validate_command_process_request(&request, RunAs::Root) } }'
+$session = 'private val runtimeSession = AtomicReference(RuntimeSessionState(false, null))'
+$sources = @{
+    'rust/crates/runtime/src/core.rs' = 'pub struct RuntimeCore;'
+    'rust/crates/runtime/src/ports.rs' = 'pub trait ExecutionPort { fn claim_and_start(&self); fn cancel(&self); }'
+    'rust/crates/persistence/src/recovery.rs' = 'pub struct GuardRecoveryPlan; pub struct CleanGuardRecord;'
+    'rust/crates/app_native/src/command.rs' = 'impl CommandProcessPort for Apk {}'
+    'rust/crates/daemon/src/command.rs' = $rootOnly
+    "$standalone/runtimehost/RuntimeHostController.kt" = $session
+    "$standalone/execution/shizuku/ShizukuController.kt" = 'internal class ShizukuController { fun connect() = Unit }'
+    "$standalone/ui/Screen.kt" = 'import com.droidbridge.standalone.client.DroidBridgeClient'
+    'ui-common/src/main/java/com/droidbridge/ui/Shared.kt' = 'import com.droidbridge.ui.client.RuntimeConnection'
+    'root-frontend/src/main/java/com/droidbridge/root/Screen.kt' = 'import com.droidbridge.ui.client.RuntimeConnection'
+}
+foreach ($crate in @('runtime', 'persistence', 'app_native', 'daemon')) {
+    $sources["rust/crates/$crate/Cargo.toml"] = "[package]`nname = `"$crate`"`nversion = `"0.0.0`"`n"
 }
 
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 try {
-    foreach ($crate in @('runtime', 'persistence', 'app_native', 'daemon')) {
-        Write-Fixture "rust/crates/$crate/Cargo.toml" "[package]`nname = `"$crate`"`nversion = `"0.0.0`"`n"
-    }
-    Write-Fixture 'rust/crates/runtime/src/core.rs' 'pub struct RuntimeCore;'
-    Write-Fixture 'rust/crates/runtime/src/ports.rs' 'pub trait ExecutionPort { fn claim_and_start(&self); fn cancel(&self); }'
-    Write-Fixture 'rust/crates/runtime/src/ingress.rs' 'pub fn submit_public() {}'
-    Write-Fixture 'rust/crates/runtime/src/execution.rs' 'pub struct CompositeExecutionSurface;'
-    Write-Fixture 'rust/crates/runtime/src/vertical.rs' 'pub fn runtime_vertical_probe() {}'
-    Write-Fixture 'rust/crates/runtime/src/filesystem.rs' 'pub fn filesystem_preflight() {}'
-    Write-Fixture 'rust/crates/persistence/src/recovery.rs' 'pub struct GuardRecoveryPlan; pub struct CleanGuardRecord;'
-    Write-Fixture 'rust/crates/app_native/src/app_guard_recovery.rs' 'use persistence::recovery::GuardRecoveryPlan;'
-    $appAdapter = 'mod app_guard_recovery; fn submit_apk_public(host: &NativeHost, encoded: &[u8]) { runtime::submit_public(&host.core, encoded, ended_at, now_ms, dispatch_installed); }'
-    Write-Fixture 'rust/crates/app_native/src/lib.rs' $appAdapter
-    Write-Fixture 'rust/crates/daemon/src/magisk_guard_recovery.rs' 'use persistence::recovery::GuardRecoveryPlan;'
-    Write-Fixture 'rust/crates/daemon/src/process.rs' 'mod magisk_host;'
-    Write-Fixture 'rust/crates/daemon/src/lib.rs' 'pub enum DaemonOperation { HostActivate }'
-    $standalone = 'standalone/src/main/java/com/droidbridge/standalone'
-    $session = 'data class RuntimeSessionState(val started: Boolean, val activeFence: Any?, val startFailure: String); private val runtimeSession = AtomicReference(RuntimeSessionState(false, null, "RUNTIME_UNAVAILABLE"))'
-    Write-Fixture "$standalone/runtimehost/RuntimeHostController.kt" $session
-    Write-Fixture "$standalone/execution/shizuku/ShizukuController.kt" 'internal class ShizukuController { fun connect() = Unit }'
-    Write-Fixture "$standalone/execution/shizuku/ShizukuGuardExecutor.kt" 'internal class ShizukuGuardExecutor'
-    Write-Fixture "$standalone/ui/Screen.kt" 'import com.droidbridge.standalone.client.DroidBridgeClient'
-    Write-Fixture 'ui-common/src/main/java/com/droidbridge/ui/Shared.kt' 'import com.droidbridge.ui.client.RuntimeConnection'
-
-    Invoke-Gate 'I8-FS'
+    foreach ($source in $sources.GetEnumerator()) { Write-Fixture $source.Key $source.Value }
+    Invoke-Gate
     Assert-True $true 'conforming fixture was rejected'
 
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/app_native/src/lib.rs' ($appAdapter.Replace('runtime::submit_public(&host.core, ', 'host.core.submit_public('))
-    } {
-        Write-Fixture 'rust/crates/app_native/src/lib.rs' $appAdapter
-    } 'APK JNI Core-method public submission was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/runtime/src/core.rs' 'pub fn handle_filesystem_public() {}'
-    } {
-        Write-Fixture 'rust/crates/runtime/src/core.rs' 'pub struct RuntimeCore;'
-    } 'Core mother-tool routing was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/runtime/src/ports.rs' 'pub trait ExecutionPort { fn filesystem_preflight(&self); }'
-    } {
-        Write-Fixture 'rust/crates/runtime/src/ports.rs' 'pub trait ExecutionPort { fn claim_and_start(&self); fn cancel(&self); }'
-    } 'generic-port feature preflight was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/app_native/src/other.rs' 'pub struct GuardRecoveryPlan;'
-    } {
-        Remove-Item -LiteralPath (Join-Path $fixture 'rust/crates/app_native/src/other.rs') -Force
-    } 'duplicate GuardRecoveryPlan owner was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/app_native/src/lib.rs' ($appAdapter + ' struct AppRecoveryPlan;')
-    } {
-        Write-Fixture 'rust/crates/app_native/src/lib.rs' $appAdapter
-    } 'host-local App recovery plan was accepted'
-
-    Assert-Rejected {
-        Write-Fixture "$standalone/runtimehost/RuntimeHostController.kt" 'private val started = AtomicBoolean(false); private val activeFence = AtomicReference<Any?>(null)'
-    } {
-        Write-Fixture "$standalone/runtimehost/RuntimeHostController.kt" $session
-    } 'split Kotlin session projection was accepted'
-
-    Assert-Rejected {
-        Write-Fixture "$standalone/execution/shizuku/ShizukuController.kt" 'internal class ShizukuController { private suspend fun executeProcess() = Unit }'
-    } {
-        Write-Fixture "$standalone/execution/shizuku/ShizukuController.kt" 'internal class ShizukuController { fun connect() = Unit }'
-    } 'Shizuku controller-owned primitive was accepted'
-
-    Assert-Rejected {
-        Write-Fixture "$standalone/ui/Screen.kt" 'import com.droidbridge.standalone.runtimehost.NativeRuntime'
-    } {
-        Write-Fixture "$standalone/ui/Screen.kt" 'import com.droidbridge.standalone.client.DroidBridgeClient'
-    } 'standalone UI reaching the Runtime host was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'ui-common/src/main/java/com/droidbridge/ui/Shared.kt' 'import com.droidbridge.standalone.client.DroidBridgeClient'
-    } {
-        Write-Fixture 'ui-common/src/main/java/com/droidbridge/ui/Shared.kt' 'import com.droidbridge.ui.client.RuntimeConnection'
-    } 'shared UI depending on an edition was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/daemon/src/process.rs' 'struct MagiskRecoveryPlan;'
-    } {
-        Write-Fixture 'rust/crates/daemon/src/process.rs' 'mod magisk_host;'
-    } 'host-local Magisk recovery plan was accepted'
-
-    Assert-Rejected {
-        Write-Fixture 'rust/crates/runtime/src/vertical.rs' 'fn inspect_app_path() {}'
-    } {
-        Write-Fixture 'rust/crates/runtime/src/vertical.rs' 'pub fn runtime_vertical_probe() {}'
-    } 'proof-only filesystem vertical was accepted'
+    Assert-Rejected "$standalone/ui/Screen.kt" 'import com.droidbridge.standalone.runtimehost.NativeRuntime' 'illegal Kotlin dependency'
+    Assert-Rejected 'ui-common/src/main/java/com/droidbridge/ui/Shared.kt' 'import com.droidbridge.standalone.client.DroidBridgeClient' 'illegal Kotlin dependency'
+    Assert-Rejected 'root-frontend/src/main/java/com/droidbridge/root/Screen.kt' 'import rikka.shizuku.Shizuku' 'illegal Kotlin dependency'
+    Assert-Rejected 'rust/crates/runtime/Cargo.toml' "[dependencies]`npersistence.workspace = true`n" 'illegal Rust edge: runtime -> persistence'
+    Assert-Rejected 'rust/crates/runtime/src/core.rs' 'match payload { PublicPayload::Visual { call } => {} }' 'routes a tool'
+    Assert-Rejected 'rust/crates/runtime/src/ports.rs' 'pub trait ExecutionPort { fn filesystem_preflight(&self); }' 'preflight of one tool'
+    Assert-Rejected 'rust/crates/app_native/src/other.rs' 'pub struct GuardRecoveryPlan;' 'guard recovery belongs to'
+    Assert-Rejected 'rust/crates/runtime/src/other.rs' 'impl CommandProcessPort for Third {}' 'a command surface belongs to'
+    Assert-Rejected 'rust/crates/app_native/src/command.rs' 'impl CommandProcessPort for Apk { fn run() { libc::setuid(0) } }' 'the App changes its identity'
+    Assert-Rejected 'rust/crates/daemon/src/command.rs' ($rootOnly + ' fn other() { libc::setresuid(2000) }') 'the daemon changes its identity'
+    Assert-Rejected 'rust/crates/daemon/src/command.rs' ($rootOnly + ' const VIA: &str = "ShizukuProcessStart";') 'forwards a command'
+    Assert-Rejected 'rust/crates/daemon/src/command.rs' ($rootOnly.Replace('Root', 'Shell')) 'another identity than root'
+    Assert-Rejected "$standalone/runtimehost/RuntimeHostController.kt" "$session`nprivate val started = AtomicBoolean(false)" 'split across atomics'
+    Assert-Rejected "$standalone/execution/shizuku/ShizukuController.kt" 'internal class ShizukuController { private suspend fun executeProcess() = Unit }' 'runs a tool'
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
     if ($resolved.StartsWith($tmpParent + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $resolved)) {
