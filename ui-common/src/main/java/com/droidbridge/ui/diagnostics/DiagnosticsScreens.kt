@@ -1,5 +1,13 @@
 package com.droidbridge.ui.diagnostics
 
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.remember
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.common.RowTone
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.dp
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,10 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -23,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,6 +35,7 @@ import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.RuntimeConnection
+import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileRead
 import com.droidbridge.ui.common.RefreshIndicator
@@ -136,7 +141,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.diagnostics_title)) },
-                navigationIcon = { BackButton("route:Diagnostics", R.string.diagnostics_title, back) },
+                navigationIcon = { BackButton("route:Diagnostics", back) },
                 actions = { if (!state.liveLoaded || state.exporting) RefreshIndicator("diagnostics") },
             )
         },
@@ -145,70 +150,76 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
         val session = state.live?.get("session") as? JsonObject
         val runtimeHost = status.child("components")?.child("runtime_host")
         val magisk = status.child("components")?.child("magisk")
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item { Fact(R.string.diag_apk_version, apkVersion, "apk_version", R.drawable.ic_android) }
-            item { Fact(R.string.diag_runtime_host, runtimeHost.text("host") ?: session.text("host"), "runtime_host", R.drawable.ic_memory) }
-            item { Fact(R.string.diag_component_version, runtimeHost.text("component_version"), "component_version", R.drawable.ic_extension) }
-            magisk.text("daemon_version")?.let { item { Fact(R.string.diag_daemon_version, it, "daemon_version", R.drawable.ic_terminal) } }
-            magisk.text("module_version")?.let { item { Fact(R.string.diag_module_version, it, "module_version", R.drawable.ic_extension) } }
-            item { Fact(R.string.mcp_protocol_version, runtimeHost.text("protocol_version"), "protocol", R.drawable.ic_tag) }
-            item { Fact(R.string.diag_store_schema, runtimeHost.text("store_schema_version"), "store_schema", R.drawable.ic_storage) }
-            item {
-                val runtime = status.child("runtime")
-                val readiness = runtime.text("readiness")?.let { value -> runtime.text("reason")?.let { "$value $it" } ?: value }
-                Fact(R.string.diag_runtime_readiness, readiness ?: session.text("start_failure"), "runtime_readiness", R.drawable.ic_monitor_heart)
-            }
-            item {
-                val compatibility = status.child("compatibility")
-                val value = compatibility?.entries?.joinToString { (key, fact) -> "$key=${(fact as? JsonPrimitive)?.contentOrNull}" }
-                Fact(R.string.diag_ipc_compatibility, value, "ipc_compatibility", R.drawable.ic_link)
-            }
-            item {
-                val facts = listOfNotNull(status.child("grants"), status.child("capabilities"))
-                    .flatMap { it.entries }
-                    .joinToString("\n") { (key, fact) ->
-                        val entry = fact as? JsonObject
-                        listOfNotNull(key, entry.text("state"), entry.text("reason")).joinToString(" ")
-                    }
-                Fact(R.string.diag_capability_facts, facts.ifEmpty { null }, "capability_facts", R.drawable.ic_verified_user)
-            }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.diag_recent_failures)) },
-                    leadingContent = { RowIcon(R.drawable.ic_bug_report) },
-                    modifier = Modifier.testTag("diagnostics:recent_failures"),
-                )
-            }
-            val failures = state.faults.orEmpty().values
+        val failures = remember(state.faults) {
+            state.faults.orEmpty().values
                 .flatMap { read -> read.records.orEmpty().mapNotNull { it as? JsonObject } }
                 .sortedByDescending { it.text("at") }
-            if (state.faults != null && failures.isEmpty()) {
-                item {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.diagnostics_no_failures)) },
-                        leadingContent = { Icon(painterResource(R.drawable.ic_status_unknown), contentDescription = null) },
-                        modifier = Modifier.testTag("diagnostics:empty"),
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
+            // Exporting is what most people open this page for, so it comes before the facts.
+            item {
+                GroupCard {
+                    GroupItem(
+                        headlineContent = { Text(stringResource(R.string.action_export_diagnostics)) },
+                        leadingContent = { RowIcon(R.drawable.ic_download) },
+                        modifier = Modifier
+                            .clickable(enabled = !state.exporting) { createDocument.launch(viewModel.fileName()) }
+                            .testTag("diagnostics:export"),
                     )
+                    if (state.exportFailed) RouteError("diagnostics:export", retry = null)
                 }
             }
-            items(failures) { record ->
-                ListItem(
-                    headlineContent = { Text(listOfNotNull(record.text("component"), record.text("code")).joinToString(" ")) },
-                    leadingContent = { RowIcon(R.drawable.ic_status_error) },
-                    supportingContent = {
-                        Text(listOfNotNull(record.text("phase"), record.text("at"), record.text("repeat_count")?.let { "x$it" }).joinToString(" "))
-                    },
-                    modifier = Modifier.testTag("diagnostics:failure:${record.text("record_id")}"),
-                )
+            item { GroupCard(Modifier.padding(top = 16.dp)) {
+                Fact(R.string.diag_apk_version, apkVersion, "apk_version", R.drawable.ic_android)
+                Fact(R.string.diag_runtime_host, runtimeHost.text("host") ?: session.text("host"), "runtime_host", R.drawable.ic_memory)
+                Fact(R.string.diag_component_version, runtimeHost.text("component_version"), "component_version", R.drawable.ic_extension)
+                magisk.text("daemon_version")?.let { Fact(R.string.diag_daemon_version, it, "daemon_version", R.drawable.ic_terminal) }
+                magisk.text("module_version")?.let { Fact(R.string.diag_module_version, it, "module_version", R.drawable.ic_extension) }
+                Fact(R.string.mcp_protocol_version, runtimeHost.text("protocol_version"), "protocol", R.drawable.ic_tag)
+                Fact(R.string.diag_store_schema, runtimeHost.text("store_schema_version"), "store_schema", R.drawable.ic_storage)
+                run {
+                    val runtime = status.child("runtime")
+                    val readiness = runtime.text("readiness")?.let { value -> runtime.text("reason")?.let { "$value $it" } ?: value }
+                    Fact(R.string.diag_runtime_readiness, readiness ?: session.text("start_failure"), "runtime_readiness", R.drawable.ic_monitor_heart)
+                }
+                run {
+                    val compatibility = status.child("compatibility")
+                    val value = compatibility?.entries?.joinToString { (key, fact) -> "$key=${(fact as? JsonPrimitive)?.contentOrNull}" }
+                    Fact(R.string.diag_ipc_compatibility, value, "ipc_compatibility", R.drawable.ic_link)
+                }
+                run {
+                    val facts = listOfNotNull(status.child("grants"), status.child("capabilities"))
+                        .flatMap { it.entries }
+                        .joinToString("\n") { (key, fact) ->
+                            val entry = fact as? JsonObject
+                            listOfNotNull(key, entry.text("state"), entry.text("reason")).joinToString(" ")
+                        }
+                    Fact(R.string.diag_capability_facts, facts.ifEmpty { null }, "capability_facts", R.drawable.ic_verified_user)
+                }
+            } }
+            item { SectionTitle(R.string.diag_recent_failures, Modifier.padding(top = 16.dp).testTag("diagnostics:recent_failures")) }
+            if (state.faults != null && failures.isEmpty()) {
+                item {
+                    GroupCard {
+                        GroupItem(
+                            headlineContent = { Text(stringResource(R.string.diagnostics_no_failures)) },
+                            leadingContent = { RowIcon(R.drawable.ic_status_success) },
+                            modifier = Modifier.testTag("diagnostics:empty"),
+                        )
+                    }
+                }
             }
-            if (state.exportFailed) item { RouteError("diagnostics:export", retry = null) }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.action_export_diagnostics)) },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_download), contentDescription = null) },
-                    modifier = Modifier
-                        .clickable(enabled = !state.exporting) { createDocument.launch(viewModel.fileName()) }
-                        .testTag("diagnostics:export"),
+            itemsIndexed(failures) { index, record ->
+                GroupItem(
+                    headlineContent = { Text(listOfNotNull(record.text("component"), record.text("code")).joinToString(" ")) },
+                    leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
+                    supportingContent = {
+                        Text(
+                            listOfNotNull(record.text("phase"), record.text("at"), record.text("repeat_count")?.let { "x$it" })
+                                .joinToString(" "),
+                        )
+                    },
+                    modifier = Modifier.inGroup(index, failures.size).testTag("diagnostics:failure:${record.text("record_id")}"),
                 )
             }
         }
@@ -218,7 +229,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
 /** A technical fact row; an absent live value shows `state_unavailable` rather than a guess. */
 @Composable
 private fun Fact(@StringRes title: Int, value: String?, tag: String, @DrawableRes icon: Int) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(title)) },
         leadingContent = { RowIcon(icon) },
         supportingContent = { Text(value ?: stringResource(R.string.state_unavailable)) },

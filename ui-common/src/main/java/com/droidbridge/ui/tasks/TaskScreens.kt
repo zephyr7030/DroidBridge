@@ -1,5 +1,12 @@
 package com.droidbridge.ui.tasks
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.remember
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.RowIcon
+import com.droidbridge.ui.common.RowTone
 import com.droidbridge.ui.product.runtime.PublicResult
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -12,14 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemColors
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -31,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +39,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
+import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.product.tasks.TaskPresentation
 import com.droidbridge.ui.product.tasks.TaskRepository
 import com.droidbridge.ui.product.tasks.TaskSnapshot
@@ -114,9 +115,8 @@ class TaskDetailViewModel(
 }
 
 @Composable
-internal fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults.colors(), open: () -> Unit) {
-    ListItem(
-        colors = colors,
+internal fun TaskRow(row: TaskSummary, modifier: Modifier = Modifier, open: () -> Unit) {
+    GroupItem(
         headlineContent = { Text(taskName(row.tool, row.action)) },
         supportingContent = {
             Column {
@@ -125,8 +125,8 @@ internal fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults
                 Text(instant(row.startedAt ?: row.createdAt))
             }
         },
-        leadingContent = { Icon(painterResource(taskStateIcon(row.state)), contentDescription = null) },
-        modifier = Modifier.clickable(onClick = open).testTag("tasks:row:${row.taskId}"),
+        leadingContent = { RowIcon(taskStateIcon(row.state), taskStateTone(row.state)) },
+        modifier = modifier.clickable(onClick = open).testTag("tasks:row:${row.taskId}"),
     )
 }
 
@@ -148,9 +148,7 @@ fun TaskDetailRoute(viewModel: TaskDetailViewModel, back: () -> Unit) {
             TopAppBar(
                 title = { Text(stringResource(R.string.nav_tasks)) },
                 navigationIcon = {
-                    IconButton(onClick = back, modifier = Modifier.testTag("route:TaskDetail:back")) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.nav_tasks))
-                    }
+                    BackButton("route:TaskDetail", back)
                 },
                 actions = { if (showsRefresh(state.snapshot != null, state.refreshing)) RefreshIndicator("task_detail") },
             )
@@ -179,9 +177,13 @@ fun TaskDetailRoute(viewModel: TaskDetailViewModel, back: () -> Unit) {
 
 @Composable
 private fun TaskDetailContent(snapshot: TaskSnapshot, failed: Boolean) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            ListItem(
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item { GroupCard {
+            GroupItem(
                 headlineContent = { Text(taskName(snapshot.tool, snapshot.action), style = MaterialTheme.typography.titleMedium) },
                 supportingContent = {
                     Column {
@@ -195,12 +197,10 @@ private fun TaskDetailContent(snapshot: TaskSnapshot, failed: Boolean) {
                         }
                     }
                 },
-                leadingContent = { Icon(painterResource(taskStateIcon(snapshot.state)), contentDescription = null) },
+                leadingContent = { RowIcon(taskStateIcon(snapshot.state), taskStateTone(snapshot.state)) },
                 modifier = Modifier.testTag("task_detail:state"),
             )
-        }
-        item {
-            ListItem(
+            GroupItem(
                 headlineContent = { TimeLine(R.string.task_detail_created, snapshot.createdAt) },
                 supportingContent = if (snapshot.startedAt == null && snapshot.endedAt == null) null else ({
                     Column {
@@ -208,23 +208,28 @@ private fun TaskDetailContent(snapshot: TaskSnapshot, failed: Boolean) {
                         snapshot.endedAt?.let { TimeLine(R.string.task_detail_ended, it) }
                     }
                 }),
+                leadingContent = { RowIcon(R.drawable.ic_history, RowTone.Neutral) },
                 modifier = Modifier.testTag("task_detail:times"),
             )
-        }
+        } }
         val body = snapshot.result?.let { R.string.task_detail_result to it } ?: snapshot.error?.let { R.string.task_detail_error to it }
         body?.let { (label, value) ->
-            item {
-                ListItem(
+            item { GroupCard {
+                val text = remember(value) { TaskPresentation.prettyJson(value) }
+                GroupItem(
                     headlineContent = { Text(stringResource(label)) },
-                    supportingContent = { SelectionContainer { Text(TaskPresentation.prettyJson(value)) } },
+                    supportingContent = { SelectionContainer { Text(text) } },
                     modifier = Modifier.testTag("task_detail:body"),
                 )
+            } }
+        }
+        val outputs = TaskPresentation.outputRefs(snapshot.result)
+        if (outputs.isNotEmpty()) item { GroupCard {
+            outputs.forEach { ref ->
+                GroupItem(headlineContent = { Text(ref) }, modifier = Modifier.testTag("task_detail:output:$ref"))
             }
-        }
-        items(TaskPresentation.outputRefs(snapshot.result)) { ref ->
-            ListItem(headlineContent = { Text(ref) }, modifier = Modifier.testTag("task_detail:output:$ref"))
-        }
-        if (failed) item { RouteError("task_detail:cancel", retry = null) }
+        } }
+        if (failed) item { GroupCard { RouteError("task_detail:cancel", retry = null) } }
     }
 }
 
@@ -234,7 +239,7 @@ private fun TimeLine(@StringRes label: Int, value: String) {
 }
 
 @Composable
-private fun instant(value: String): String {
+internal fun instant(value: String): String {
     val locale = LocalConfiguration.current.locales[0]
     return TaskPresentation.formatInstant(value, ZoneId.systemDefault(), locale)
 }
@@ -247,6 +252,7 @@ internal fun taskName(tool: String, action: String): String =
 private val taskNames = mapOf(
     "context.status" to R.string.task_context_status,
     "context.catalog" to R.string.task_context_catalog,
+    "context.diagnostics" to R.string.task_context_diagnostics,
     "filesystem.inspect" to R.string.task_filesystem_inspect,
     "filesystem.read" to R.string.task_filesystem_read,
     "filesystem.write" to R.string.task_filesystem_write,
@@ -261,12 +267,25 @@ private val taskNames = mapOf(
     "visual.observe" to R.string.task_visual_observe,
     "visual.view" to R.string.task_visual_view,
     "visual.interact" to R.string.task_visual_interact,
+    "visual.sequence" to R.string.task_visual_interact,
+    "visual.read_list" to R.string.task_visual_read_list,
+    "visual.lease" to R.string.task_visual_lease,
+    "visual.second_screen" to R.string.task_visual_second_screen,
     "android.package" to R.string.task_android_package,
     "android.launch" to R.string.task_android_launch,
     "android.intent" to R.string.task_android_intent,
     "android.clipboard" to R.string.task_android_clipboard,
     "android.notification" to R.string.task_android_notification,
     "automation.execution" to R.string.task_automation_execution,
+    "automation.list" to R.string.task_automation_read,
+    "automation.get" to R.string.task_automation_read,
+    "automation.save" to R.string.task_automation_save,
+    "automation.set_enabled" to R.string.task_automation_set_enabled,
+    "automation.delete" to R.string.task_automation_delete,
+    "automation.run" to R.string.task_automation_execution,
+    "task_control.list" to R.string.task_task_control_read,
+    "task_control.get" to R.string.task_task_control_read,
+    "task_control.cancel" to R.string.task_task_control_cancel,
 )
 
 @Composable
@@ -297,4 +316,10 @@ internal fun taskStateIcon(state: String): Int = when (state) {
     "created", "queued", "running" -> R.drawable.ic_status_schedule
     "failed", "cancelled", "interrupted" -> R.drawable.ic_status_error
     else -> R.drawable.ic_status_unknown
+}
+
+internal fun taskStateTone(state: String): RowTone = when (state) {
+    "completed", "created", "queued", "running" -> RowTone.Accent
+    "failed", "interrupted" -> RowTone.Error
+    else -> RowTone.Neutral
 }

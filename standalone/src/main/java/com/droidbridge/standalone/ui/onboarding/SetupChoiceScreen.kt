@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.droidbridge.standalone.R as AppR
+import com.droidbridge.ui.common.GroupShape
 import com.droidbridge.ui.product.settings.AgentType
 import com.droidbridge.ui.settings.BackButton
 
@@ -54,7 +55,7 @@ fun SetupChoiceRoute(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(AppR.string.setup_choice_title)) },
-                navigationIcon = { BackButton("route:SetupChoice", AppR.string.setup_choice_title, back) },
+                navigationIcon = { BackButton("route:SetupChoice", back) },
             )
         },
         bottomBar = {
@@ -93,6 +94,7 @@ private fun ChoiceCard(
     select: () -> Unit,
 ) {
     Card(
+        shape = GroupShape,
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
                 MaterialTheme.colorScheme.primaryContainer

@@ -1,13 +1,18 @@
 package com.droidbridge.ui.settings
 
+import androidx.compose.ui.semantics.semantics
+import com.droidbridge.ui.common.TabTopBar
 import com.droidbridge.ui.mcp.agentConnectionLabel
 import com.droidbridge.ui.common.GroupCard
 import com.droidbridge.ui.product.home.AgentConnectionSummary
-import androidx.compose.ui.res.pluralStringResource
+import com.droidbridge.ui.common.setupSummary
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.RowChevron
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.common.inGroup
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import com.droidbridge.ui.product.mcp.MCP_PROTOCOL_VERSION
@@ -19,7 +24,6 @@ import android.os.Build
 import android.os.LocaleList
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +43,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -54,14 +57,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
+import com.droidbridge.ui.common.AppIcon
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -97,7 +99,7 @@ private fun openLink(context: android.content.Context, url: String) {
 /** Where people can support the project; one page for both editions. */
 private const val SUPPORT_URL = "https://ko-fi.com/zephyr7030"
 
-enum class SettingsDestination { Capabilities, AgentConnections, Diagnostics, Updates, Data, About, Welcome }
+enum class SettingsDestination { Capabilities, AgentConnections, Activity, Diagnostics, Updates, Data, About, Welcome }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,13 +107,15 @@ fun SettingsRoute(
     theme: ThemePreference,
     setTheme: (ThemePreference) -> Unit,
     status: SettingsStatus,
+    stopControls: StopControlsViewModel,
     open: (SettingsDestination) -> Unit,
 ) {
     var choosingTheme by rememberSaveable { mutableStateOf(false) }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
     Scaffold(
-        modifier = Modifier.testTag("route:Settings"),
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.nav_settings)) }) },
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("route:Settings"),
+        topBar = { TabTopBar(title = { Text(stringResource(R.string.nav_settings)) }, scroll = scroll) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
@@ -123,21 +127,22 @@ fun SettingsRoute(
                     R.string.capabilities_title,
                     R.drawable.ic_verified_user,
                     "settings:capabilities",
-                    when {
-                        status.pendingSetup > 0 ->
-                            pluralStringResource(R.plurals.capabilities_remaining, status.pendingSetup, status.pendingSetup)
-                        status.checking -> stringResource(R.string.capabilities_checking)
-                        else -> stringResource(R.string.home_all_ready)
-                    },
+                    setupSummary(status.pendingSetup, status.checking),
                 ) { open(SettingsDestination.Capabilities) }
-                RowDivider()
                 Link(
                     R.string.agent_connection_title,
                     R.drawable.ic_smart_toy,
                     "settings:agent",
                     status.agent?.let { agentConnectionLabel(it) } ?: stringResource(R.string.capabilities_checking),
                 ) { open(SettingsDestination.AgentConnections) }
+                Link(
+                    R.string.activity_title,
+                    R.drawable.ic_history,
+                    "settings:activity",
+                    stringResource(R.string.activity_summary),
+                ) { open(SettingsDestination.Activity) }
             }
+            group(R.string.settings_group_stop) { StopControlRows(stopControls) }
             group(R.string.settings_group_maintenance) {
                 Link(
                     R.string.diagnostics_title,
@@ -145,7 +150,6 @@ fun SettingsRoute(
                     "settings:diagnostics",
                     stringResource(R.string.settings_diagnostics_summary),
                 ) { open(SettingsDestination.Diagnostics) }
-                RowDivider()
                 Link(
                     R.string.settings_data,
                     R.drawable.ic_storage,
@@ -158,7 +162,6 @@ fun SettingsRoute(
             }
             group(R.string.settings_group_appearance) {
                 LanguageItem()
-                RowDivider()
                 Link(
                     R.string.settings_theme,
                     R.drawable.ic_palette,
@@ -173,7 +176,6 @@ fun SettingsRoute(
                     "settings:support",
                     stringResource(R.string.settings_support_summary),
                 ) { openLink(context, SUPPORT_URL) }
-                RowDivider()
                 if (status.offersSetupGuide) {
                     // Always reachable fallback into first-launch setup, whatever state the app is in.
                     Link(
@@ -182,7 +184,6 @@ fun SettingsRoute(
                         "settings:welcome",
                         stringResource(R.string.settings_welcome_summary),
                     ) { open(SettingsDestination.Welcome) }
-                    RowDivider()
                 }
                 Link(
                     R.string.settings_about,
@@ -191,7 +192,6 @@ fun SettingsRoute(
                     stringResource(R.string.settings_about_summary),
                 ) { open(SettingsDestination.About) }
                 status.newerVersionAvailable?.let { newer ->
-                    RowDivider()
                     Link(
                         R.string.settings_updates,
                         R.drawable.ic_system_update,
@@ -322,13 +322,8 @@ data class SettingsStatus(
 private fun LazyListScope.group(@StringRes title: Int, rows: @Composable () -> Unit) {
     item(key = title) {
         Column {
-            Text(
-                stringResource(title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-            GroupCard { Column { rows() } }
+            SectionTitle(title)
+            GroupCard { rows() }
         }
     }
 }
@@ -343,21 +338,12 @@ private fun Link(
     enabled: Boolean = true,
     action: () -> Unit,
 ) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(title)) },
         supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = { RowIcon(icon) },
-        trailingContent = { RowIcon(R.drawable.ic_chevron_right) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        trailingContent = { RowChevron() },
         modifier = Modifier.clickable(enabled = enabled, onClick = action).testTag(tag),
-    )
-}
-
-@Composable
-private fun RowDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 56.dp),
-        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
 
@@ -428,18 +414,18 @@ fun DataRoute(viewModel: DataViewModel, back: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_data)) },
-                navigationIcon = { BackButton("route:Data", R.string.settings_data, back) },
+                navigationIcon = { BackButton("route:Data", back) },
                 actions = { if (state.running != null) RefreshIndicator("data") },
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            if (state.failed) item { RouteError("data", retry = null) }
-            items(viewModel.actions) { action ->
-                ListItem(
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
+            if (state.failed) item { GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("data", retry = null) } }
+            itemsIndexed(viewModel.actions) { index, action ->
+                GroupItem(
                     headlineContent = { Text(stringResource(action.title)) },
                     leadingContent = { RowIcon(action.icon) },
-                    modifier = Modifier
+                    modifier = Modifier.inGroup(index, viewModel.actions.size)
                         .clickable(enabled = state.running == null) { viewModel.request(action) }
                         .testTag("data:${action.tag}"),
                 )
@@ -474,27 +460,36 @@ fun AboutRoute(
 ) {
     val context = LocalContext.current
     val packageInfo = remember { context.packageManager.getPackageInfo(context.packageName, 0) }
-    val icon = remember { context.packageManager.getApplicationIcon(context.packageName).toBitmap().asImageBitmap() }
     Scaffold(
         modifier = Modifier.testTag("route:About"),
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_about)) },
-                navigationIcon = { BackButton("route:About", R.string.settings_about, back) },
+                navigationIcon = { BackButton("route:About", back) },
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge) },
-                    supportingContent = { Text("${packageInfo.versionName} (${packageInfo.longVersionCode})") },
-                    leadingContent = { Image(icon, contentDescription = null, modifier = Modifier.size(56.dp)) },
-                    modifier = Modifier.testTag("about:app"),
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 24.dp).semantics(mergeDescendants = true) {}.testTag("about:app"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AppIcon(Modifier.size(80.dp))
+                    Text(
+                        stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                    Text(
+                        "${packageInfo.versionName} (${packageInfo.longVersionCode})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            item {
-                ListItem(
+            item { GroupCard {
+                GroupItem(
                     headlineContent = { Text(stringResource(R.string.about_android_support)) },
                     supportingContent = {
                         Text("${stringResource(R.string.about_abi)}  ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
@@ -502,25 +497,19 @@ fun AboutRoute(
                     leadingContent = { RowIcon(R.drawable.ic_android) },
                     modifier = Modifier.testTag("about:platform"),
                 )
-            }
-            item {
-                ListItem(
+                GroupItem(
                     headlineContent = { Text(stringResource(R.string.about_mcp_protocol_version)) },
                     supportingContent = { Text(MCP_PROTOCOL_VERSION) },
                     leadingContent = { RowIcon(R.drawable.ic_tag) },
                     modifier = Modifier.testTag("about:mcp_protocol"),
                 )
-            }
-            item {
-                ListItem(
+                GroupItem(
                     headlineContent = { Text(stringResource(R.string.about_licenses)) },
                     leadingContent = { RowIcon(R.drawable.ic_description) },
                     modifier = Modifier.clickable(onClick = openLicenses).testTag("about:licenses"),
                 )
-            }
-            repositoryUrl?.let { url ->
-                item {
-                    ListItem(
+                repositoryUrl?.let { url ->
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.about_repository)) },
                         supportingContent = { Text(url) },
                         leadingContent = { RowIcon(R.drawable.ic_code) },
@@ -529,7 +518,7 @@ fun AboutRoute(
                             .testTag("about:repository"),
                     )
                 }
-            }
+            } }
         }
     }
 }
@@ -543,26 +532,28 @@ fun LicensesRoute(entries: List<LicenseEntry>, notices: () -> String, back: () -
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.licenses_title)) },
-                navigationIcon = { BackButton("route:Licenses", R.string.licenses_title, back) },
+                navigationIcon = { BackButton("route:Licenses", back) },
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.about_third_party_notices)) },
-                    leadingContent = { Icon(painterResource(R.drawable.ic_description), contentDescription = null) },
-                    modifier = Modifier.clickable { showingNotices = true }.testTag("licenses:third_party_notices"),
-                )
+                GroupCard(Modifier.padding(bottom = 16.dp)) {
+                    GroupItem(
+                        headlineContent = { Text(stringResource(R.string.about_third_party_notices)) },
+                        leadingContent = { RowIcon(R.drawable.ic_description) },
+                        modifier = Modifier.clickable { showingNotices = true }.testTag("licenses:third_party_notices"),
+                    )
+                }
             }
             if (entries.isEmpty()) {
-                item { RouteEmpty("licenses", R.string.licenses_empty) }
+                item { RouteEmpty("licenses", R.drawable.ic_description, R.string.licenses_empty) }
             } else {
-                items(entries, key = { "${it.name}@${it.version}" }) { entry ->
-                    ListItem(
+                itemsIndexed(entries, key = { _, entry -> "${entry.name}@${entry.version}" }) { index, entry ->
+                    GroupItem(
                         headlineContent = { Text(entry.name) },
                         supportingContent = { Text(entry.supportingText) },
-                        modifier = Modifier.testTag("licenses:${entry.name}"),
+                        modifier = Modifier.inGroup(index, entries.size).testTag("licenses:${entry.name}"),
                     )
                 }
             }
@@ -587,9 +578,9 @@ fun LicensesRoute(entries: List<LicenseEntry>, notices: () -> String, back: () -
 }
 
 @Composable
-fun BackButton(tag: String, @StringRes description: Int, back: () -> Unit) {
+fun BackButton(tag: String, back: () -> Unit) {
     IconButton(onClick = back, modifier = Modifier.testTag("$tag:back")) {
-        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(description))
+        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.action_back))
     }
 }
 

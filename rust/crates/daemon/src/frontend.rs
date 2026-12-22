@@ -72,6 +72,12 @@ struct WindowMove {
     aside: bool,
 }
 
+/// Takes the window or notification on the main screen away.
+#[derive(Serialize)]
+struct WindowClose {
+    close: bool,
+}
+
 /// The window through which the user stops an agent on the main screen. The frontend announces it
 /// before it shows it, so that no picture is taken and no touch sent while it is in the way.
 pub(crate) static MAIN_SCREEN_WINDOW: MainScreenWindow = MainScreenWindow {
@@ -124,6 +130,17 @@ impl MainScreenWindow {
         state.shown = shown;
         self.changed.notify_all();
         state.aside
+    }
+
+    pub(crate) fn close(&self) {
+        let Some(writer) = self.state().writer.clone() else {
+            return;
+        };
+        // A link that has ended took the window with it.
+        let _ = send_json(
+            &mut writer.lock().unwrap_or_else(PoisonError::into_inner),
+            &WindowClose { close: true },
+        );
     }
 
     pub(crate) fn moved(&self, number: u64) {

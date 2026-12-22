@@ -5,8 +5,8 @@ mod app_guard_recovery;
 mod app_host;
 mod automation_wake;
 mod command;
-mod guard;
 mod connections;
+mod guard;
 mod network;
 mod visual;
 
@@ -1005,7 +1005,7 @@ pub(crate) fn publish_task_activity(
 
 #[cfg(target_os = "android")]
 pub(crate) fn show_main_screen_notice(
-    notice: &runtime::MainScreenNotice,
+    notice: Option<&runtime::MainScreenNotice>,
 ) -> Result<(), DomainError> {
     let dispatcher = ANDROID_EXECUTION_DISPATCHER.get().ok_or_else(|| {
         DomainError::new(
@@ -1013,23 +1013,32 @@ pub(crate) fn show_main_screen_notice(
             "Android notice dispatcher is unavailable",
         )
     })?;
-    let lifetime_ms = i64::try_from(notice.lifetime_ms)
+    let choice = notice.map_or(
+        runtime::StopChoice {
+            button: false,
+            volume_keys: false,
+        },
+        |_| connections::stop_choice(),
+    );
+    let lifetime_ms = i64::try_from(notice.map_or(0, |notice| notice.lifetime_ms))
         .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "notice lifetime overflow"))?;
     let vm = JavaVM::singleton()
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "Java VM is unavailable"))?;
     vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let agent = match &notice.agent {
+        let agent = match notice.and_then(|notice| notice.agent.as_ref()) {
             Some(agent) => env.new_string(agent)?.into(),
             None => JObject::null(),
         };
         env.call_static_method(
             &**dispatcher,
             jni_str!("agentOnMainScreen"),
-            jni_sig!("(Ljava/lang/String;ZJ)V"),
+            jni_sig!("(Ljava/lang/String;ZJZZ)V"),
             &[
                 JValue::Object(&agent),
-                JValue::Bool(notice.renewal),
+                JValue::Bool(notice.is_some_and(|notice| notice.renewal)),
                 JValue::Long(lifetime_ms),
+                JValue::Bool(choice.button),
+                JValue::Bool(choice.volume_keys),
             ],
         )?;
         Ok(())
@@ -1063,7 +1072,7 @@ pub(crate) fn move_main_screen_notice(_aside: bool) -> Result<(), DomainError> {
 
 #[cfg(not(target_os = "android"))]
 pub(crate) fn show_main_screen_notice(
-    _notice: &runtime::MainScreenNotice,
+    _notice: Option<&runtime::MainScreenNotice>,
 ) -> Result<(), DomainError> {
     Ok(())
 }
@@ -1638,7 +1647,7 @@ fn reset_runtime_data(base: &Path) -> String {
         let cleanup = persistence::guard_cleanup_verified(base, &read_boot_id()?, &ProcFacts)?;
         // While the intent is recorded an interrupted reset goes on at the next start, so what
         // belongs to it is removed first.
-        connections::clear_remote_for_reset(base)?;
+        connections::clear_for_reset(base)?;
         store.recover_confirmed_reset(cleanup).map(|_| ())
     })();
     match outcome {
@@ -1963,6 +1972,25 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     }
 }
 
+/// Whether this press of volume-down, seen by the accessibility service, completes a stop.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeVolumeDownPressed(
+    _env: EnvUnowned,
+    _class: JClass,
+    at_ms: jlong,
+) -> jboolean {
+    static PRESSES: Mutex<runtime::VolumeDownPresses> =
+        Mutex::new(runtime::VolumeDownPresses::new());
+    let mut presses = PRESSES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if presses.press(at_ms.unsigned_abs()) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeNetworkDefaultChanged(
     mut env: EnvUnowned,
@@ -2020,6 +2048,34 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
         Outcome::Ok(value) => value,
         Outcome::Err(_) | Outcome::Panic(_) => JNI_FALSE,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeNotificationPosted(
+    mut env: EnvUnowned,
+    _class: JClass,
+    package_name: JString,
+    title: JString,
+    text: JString,
+) {
+    let _ = env
+        .with_env(|owned| -> jni::errors::Result<()> {
+            let package_name = package_name.mutf8_chars(owned)?.to_str().into_owned();
+            let title = title.mutf8_chars(owned)?.to_str().into_owned();
+            let text = text.mutf8_chars(owned)?.to_str().into_owned();
+            let _ = with_host(|host| {
+                host.core
+                    .notification_events()
+                    .publish(runtime::NotificationPosted {
+                        package_name,
+                        title: Some(title),
+                        text: Some(text),
+                    });
+                Ok(())
+            });
+            Ok(())
+        })
+        .into_outcome();
 }
 
 #[unsafe(no_mangle)]
@@ -2201,6 +2257,33 @@ pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_Shizuku
     {
         Outcome::Ok(value) => value,
         Outcome::Err(_) | Outcome::Panic(_) => -1,
+    }
+}
+
+/// Writes one byte to the pipe for each three quick presses of volume-down, until its reader is gone.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_ShizukuNativeLauncher_nativeWatchVolumeDown(
+    _env: EnvUnowned,
+    _class: JClass,
+    pipe: jint,
+) -> jboolean {
+    let read = || {
+        let mut descriptor = libc::pollfd {
+            fd: pipe,
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: the descriptor is one initialized pollfd.
+        unsafe { libc::poll(&mut descriptor, 1, 0) == 0 }
+    };
+    let stop = || {
+        // SAFETY: the caller keeps the pipe open for the length of this call.
+        unsafe { libc::write(pipe, [1_u8].as_ptr().cast(), 1) };
+    };
+    match runtime::watch_volume_down(read, stop) {
+        Ok(()) => JNI_TRUE,
+        Err(_) => JNI_FALSE,
     }
 }
 

@@ -8,7 +8,9 @@ import android.os.Build
 import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -17,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,8 +34,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.droidbridge.ui.R
 import com.droidbridge.standalone.R as AppR
+import com.droidbridge.ui.R
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.client.DroidBridgeClient
@@ -49,8 +52,8 @@ import com.droidbridge.standalone.product.update.UpdateMaintenanceView
 import com.droidbridge.standalone.product.update.UpdateManager
 import com.droidbridge.standalone.product.update.UpdateState
 import com.droidbridge.ui.common.RefreshIndicator
-import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.common.RouteLoading
+import com.droidbridge.ui.common.RowTone
 import com.droidbridge.ui.settings.BackButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -201,26 +204,30 @@ fun UpdatesRoute(viewModel: UpdatesViewModel, apkVersion: String, back: () -> Un
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(AppR.string.updates_title)) },
-                navigationIcon = { BackButton("route:Updates", AppR.string.updates_title, back) },
+                navigationIcon = { BackButton("route:Updates", back) },
                 actions = { if (state.busy || updates.downloading) RefreshIndicator("updates") },
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item {
-                ListItem(
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item { GroupCard {
+                GroupItem(
                     headlineContent = { Text(stringResource(AppR.string.updates_current_version)) },
                     leadingContent = { RowIcon(R.drawable.ic_info) },
                     supportingContent = { Text(apkVersion) },
                     modifier = Modifier.testTag("updates:current_version"),
                 )
-            }
+            } }
             item {
                 Button(
                     onClick = viewModel::check,
                     enabled = maintenance != null && !updates.downloading &&
                         updates.check != UpdateCheck.Checking && updates.check != UpdateCheck.Unconfigured,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 56.dp).testTag("updates:check"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("updates:check"),
                 ) { Text(stringResource(AppR.string.action_check_for_updates)) }
             }
             val failure = state.actionFailure ?: state.readFailure ?: record?.installFailure
@@ -298,7 +305,7 @@ private fun LazyListScope.maintenanceActions(
             TextButton(
                 onClick = { cancel(record) },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp).testTag("updates:cancel"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("updates:cancel"),
             ) { Text(stringResource(R.string.action_cancel)) }
         }
     }
@@ -306,17 +313,19 @@ private fun LazyListScope.maintenanceActions(
 
 @Composable
 private fun Status(@StringRes text: Int, version: String?, tag: String, @DrawableRes icon: Int) {
-    ListItem(
-        headlineContent = { Text(stringResource(text)) },
-        leadingContent = { RowIcon(icon) },
-        supportingContent = version?.let { { Text(it) } },
-        modifier = Modifier.testTag("updates:$tag"),
-    )
+    GroupCard {
+        GroupItem(
+            headlineContent = { Text(stringResource(text)) },
+            leadingContent = { RowIcon(icon) },
+            supportingContent = version?.let { { Text(it) } },
+            modifier = Modifier.testTag("updates:$tag"),
+        )
+    }
 }
 
 @Composable
 private fun Progress(text: String, tag: String) {
-    Text(text, Modifier.padding(16.dp).testTag("updates:$tag"))
+    Text(text, Modifier.padding(horizontal = 16.dp).testTag("updates:$tag"))
 }
 
 @Composable
@@ -324,7 +333,7 @@ private fun Action(@StringRes text: Int, tag: String, enabled: Boolean, onClick:
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 56.dp).testTag("updates:$tag"),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("updates:$tag"),
     ) { Text(stringResource(text)) }
 }
 
@@ -354,15 +363,17 @@ private fun UpdateFailure(failure: MaintenanceReply.Refused) {
         "read_maintenance", "recover_maintenance", "cleanup_downloads" -> AppR.string.updates_stage_refresh
         else -> AppR.string.updates_stage_request
     }
-    ListItem(
-        headlineContent = { Text(stringResource(reason)) },
-        supportingContent = {
-            Text(stringResource(AppR.string.updates_error_details, stringResource(stage) + (failure.stage?.let { " (" + it + ")" } ?: ""), failure.code))
-        },
-        leadingContent = { RowIcon(R.drawable.ic_info) },
-        trailingContent = { CopyDiagnostics(UpdateFailureInfo(failure.stage ?: "request", failure.code)) },
-        modifier = Modifier.testTag("updates:action_error"),
-    )
+    GroupCard {
+        GroupItem(
+            headlineContent = { Text(stringResource(reason)) },
+            supportingContent = {
+                Text(stringResource(AppR.string.updates_error_details, stringResource(stage) + (failure.stage?.let { " (" + it + ")" } ?: ""), failure.code))
+            },
+            leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
+            trailingContent = { CopyDiagnostics(UpdateFailureInfo(failure.stage ?: "request", failure.code)) },
+            modifier = Modifier.testTag("updates:action_error"),
+        )
+    }
 }
 
 private val NETWORK_FAILURES = setOf("DNS_FAILED", "TIMEOUT", "TLS_FAILED", "CONNECT_FAILED")
@@ -383,15 +394,15 @@ private fun StepFailure(failure: UpdateFailureInfo, retry: (() -> Unit)?) {
         else -> AppR.string.updates_stage_request
     }
     Column {
-        ListItem(
+        GroupCard { GroupItem(
             headlineContent = { Text(stringResource(reason)) },
             supportingContent = {
                 Text(stringResource(AppR.string.updates_error_details, stringResource(stage) + " (" + failure.stage + ")", failure.code))
             },
-            leadingContent = { RowIcon(R.drawable.ic_status_error) },
+            leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
             trailingContent = { CopyDiagnostics(failure) },
             modifier = Modifier.testTag("updates:step_error"),
-        )
+        ) }
         retry?.let { action ->
             TextButton(onClick = action, modifier = Modifier.padding(horizontal = 8.dp).testTag("updates:retry")) {
                 Text(stringResource(R.string.action_retry))

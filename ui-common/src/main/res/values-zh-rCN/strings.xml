@@ -13,6 +13,7 @@
     <string name="action_add_step">添加步骤</string>
     <string name="action_allow">允许</string>
     <string name="action_authorize">授权</string>
+    <string name="action_back">返回</string>
     <string name="action_cancel">取消</string>
     <string name="action_cancel_task">取消任务</string>
     <string name="action_confirm">确认</string>
@@ -49,6 +50,8 @@
     <string name="action_stop_capture">&#x505C;&#x6B62;&#x5C4F;&#x5E55;&#x6355;&#x83B7;</string>
     <string name="action_update_module">更新模块</string>
     <string name="agent_connected">%1$s 已连接</string>
+    <string name="agent_blocked">%1$s 需要处理</string>
+    <string name="agent_starting">%1$s 正在连接</string>
     <string name="agent_waiting">%1$s 已开启，等待智能体</string>
     <string name="agent_connection_idle">未连接</string>
     <string name="agent_connection_title">智能体连接</string>
@@ -126,7 +129,7 @@
     <string name="dialog_reset_host_title">将运行环境宿主重置为 APK？</string>
     <string name="dialog_reset_mcp_body">当前令牌会立即失效，智能体需要重新接入。</string>
     <string name="dialog_reset_mcp_title">重置本地 MCP 凭据？</string>
-    <string name="dialog_reset_runtime_body">任务、自动化、制品，以及远程连接的设置和授权都会删除。</string>
+    <string name="dialog_reset_runtime_body">任务、自动化、制品、操作记录，以及远程连接的设置和授权都会删除。</string>
     <string name="dialog_reset_runtime_title">重置运行数据？</string>
     <string name="dialog_rotate_token_body">当前令牌将立即失效。</string>
     <string name="dialog_rotate_token_title">重新生成访问令牌？</string>
@@ -148,6 +151,8 @@
     <string name="field_key">按键</string>
     <string name="field_long_press">长按</string>
     <string name="field_network">网络</string>
+    <string name="field_notification_text">正文包含（可选）</string>
+    <string name="field_notification_title">标题包含（可选）</string>
     <string name="field_run_as">运行身份</string>
     <string name="field_seconds">秒数</string>
     <string name="field_target_text">输入框里的文字</string>
@@ -161,7 +166,6 @@
     <string name="home_state_no_agent">未连接智能体</string>
     <string name="home_state_usable">可用</string>
     <string name="home_state_waiting">已开启，等待智能体</string>
-    <string name="home_status_title">DroidBridge 状态</string>
     <string name="home_updates">更新与兼容性</string>
     <string name="key_back">返回</string>
     <string name="key_enter">回车</string>
@@ -224,6 +228,11 @@
     <string name="settings_group_app">应用</string>
     <string name="settings_group_appearance">外观</string>
     <string name="settings_group_connection">连接</string>
+    <string name="settings_group_stop">停止操作主屏幕的智能体</string>
+    <string name="settings_stop_button">画面停止按钮</string>
+    <string name="settings_stop_button_summary">智能体操作时显示</string>
+    <string name="settings_stop_volume">音量键急停</string>
+    <string name="settings_stop_volume_summary">快速连按三次音量减键</string>
     <string name="settings_group_maintenance">维护</string>
     <string name="settings_language">语言</string>
     <string name="settings_open_welcome">打开欢迎页</string>
@@ -350,11 +359,16 @@
     <string name="trigger_every_minutes">每 %1$d 分钟</string>
     <string name="trigger_kind_daily">每天</string>
     <string name="trigger_kind_every">每隔一段时间</string>
+    <string name="trigger_kind_notification">收到应用通知时</string>
     <string name="trigger_kind_once">仅一次</string>
     <string name="trigger_kind_weekly">每周</string>
     <string name="trigger_network_any">网络切换时</string>
     <string name="trigger_network_cellular">切到移动网络时</string>
     <string name="trigger_network_wifi">连上 Wi-Fi 时</string>
+    <string name="trigger_notification">收到“%1$s”的通知时</string>
+    <string name="trigger_notification_access">需要通知访问权限</string>
+    <string name="trigger_notification_text">正文包含“%1$s”</string>
+    <string name="trigger_notification_title">标题包含“%1$s”</string>
     <string name="trigger_once">%1$s 运行一次</string>
     <string name="trigger_started">卓爱桥启动时</string>
     <string name="trigger_starts">从 %1$s 开始</string>
@@ -411,7 +425,6 @@
         <item quantity="other">重复 %1$d 次</item>
     </plurals>
     <string name="reason_backend_not_connected">root 后端没有运行。请在 root 管理器中确认 DroidBridge 模块已启用，然后重启手机。</string>
-    <string name="capabilities_all_set">全部就绪</string>
     <string name="nav_home">首页</string>
     <string name="settings_data_summary_runtime">凭据与运行数据</string>
     <string name="shizuku_state_compat_required">需要配置 Compat Hub</string>
@@ -423,7 +436,7 @@
     <string name="remote_clear_title">清除远程连接设置？</string>
     <string name="remote_clients_empty">还没有授权的智能体。</string>
     <string name="remote_clients_title">已授权的智能体</string>
-    <string name="remote_copied">已复制连接器地址</string>
+    <string name="remote_copied">已复制%1$s</string>
     <string name="remote_copy">复制</string>
     <string name="remote_enable_link_copied">已复制 Tailscale 开启链接</string>
     <string name="remote_enabled">远程连接</string>
@@ -447,6 +460,7 @@
     <string name="remote_pin_show">显示</string>
     <string name="remote_public_url">公网地址</string>
     <string name="remote_rename">改名</string>
+    <string name="remote_client_menu">%1$s 的更多操作</string>
     <string name="remote_rename_title">智能体名称</string>
     <string name="remote_revoke">吊销</string>
     <string name="remote_revoke_body">%1$s 需要重新授权才能再访问。</string>
@@ -549,4 +563,20 @@
     <string name="second_screen_empty">等待智能体打开应用</string>
     <string name="second_screen_hide">隐藏到侧边</string>
     <string name="second_screen_show">显示副屏小窗</string>
+    <string name="activity_title">操作记录</string>
+    <string name="activity_summary">智能体最近的操作</string>
+    <string name="activity_empty">暂无操作记录</string>
+    <string name="activity_unknown">结果未知</string>
+    <string name="action_clear">清除</string>
+    <string name="dialog_clear_activity_title">清除操作记录？</string>
+    <string name="task_context_diagnostics">读取诊断</string>
+    <string name="task_visual_read_list">读取列表</string>
+    <string name="task_visual_lease">保持屏幕会话</string>
+    <string name="task_visual_second_screen">副屏</string>
+    <string name="task_automation_read">查看自动化</string>
+    <string name="task_automation_save">保存自动化</string>
+    <string name="task_automation_set_enabled">启用或停用自动化</string>
+    <string name="task_automation_delete">删除自动化</string>
+    <string name="task_task_control_read">查看任务</string>
+    <string name="task_task_control_cancel">取消任务</string>
 </resources>

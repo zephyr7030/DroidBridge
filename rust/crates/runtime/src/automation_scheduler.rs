@@ -1,6 +1,6 @@
 //! Admission driver for one active Runtime instance (S-LIFE-003, S-AUTO-001): host wakes admit
 //! persisted dues, the ready host generation publishes `runtime.ready` once, and default-network
-//! changes admit `network.default_changed` Automations. Each admitted execution runs on its own
+//! changes and new notifications admit the Automations waiting for them. Each admitted execution runs on its own
 //! task; its settlement, not this driver, is the canonical outcome.
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 };
 use chrono::DateTime;
 use contract::{AutomationId, ErrorCode, ScalarValue};
-use domain::DomainError;
+use domain::{DomainError, NOTIFICATION_POSTED_EVENT};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
@@ -179,6 +179,8 @@ where
             }
         }
         self.reconcile_network_subscription(network).await?;
+        let notifications = self.core.notification_events();
+        notifications.want(self.core.requires_event(NOTIFICATION_POSTED_EVENT).await?);
         tokio::select! {
             fired = wait_for_wake(projection) => {
                 fired?;
@@ -193,6 +195,9 @@ where
                 // The plane invalidated this subscription; the next pass resubscribes.
                 None => *network = None,
             },
+            posted = notifications.next() => {
+                self.admit_event(NOTIFICATION_POSTED_EVENT, posted.facts()).await?;
+            }
         }
         Ok(())
     }

@@ -2,7 +2,11 @@
 //! that frames them; initialization-based clients of the 2025 revisions are served alongside. The facade owns no Task, Automation, capability or host truth: every tool call
 //! and resource query goes to the currently authoritative Runtime through [`McpHost`].
 
-use crate::{PortFuture, command::new_uuid};
+use crate::{
+    PortFuture,
+    activity_log::{self, ActivityLog, ActivityOutcome},
+    command::new_uuid,
+};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -10,7 +14,7 @@ use base64::{
 use contract::{ErrorCode, PublicPayload, RequestId};
 use domain::DomainError;
 use serde_json::{Map, Value, json};
-use std::{borrow::Cow, collections::BTreeSet, io::Read};
+use std::{borrow::Cow, collections::BTreeSet, io::Read, sync::Arc};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 /// The initialization-based revisions the same endpoint also serves, newest first (a dual-era
@@ -112,6 +116,7 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
                 "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
                 "- When you know the next few inputs, send them together with action sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
+                "- To read a list, chat or article that goes on below or above the screen, use read_list: it scrolls by itself and returns the whole text in one call.\n",
                 "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
                 "- You work on a second screen while the user keeps using the phone: open the app with android launch, which returns its screen, then interact. ",
                 "To see what the user has on their own screen, observe with screen=\"main\"; leave it alone otherwise. `screen` in each result says which one it shows.\n",
@@ -514,6 +519,7 @@ pub struct McpFacade<H> {
     host: H,
     product_version: String,
     tools: Value,
+    activity: Option<Arc<ActivityLog>>,
 }
 
 impl<H: McpHost> McpFacade<H> {
@@ -530,7 +536,15 @@ impl<H: McpHost> McpFacade<H> {
             host,
             product_version,
             tools: tool_definitions()?,
+            activity: None,
         })
+    }
+
+    /// Records every call that reaches the Runtime.
+    #[must_use]
+    pub fn with_activity(mut self, activity: Arc<ActivityLog>) -> Self {
+        self.activity = Some(activity);
+        self
     }
 
     /// Handles one HTTP request against the token currently committed by the settings owner.
@@ -807,7 +821,7 @@ impl<H: McpHost> McpFacade<H> {
         };
         // A failure this facade answers itself is named the way the Runtime names one, so a caller
         // reads `<tool>.<action>` from either.
-        let operation = match arguments["action"].as_str() {
+        let operation = match arguments.get("action").and_then(Value::as_str) {
             Some(action) => format!("{name}.{action}"),
             None => name.to_owned(),
         };
@@ -886,6 +900,7 @@ impl<H: McpHost> McpFacade<H> {
                 CallStage::NotSent,
             );
         };
+        let mut activity = activity_log::begin(self.activity.as_deref(), caller, &operation);
         let response = match self.host.submit(encoded).await {
             Ok(response) => response,
             // A request this facade could not hand over may still have been served, so the answer
@@ -967,6 +982,12 @@ impl<H: McpHost> McpFacade<H> {
         } else {
             CallStage::Failed
         };
+        activity.ended(match stage {
+            CallStage::Completed => ActivityOutcome::Completed,
+            CallStage::Unknown => ActivityOutcome::Unknown,
+            CallStage::Failed | CallStage::NotSent => ActivityOutcome::Failed,
+        });
+        drop(activity);
         let mut meta = self.call_meta(&request_id, stage);
         if !is_error {
             match self.ref_expiries(&structured).await {
@@ -1568,6 +1589,7 @@ fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
         })
         .or_else(|| second_screen_step(code, arguments))
         .or_else(|| clipboard_step(code, arguments))
+        .or_else(|| notification_step(code, arguments))
         .or_else(|| path_step(code, arguments));
     if let Some(step) = named
         .or_else(|| text_step(code, arguments))
@@ -1654,6 +1676,15 @@ fn path_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str>
     let target = arguments.get("input")?.get("target")?;
     (code == "NOT_FOUND" && target.get("type")?.as_str()? == "path")
         .then_some("Nothing exists at this path.")
+}
+
+fn notification_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
+    (code == "STALE_REFERENCE" && arguments.get("action")?.as_str()? == "notification").then_some(
+        concat!(
+            "That notification is gone or has changed, as many do once they are answered. List the ",
+            "notifications again and use the new reference."
+        ),
+    )
 }
 
 /// An App in the background is shown an empty clipboard, which says nothing about what it holds.
@@ -2472,5 +2503,24 @@ mod schema_tests {
                 reachable_schema_definitions(schema.as_object().unwrap(), &Map::new()).unwrap_err();
             assert_eq!(error.code, ErrorCode::InternalError);
         }
+    }
+}
+
+#[cfg(test)]
+mod next_step_tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_reference_names_what_to_read_again() {
+        let message = |action: &str| {
+            let arguments = json!({"action": action, "input": {"operation": "get"}});
+            let error = with_next_step(
+                json!({"code": "STALE_REFERENCE"}),
+                arguments.as_object().unwrap(),
+            );
+            error["message"].as_str().unwrap().to_owned()
+        };
+        assert!(message("notification").contains("List the notifications again"));
+        assert!(message("interact").contains("Call visual observe again"));
     }
 }

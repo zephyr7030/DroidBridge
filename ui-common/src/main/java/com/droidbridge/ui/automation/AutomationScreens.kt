@@ -1,5 +1,26 @@
 package com.droidbridge.ui.automation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.GroupShape
+import com.droidbridge.ui.common.RowTone
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.common.TabTopBar
+import com.droidbridge.ui.common.inGroup
+import com.droidbridge.ui.common.RowIcon
+import com.droidbridge.ui.common.CheckSwitch
+import com.droidbridge.ui.common.RouteEmpty
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.droidbridge.ui.product.runtime.PublicError
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -39,7 +60,6 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -50,7 +70,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -77,6 +96,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidbridge.ui.R
+import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.product.automation.AutomationExecutionRow
 import com.droidbridge.ui.product.automation.AutomationPlan
 import com.droidbridge.ui.product.automation.AutomationPlans
@@ -91,7 +111,6 @@ import com.droidbridge.ui.product.automation.StepLine
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -100,6 +119,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import androidx.compose.ui.platform.LocalLocale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -114,6 +135,7 @@ fun AutomationsRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     KeepCurrent { viewModel.poll() }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val snackbar = remember { SnackbarHostState() }
     val bulkResult = state.bulkResult
     val bulkText = bulkResult?.let { stringResource(R.string.snackbar_bulk_delete_result, it.deleted, it.failed) }
@@ -132,7 +154,7 @@ fun AutomationsRoute(
     }
     val loading = stringResource(R.string.state_loading)
     Scaffold(
-        modifier = Modifier.testTag("route:Automations"),
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("route:Automations"),
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
@@ -143,8 +165,9 @@ fun AutomationsRoute(
             )
         },
         topBar = {
-            TopAppBar(
+            TabTopBar(
                 title = { Text(stringResource(R.string.nav_automations)) },
+                scroll = scroll,
                 actions = {
                     if (state.rows != null && (state.refreshing || state.bulkDeleteActive)) {
                         CircularProgressIndicator(
@@ -167,19 +190,21 @@ fun AutomationsRoute(
             when {
                 rows == null && state.loadFailed -> ErrorItem(retry = viewModel::refresh)
                 rows == null -> LoadingIndicator()
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                // The bottom space keeps the last row's switch clear of the New button.
+                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 96.dp)) {
                     item(key = "intro") { AutomationIntro(expandedAtFirst = rows.isEmpty()) }
                     if (rows.isEmpty()) {
                         item(key = "empty") {
-                            ListItem(
-                                headlineContent = { Text(stringResource(R.string.automations_empty)) },
-                                leadingContent = { Icon(painterResource(R.drawable.ic_status_unknown), contentDescription = null) },
-                                modifier = Modifier.testTag("automations:empty"),
-                            )
+                            RouteEmpty("automations", R.drawable.ic_nav_automations, R.string.automations_empty)
                         }
                     }
-                    items(rows, key = AutomationRow::automationId) { row ->
-                        AutomationListItem(row, row.automationId in state.switching, { openDetail(row.automationId) }) { enabled ->
+                    itemsIndexed(rows, key = { _, row -> row.automationId }) { index, row ->
+                        AutomationListItem(
+                            row,
+                            row.automationId in state.switching,
+                            Modifier.inGroup(index, rows.size),
+                            { openDetail(row.automationId) },
+                        ) { enabled ->
                             viewModel.setEnabled(row, enabled)
                         }
                     }
@@ -203,7 +228,9 @@ fun AutomationsRoute(
 private fun AutomationIntro(expandedAtFirst: Boolean) {
     var expanded by rememberSaveable { mutableStateOf(expandedAtFirst) }
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        shape = GroupShape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
             .clickable { expanded = !expanded }
             .testTag("automations:intro"),
     ) {
@@ -230,11 +257,17 @@ private fun AutomationIntro(expandedAtFirst: Boolean) {
 }
 
 @Composable
-private fun AutomationListItem(row: AutomationRow, switching: Boolean, open: () -> Unit, setEnabled: (Boolean) -> Unit) {
+private fun AutomationListItem(
+    row: AutomationRow,
+    switching: Boolean,
+    modifier: Modifier,
+    open: () -> Unit,
+    setEnabled: (Boolean) -> Unit,
+) {
     val tag = "automations:row:${row.automationId}"
-    ListItem(
+    GroupItem(
         headlineContent = { Text(row.name) },
-        leadingContent = { Icon(painterResource(triggerIcon(row.trigger)), contentDescription = null) },
+        leadingContent = { RowIcon(triggerIcon(row.trigger)) },
         supportingContent = {
             Column {
                 row.trigger?.let { Text(triggerText(it)) }
@@ -242,14 +275,14 @@ private fun AutomationListItem(row: AutomationRow, switching: Boolean, open: () 
             }
         },
         trailingContent = {
-            Switch(
+            CheckSwitch(
                 checked = row.enabled,
                 enabled = !switching,
                 onCheckedChange = setEnabled,
                 modifier = Modifier.testTag("$tag:enabled"),
             )
         },
-        modifier = Modifier.clickable(onClick = open).testTag(tag),
+        modifier = modifier.clickable(onClick = open).testTag(tag),
     )
 }
 
@@ -301,9 +334,7 @@ fun AutomationDetailRoute(
             TopAppBar(
                 title = { Text(detail?.automation?.string("name").orEmpty()) },
                 navigationIcon = {
-                    IconButton(onClick = back, modifier = Modifier.testTag("route:AutomationDetail:back")) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.nav_automations))
-                    }
+                    BackButton("route:AutomationDetail", back)
                 },
                 actions = {
                     if (detail != null) {
@@ -324,17 +355,17 @@ fun AutomationDetailRoute(
             when {
                 detail == null && state.loadError != null -> ErrorItem(retry = viewModel::refresh)
                 detail == null -> LoadingIndicator()
-                else -> LazyColumn(Modifier.fillMaxSize()) {
-                    item(key = "enabled") {
-                        ListItem(
+                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+                    item(key = "trigger") { SectionTitle(R.string.automation_trigger) }
+                    item(key = "enabled") { GroupCard {
+                        GroupItem(
                             headlineContent = { Text(triggerText(detail.automation.getValue("trigger") as JsonObject)) },
                             leadingContent = {
-                                Icon(painterResource(triggerIcon(detail.automation["trigger"] as? JsonObject)), contentDescription = null)
+                                RowIcon(triggerIcon(detail.automation["trigger"] as? JsonObject))
                             },
-                            overlineContent = { Text(stringResource(R.string.automation_trigger)) },
                             supportingContent = triggerDetail(detail.automation.getValue("trigger") as JsonObject)?.let { { Text(it) } },
                             trailingContent = {
-                                Switch(
+                                CheckSwitch(
                                     checked = detail.enabled,
                                     enabled = !state.switching,
                                     onCheckedChange = viewModel::setEnabled,
@@ -342,10 +373,13 @@ fun AutomationDetailRoute(
                                 )
                             },
                         )
-                    }
+                    } }
                     item(key = "steps") {
-                        SectionHeader(R.string.automation_actions)
-                        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SectionTitle(R.string.automation_actions, Modifier.padding(top = 24.dp))
+                        Column(
+                            Modifier.fillMaxWidth().clip(GroupShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             AutomationSteps.describe(detail.automation.getValue("action") as JsonObject)
                                 .forEachIndexed { index, line -> StepLineText(line, index, runAs) }
                             if (state.plan == null) {
@@ -371,26 +405,25 @@ fun AutomationDetailRoute(
                         Button(
                             onClick = viewModel::runNow,
                             enabled = !state.runPending,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 48.dp)
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp)
                                 .testTag("automation_detail:action_run"),
                         ) {
                             Icon(painterResource(R.drawable.ic_play), contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(if (state.runPending) R.string.automation_run_pending else R.string.action_run_now))
                         }
-                        HorizontalDivider()
                     }
-                    item(key = "history") { SectionHeader(R.string.automation_history) }
+                    item(key = "history") { SectionTitle(R.string.automation_history, Modifier.padding(top = 24.dp)) }
                     if (detail.history.isEmpty()) {
                         item(key = "history:empty") {
-                            ListItem(headlineContent = { Text(stringResource(R.string.automation_history_empty)) })
+                            GroupCard { GroupItem(headlineContent = { Text(stringResource(R.string.automation_history_empty)) }) }
                         }
                     }
-                    items(detail.history, key = AutomationExecutionRow::taskId) { execution ->
-                        ListItem(
+                    itemsIndexed(detail.history, key = { _, execution -> execution.taskId }) { index, execution ->
+                        GroupItem(
                             headlineContent = { Text(formatInstant(execution.triggeredAt)) },
                             supportingContent = { ExecutionSummary(execution) },
-                            modifier = Modifier.clickable { openTask(execution.taskId) }
+                            modifier = Modifier.inGroup(index, detail.history.size).clickable { openTask(execution.taskId) }
                                 .testTag("automation_detail:run:${execution.taskId}"),
                         )
                     }
@@ -476,7 +509,7 @@ private fun conditionText(line: StepLine.If): String = when {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-fun AutomationEditorRoute(viewModel: AutomationEditorViewModel, back: () -> Unit) {
+fun AutomationEditorRoute(viewModel: AutomationEditorViewModel, notificationsMissing: Boolean, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     // Leaving is consumed once: an exiting entry can compose again and must not pop twice.
     LaunchedEffect(state.finished) {
@@ -497,9 +530,7 @@ fun AutomationEditorRoute(viewModel: AutomationEditorViewModel, back: () -> Unit
                     Text(stringResource(if (state.saved?.name.isNullOrEmpty()) R.string.automation_new_title else R.string.automation_edit_title))
                 },
                 navigationIcon = {
-                    IconButton(onClick = leave, modifier = Modifier.testTag("route:AutomationEditor:back")) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.nav_automations))
-                    }
+                    BackButton("route:AutomationEditor", leave)
                 },
             )
         },
@@ -527,7 +558,7 @@ fun AutomationEditorRoute(viewModel: AutomationEditorViewModel, back: () -> Unit
                 plan == null && state.loadError != null -> ErrorItem(retry = viewModel::retry)
                 plan == null && state.saved == null && state.loadError == null && state.plan == null -> LoadingIndicator()
                 plan == null -> Text(stringResource(R.string.automation_readonly), Modifier.padding(16.dp))
-                else -> PlanForm(plan, viewModel)
+                else -> PlanForm(plan, viewModel, notificationsMissing)
             }
         }
     }
@@ -549,7 +580,7 @@ fun AutomationEditorRoute(viewModel: AutomationEditorViewModel, back: () -> Unit
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun PlanForm(plan: AutomationPlan, viewModel: AutomationEditorViewModel) {
+private fun PlanForm(plan: AutomationPlan, viewModel: AutomationEditorViewModel, notificationsMissing: Boolean) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -561,9 +592,9 @@ private fun PlanForm(plan: AutomationPlan, viewModel: AutomationEditorViewModel)
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("automation_editor:name"),
         )
-        SectionTitle(R.string.automation_trigger)
-        TriggerForm(plan.trigger) { trigger -> viewModel.update { it.copy(trigger = trigger) } }
-        SectionTitle(R.string.automation_actions)
+        SectionTitle(R.string.automation_trigger, Modifier.padding(top = 8.dp))
+        TriggerForm(plan.trigger, notificationsMissing) { trigger -> viewModel.update { it.copy(trigger = trigger) } }
+        SectionTitle(R.string.automation_actions, Modifier.padding(top = 8.dp))
         plan.steps.forEachIndexed { index, step ->
             StepCard(index, step, plan.steps.size, viewModel)
         }
@@ -581,7 +612,8 @@ private fun PlanForm(plan: AutomationPlan, viewModel: AutomationEditorViewModel)
                 StepKind.entries.forEach { kind ->
                     ListItem(
                         headlineContent = { Text(stringResource(kind.label)) },
-                        leadingContent = { Icon(painterResource(kind.icon), contentDescription = null) },
+                        leadingContent = { RowIcon(kind.icon) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier
                             .clickable {
                                 chooser = false
@@ -603,6 +635,7 @@ private enum class TriggerKind(@StringRes val label: Int, @DrawableRes val icon:
     Once(R.string.trigger_kind_once, R.drawable.ic_event),
     Started(R.string.trigger_started, R.drawable.ic_power),
     Network(R.string.trigger_network_any, R.drawable.ic_wifi),
+    Notification(R.string.trigger_kind_notification, R.drawable.ic_notifications),
 }
 
 @DrawableRes
@@ -616,11 +649,12 @@ private fun PlanTrigger.kind(): TriggerKind = when (this) {
     is PlanTrigger.Once -> TriggerKind.Once
     PlanTrigger.RuntimeStarted -> TriggerKind.Started
     is PlanTrigger.NetworkChanged -> TriggerKind.Network
+    is PlanTrigger.NotificationPosted -> TriggerKind.Notification
 }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-private fun TriggerForm(trigger: PlanTrigger, change: (PlanTrigger) -> Unit) {
+private fun TriggerForm(trigger: PlanTrigger, notificationsMissing: Boolean, change: (PlanTrigger) -> Unit) {
     val time = when (trigger) {
         is PlanTrigger.Daily -> trigger.time
         is PlanTrigger.Weekly -> trigger.time
@@ -643,6 +677,7 @@ private fun TriggerForm(trigger: PlanTrigger, change: (PlanTrigger) -> Unit) {
                 TriggerKind.Once -> PlanTrigger.Once(LocalDate.now().plusDays(1).atTime(time))
                 TriggerKind.Started -> PlanTrigger.RuntimeStarted
                 TriggerKind.Network -> PlanTrigger.NetworkChanged(null)
+                TriggerKind.Notification -> PlanTrigger.NotificationPosted("")
             },
         )
     }
@@ -704,6 +739,27 @@ private fun TriggerForm(trigger: PlanTrigger, change: (PlanTrigger) -> Unit) {
             },
             tag = "automation_editor:trigger:network",
         ) { change(PlanTrigger.NetworkChanged(it)) }
+        is PlanTrigger.NotificationPosted -> {
+            AppField(trigger.packageName, "automation_editor:trigger:app") { change(trigger.copy(packageName = it)) }
+            TextField(
+                trigger.title,
+                stringResource(R.string.field_notification_title),
+                "automation_editor:trigger:title",
+            ) { change(trigger.copy(title = it)) }
+            TextField(
+                trigger.text,
+                stringResource(R.string.field_notification_text),
+                "automation_editor:trigger:text",
+            ) { change(trigger.copy(text = it)) }
+            if (notificationsMissing) {
+                Text(
+                    stringResource(R.string.trigger_notification_access),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("automation_editor:trigger:access"),
+                )
+            }
+        }
         PlanTrigger.RuntimeStarted -> {}
     }
 }
@@ -732,8 +788,12 @@ private fun PlanStep.kind(): StepKind = when (this) {
 private fun StepCard(index: Int, step: PlanStep, count: Int, viewModel: AutomationEditorViewModel) {
     val tag = "automation_editor:step:$index"
     val set = { changed: PlanStep -> viewModel.setStep(index, changed) }
-    Card(Modifier.fillMaxWidth().testTag(tag)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(
+        shape = GroupShape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(step.kind().icon),
@@ -862,24 +922,29 @@ private fun AppField(packageName: String, tag: String, change: (String) -> Unit)
         onClick = { picking = true },
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag),
     ) {
-        Text(if (packageName.isEmpty()) stringResource(R.string.pick_app) else appLabel(context.packageManager, packageName))
+        Text(if (packageName.isEmpty()) stringResource(R.string.pick_app) else appLabel(packageName))
     }
     if (picking) {
         val locale = LocalLocale.current.platformLocale
-        val apps = remember {
-            context.packageManager
-                .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .map { LaunchableApp(it.activityInfo.packageName, it.loadLabel(context.packageManager).toString()) }
-                .distinctBy { it.packageName }
-                .filter { it.packageName != context.packageName }
-                .sortedBy { it.label.lowercase(locale) }
+        // Naming every app opens each one's resources, which would hold back the opening sheet.
+        val apps by produceState<List<LaunchableApp>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                context.packageManager
+                    .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                    .map { LaunchableApp(it.activityInfo.packageName, it.loadLabel(context.packageManager).toString()) }
+                    .distinctBy { it.packageName }
+                    .filter { it.packageName != context.packageName }
+                    .sortedBy { it.label.lowercase(locale) }
+            }
         }
         ModalBottomSheet(onDismissRequest = { picking = false }, modifier = Modifier.testTag("$tag:sheet")) {
-            LazyColumn {
-                items(apps, key = LaunchableApp::packageName) { app ->
+            LazyColumn(Modifier.fillMaxHeight()) {
+                if (apps == null) item { Box(Modifier.fillMaxWidth().padding(32.dp)) { LoadingIndicator() } }
+                items(apps.orEmpty(), key = LaunchableApp::packageName) { app ->
                     ListItem(
                         headlineContent = { Text(app.label) },
                         supportingContent = { Text(app.packageName) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier
                             .clickable {
                                 picking = false
@@ -893,10 +958,16 @@ private fun AppField(packageName: String, tag: String, change: (String) -> Unit)
     }
 }
 
-private fun appLabel(packageManager: PackageManager, packageName: String): String = try {
-    packageManager.getApplicationInfo(packageName, 0).loadLabel(packageManager).toString()
-} catch (_: PackageManager.NameNotFoundException) {
-    packageName
+@Composable
+private fun appLabel(packageName: String): String {
+    val packageManager = LocalContext.current.packageManager
+    return remember(packageName, LocalLocale.current) {
+        try {
+            packageManager.getApplicationInfo(packageName, 0).loadLabel(packageManager).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            packageName
+        }
+    }
 }
 
 @Composable
@@ -1032,7 +1103,7 @@ private fun <T> Choice(
 private fun LabeledSwitch(label: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
+        CheckSwitch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
     }
 }
 
@@ -1058,21 +1129,6 @@ private fun ConfirmDeleteDialog(
 }
 
 @Composable
-private fun SectionTitle(@StringRes title: Int) {
-    Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
-}
-
-@Composable
-private fun SectionHeader(@StringRes title: Int) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-    )
-}
-
-@Composable
 private fun LoadingIndicator() {
     val loading = stringResource(R.string.state_loading)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1082,9 +1138,9 @@ private fun LoadingIndicator() {
 
 @Composable
 private fun ErrorItem(retry: () -> Unit) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(R.string.state_error)) },
-        leadingContent = { Icon(painterResource(R.drawable.ic_status_error), contentDescription = null) },
+        leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
         trailingContent = {
             TextButton(onClick = retry, modifier = Modifier.testTag("automations:action_retry")) {
                 Text(stringResource(R.string.action_retry))
@@ -1124,6 +1180,8 @@ private fun triggerText(trigger: JsonObject, locale: java.util.Locale): String =
             else -> R.string.trigger_network_any
         },
     )
+    is PlanTrigger.NotificationPosted ->
+        stringResource(R.string.trigger_notification, appLabel(plan.packageName))
     null -> stringResource(R.string.trigger_custom)
 }
 
@@ -1131,6 +1189,13 @@ private fun triggerText(trigger: JsonObject, locale: java.util.Locale): String =
 @Composable
 private fun triggerDetail(trigger: JsonObject): String? {
     val plan = AutomationPlans.decodeTrigger(trigger) ?: return trigger.toString()
+    if (plan is PlanTrigger.NotificationPosted) {
+        return listOf(R.string.trigger_notification_title to plan.title, R.string.trigger_notification_text to plan.text)
+            .filter { it.second.isNotEmpty() }
+            .map { stringResource(it.first, it.second) }
+            .joinToString("\n")
+            .ifEmpty { null }
+    }
     val start = when (plan) {
         is PlanTrigger.Daily -> plan.start
         is PlanTrigger.Weekly -> plan.start
@@ -1159,7 +1224,7 @@ private fun runAsProblem(saved: PlanRunAs, available: List<PlanRunAs>): String? 
 
 @Composable
 private fun stepText(step: PlanStep): String = when (step) {
-    is PlanStep.OpenApp -> stringResource(R.string.step_open_app, appLabel(LocalContext.current.packageManager, step.packageName))
+    is PlanStep.OpenApp -> stringResource(R.string.step_open_app, appLabel(step.packageName))
     is PlanStep.TapElement -> stringResource(if (step.longPress) R.string.step_long_press else R.string.step_tap, step.value)
     is PlanStep.TypeText -> step.target?.let { stringResource(R.string.step_type_into, it, step.text) }
         ?: stringResource(R.string.step_type_focused, step.text)
@@ -1195,6 +1260,7 @@ private fun problemText(problem: PlanProblem): String = when (problem) {
     PlanProblem.OncePast -> stringResource(R.string.error_once_past)
     PlanProblem.WeeklyDays -> stringResource(R.string.error_weekly_days)
     PlanProblem.Interval -> stringResource(R.string.error_interval)
+    PlanProblem.AppRequired -> stringResource(R.string.pick_app)
     is PlanProblem.SaveFailed -> stringResource(R.string.error_save_failed, errorText(problem.error))
 }
 

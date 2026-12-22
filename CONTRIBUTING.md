@@ -33,10 +33,11 @@ adb shell dumpsys activity exit-info com.droidbridge.standalone
 
 ## Building
 
-The toolchain is pinned. On Windows with PowerShell 7:
+The toolchain is pinned and works on Windows and Linux, with PowerShell 7 on both:
 
-1. Install JDK 17, the Android SDK (platform 37, Build Tools 36.0.0, NDK 29.0.14206865,
-   CMake 3.31.6), Rust 1.98.0, `cargo-ndk` 4.1.2 and Go 1.27.5.
+1. Install JDK 17, the Android SDK (platforms 33 to 36 and 37.0, Build Tools 36.0.0,
+   NDK 29.0.14206865, CMake 3.31.6), Rust 1.98.0, `cargo-ndk` 4.1.2 and Go 1.27.5. On Linux also
+   install `flex` 2.6.4 and `bison` 3.8.2, as Ubuntu 24.04 packages them.
 2. Set `sdk.dir` in `local.properties`.
 3. Build libpcap once: `pwsh tools/build-libpcap.ps1`.
 4. Check the toolchain: `pwsh tools/check-toolchain.ps1`.

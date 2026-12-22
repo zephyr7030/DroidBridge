@@ -73,6 +73,17 @@ interface RuntimeConnection {
 
     suspend fun clearRemote(): String = connections("remote_clear")
 
+    /** What agents did, newest first: `{schema_version,entries}` or `{error}`. */
+    suspend fun activity(): String = connections("activity")
+
+    suspend fun clearActivity(): String = connections("activity_clear")
+
+    /** What stops an agent on the main screen: `{schema_version,button,volume_keys}` or `{error}`. */
+    suspend fun stopControls(): String = connections("stop_controls")
+
+    suspend fun setStopControls(button: Boolean, volumeKeys: Boolean): String =
+        connections("stop_controls_set", fields("button" to button, "volume_keys" to volumeKeys))
+
     /** The S-UI-017 `{schema_version,blocker,cleanup}` reply or `{error}`. */
     suspend fun maintenanceState(): String
 

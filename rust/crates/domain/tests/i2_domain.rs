@@ -100,6 +100,36 @@ fn automation(action: AutomationAction) -> Automation {
 }
 
 #[test]
+fn a_notification_trigger_names_one_app_and_takes_two_more_texts() {
+    let event = |fields: &[(&str, ScalarValue)]| {
+        let mut automation = automation(AutomationAction::Delay { duration_ms: 1 });
+        automation.trigger = AutomationTrigger::Event {
+            name: "notification.posted".to_owned(),
+            r#match: Some(
+                fields
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                    .collect(),
+            ),
+        };
+        validate_automation(&automation).is_ok()
+    };
+    let text = |value: &str| ScalarValue::String(value.to_owned());
+    let app = ("package_name", text("com.example"));
+    assert!(event(std::slice::from_ref(&app)));
+    assert!(event(&[
+        app.clone(),
+        ("title_contains", text("a")),
+        ("text_contains", text("b"))
+    ]));
+    assert!(!event(&[]));
+    assert!(!event(&[("text_contains", text("b"))]));
+    assert!(!event(&[app.clone(), ("text", text("b"))]));
+    assert!(!event(&[app.clone(), ("text_contains", text(""))]));
+    assert!(!event(&[app, ("text_contains", ScalarValue::Integer(1))]));
+}
+
+#[test]
 fn i2_g01_domain_reducers_and_resolver_preserve_authority() {
     use CapabilityState::{Available, Unavailable, Unknown};
     for left in [Available, Unavailable, Unknown] {
@@ -465,4 +495,49 @@ fn apk_runtime_admits_root_only_when_shizuku_root_guard_is_available() {
     assert_eq!(admitted.provider(), Provider::ShizukuRoot);
     assert_eq!(admitted.execution_class(), ExecutionClass::Shizuku);
     assert_eq!(admitted.capability_generation(), 77);
+}
+
+#[test]
+fn accessibility_presses_keys_only_when_shizuku_cannot() {
+    use CapabilityState::{Available, Unavailable};
+
+    let mut granted = grants(Unavailable);
+    granted.visual_accessibility = availability(Available);
+    let effective = derive_capabilities(
+        &granted,
+        CapabilityContext {
+            sdk_int: 35,
+            host: RuntimeHost::ApkRuntime,
+            readiness: RuntimeReadiness::Ready,
+            app_execution_surface: Available,
+        },
+    )
+    .unwrap();
+    assert_eq!(effective.visual_key_input.state, Available);
+
+    let mut facts = resolver_facts(Unavailable);
+    facts.accessibility = Available;
+    let provider = |facts, route| {
+        resolve_executor(
+            RuntimeHost::ApkRuntime,
+            fence(),
+            facts,
+            ExecutorRequest::Visual(route),
+        )
+        .map(|admitted| admitted.provider())
+        .map_err(|error| error.code)
+    };
+    assert_eq!(
+        provider(facts, VisualRoute::KeyInput),
+        Ok(Provider::Accessibility)
+    );
+    assert_eq!(
+        provider(facts, VisualRoute::SecondScreen),
+        Err(ErrorCode::CapabilityUnavailable)
+    );
+    facts.shizuku = Available;
+    assert_eq!(
+        provider(facts, VisualRoute::KeyInput),
+        Ok(Provider::Shizuku)
+    );
 }

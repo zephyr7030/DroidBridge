@@ -74,6 +74,10 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
+      "operation": "visual.read_list"
+    },
+    {
+      "maximum_escaped_terminal_bytes": 262144,
       "operation": "visual.lease"
     },
     {

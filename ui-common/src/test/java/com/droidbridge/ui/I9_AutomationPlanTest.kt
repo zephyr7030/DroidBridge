@@ -54,6 +54,8 @@ class I9_AutomationPlanTest {
             PlanTrigger.RuntimeStarted,
             PlanTrigger.NetworkChanged(null),
             PlanTrigger.NetworkChanged("wifi"),
+            PlanTrigger.NotificationPosted("com.example.app"),
+            PlanTrigger.NotificationPosted("com.example.app", title = "银行", text = "验证码"),
         )
         triggers.forEach { trigger ->
             val plan = AutomationPlan("morning", true, trigger, steps)

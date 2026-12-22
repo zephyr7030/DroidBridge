@@ -34,5 +34,6 @@ interface IShizukuUserService {
     boolean setBackgroundAllowed(IBinder token, boolean allowed) = 9;
     void secondScreen(IBinder token, in byte[] request, in ParcelFileDescriptor reply) = 10;
     Bundle secondScreenFrame(IBinder token, long afterFrame) = 11;
+    void watchVolumeDown(IBinder token, in ParcelFileDescriptor stops) = 12;
     void destroy() = 16777114;
 }

@@ -28,6 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod read_list;
 mod second_screen;
 pub(crate) use second_screen::refusal_guidance as second_screen_guidance;
 pub use second_screen::{
@@ -965,6 +966,18 @@ where
             )
             .await?
         }
+        VisualCall::ReadList(input) => {
+            read_list::execute(
+                &capabilities,
+                &primitives,
+                &observations,
+                execution,
+                claim,
+                &envelope,
+                input,
+            )
+            .await?
+        }
         _ if envelope.second_screen => {
             second_screen::execute_second_screen(
                 &artifacts,
@@ -1472,13 +1485,7 @@ where
     P: VisualPrimitivePort,
 {
     let current = capabilities.current().map_err(verified_failure)?;
-    let stops = || {
-        observations
-            .lock()
-            .map(|cache| cache.main_screen_stops)
-            .map_err(|_| internal_visual_lock())
-    };
-    let stops_before = stops()?;
+    let stops_before = main_screen_stops(observations)?;
     let mut steps = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
         let expected = match step {
@@ -1525,7 +1532,7 @@ where
         };
         let outcome = loop {
             claim.checkpoint().map_err(verified_failure)?;
-            if !envelope.second_screen && stops()? != stops_before {
+            if !envelope.second_screen && main_screen_stops(observations)? != stops_before {
                 return Err(verified_failure(DomainError::new(
                     ErrorCode::PermissionDenied,
                     crate::user_stop::STOPPED,
@@ -1648,6 +1655,16 @@ where
     })
 }
 
+/// How often the user has stopped an agent on the main screen.
+fn main_screen_stops(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+) -> Result<u64, ExecutionFailure> {
+    observations
+        .lock()
+        .map(|cache| cache.main_screen_stops)
+        .map_err(|_| internal_visual_lock())
+}
+
 const SEQUENCE_OVER: &str =
     "the sequence took longer than 40 seconds; send the remaining steps in another call";
 const STEP_TARGET_GONE: &str = "what this step was aimed at is not on the screen as it was observed, so neither it nor any later step was sent. Go on from how the screen is now; a control that comes and goes by itself is best named by its label";
@@ -1748,31 +1765,15 @@ fn press_label<P: VisualPrimitivePort>(
     expected_package: Option<&str>,
     step: &VisualLabelStep,
 ) -> Result<serde_json::Value, ExecutionFailure> {
-    // The input is checked against the scene it was found in, which only the same backend can do.
-    let source = envelope
-        .hierarchy_source
-        .as_ref()
-        .and_then(|source| source.executor.as_ref())
-        .filter(|source| {
-            **source == execution.executor
-                && source_is_current(current, source, VisualRoute::Hierarchy)
-        })
-        .ok_or_else(|| {
-            verified_failure(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "screen nodes are unavailable",
-            ))
-        })?;
-    let display = main_display(primitives, current, execution, claim)?;
     let observation_id = new_uuid().map_err(verified_failure)?;
-    let scene = primitives.observe_hierarchy(
-        &execution_for_source(execution, source),
-        &display,
-        &observation_id,
-        VISUAL_MAX_NODES,
+    let scene = main_scene(
+        primitives,
+        execution,
         claim,
+        current,
+        envelope,
+        &observation_id,
     )?;
-    validate_hierarchy(&scene, &display, source.provider).map_err(verified_failure)?;
     let (x, y) = labelled_point(&scene, expected_package, &step.label).map_err(verified_failure)?;
     let target = VisualTarget {
         max_nodes: VISUAL_MAX_NODES,
@@ -1793,7 +1794,7 @@ fn press_label<P: VisualPrimitivePort>(
             to_x: None,
             to_y: None,
             duration_ms: None,
-            display,
+            display: scene.display,
             proof: scene.proof,
             target: Some(target),
         },
@@ -1807,6 +1808,42 @@ fn press_label<P: VisualPrimitivePort>(
         InteractionTarget::Node,
         None,
     )
+}
+
+/// What the main screen shows now. Input is checked against the scene it was found in, which only
+/// the backend that sends it can do.
+fn main_scene<P: VisualPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    current: &CapabilitySnapshot,
+    envelope: &VisualExecutionEnvelope,
+    observation_id: &UuidV4,
+) -> Result<VisualHierarchySnapshot, ExecutionFailure> {
+    let source = envelope
+        .hierarchy_source
+        .as_ref()
+        .and_then(|source| source.executor.as_ref())
+        .filter(|source| {
+            **source == execution.executor
+                && source_is_current(current, source, VisualRoute::Hierarchy)
+        })
+        .ok_or_else(|| {
+            verified_failure(DomainError::new(
+                ErrorCode::CapabilityUnavailable,
+                "screen nodes are unavailable",
+            ))
+        })?;
+    let display = main_display(primitives, current, execution, claim)?;
+    let scene = primitives.observe_hierarchy(
+        &execution_for_source(execution, source),
+        &display,
+        observation_id,
+        VISUAL_MAX_NODES,
+        claim,
+    )?;
+    validate_hierarchy(&scene, &display, source.provider).map_err(verified_failure)?;
+    Ok(scene)
 }
 
 /// The result of an input that has just been delivered; the next observation waits for its effect.
@@ -2297,7 +2334,7 @@ where
                 VisualRoute::Hierarchy,
             )),
         ),
-        _ if !second_screen && (wants_screen_back(&call) || names_a_label(&call)) => (
+        _ if !second_screen && (wants_screen_back(&call) || reads_the_screen(&call)) => (
             None,
             Some(VisualSourceAdmission::resolve(
                 &capability,
@@ -2371,6 +2408,7 @@ fn visual_executor_request(call: &VisualCall, second_screen: bool) -> VisualRout
         VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
         VisualCall::View(_) => VisualRoute::Transform,
         VisualCall::Interact(input) => interaction_route(input, false),
+        VisualCall::ReadList(_) => VisualRoute::CoordinateInput,
         VisualCall::Sequence(input) => input
             .steps
             .first()
@@ -2429,9 +2467,16 @@ fn wants_screen_back(call: &VisualCall) -> bool {
     }
 }
 
-fn names_a_label(call: &VisualCall) -> bool {
-    matches!(call, VisualCall::Sequence(input)
-        if input.steps.iter().any(|step| matches!(step, VisualSequenceStep::Label(_))))
+/// Whether a call finds its own way on the screen, so it reads the screen as it goes.
+fn reads_the_screen(call: &VisualCall) -> bool {
+    match call {
+        VisualCall::Sequence(input) => input
+            .steps
+            .iter()
+            .any(|step| matches!(step, VisualSequenceStep::Label(_))),
+        VisualCall::ReadList(_) => true,
+        _ => false,
+    }
 }
 
 fn visual_action(call: &VisualCall) -> &'static str {
@@ -2440,6 +2485,7 @@ fn visual_action(call: &VisualCall) -> &'static str {
         VisualCall::View(_) => "view",
         VisualCall::Interact(_) => "interact",
         VisualCall::Sequence(_) => "sequence",
+        VisualCall::ReadList(_) => "read_list",
         VisualCall::Lease(_) => "lease",
         VisualCall::SecondScreen(_) => "second_screen",
     }
@@ -2501,6 +2547,9 @@ fn validate_visual_input(call: &VisualCall) -> Result<(), DomainError> {
             "visual region dimensions must be positive",
         )),
         VisualCall::Interact(input) => validate_interaction(input),
+        VisualCall::ReadList(input) if !(1..=30).contains(&input.max_pages) => Err(
+            DomainError::invalid("visual read_list max_pages is out of bounds"),
+        ),
         VisualCall::Sequence(input) => input.steps.iter().try_for_each(|step| match step {
             VisualSequenceStep::Interact(input) => validate_interaction(input),
             VisualSequenceStep::Label(_) => Ok(()),

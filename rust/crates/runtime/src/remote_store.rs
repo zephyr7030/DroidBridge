@@ -925,12 +925,12 @@ pub(crate) fn write_owner_only<T: Serialize>(
 }
 
 #[cfg(unix)]
-fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
     fs::rename(temporary, target)
 }
 
 #[cfg(not(unix))]
-fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
     if target.exists() {
         fs::remove_file(target)?;
     }

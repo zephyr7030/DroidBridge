@@ -479,9 +479,9 @@ pub trait HostControlPort: Send + Sync {
     /// and an implementation must report its own delivery failure. Headless hosts do nothing.
     fn task_activity_changed(&self, _active_tasks: usize, _canonical_revision: u64) {}
 
-    /// Shows the notification through which the user stops the agent on the main screen. It must not
-    /// hold up the call that led to it, and a host that cannot show it reports that itself.
-    fn agent_on_main_screen(&self, _notice: MainScreenNotice) {}
+    /// Gives the user the way to stop the agent on the main screen, or takes it back with None. It
+    /// must not hold up the call that led to it, and a host that cannot do it reports that itself.
+    fn agent_on_main_screen(&self, _notice: Option<MainScreenNotice>) {}
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

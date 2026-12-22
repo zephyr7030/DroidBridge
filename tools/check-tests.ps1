@@ -2,14 +2,18 @@
 # release cannot skip one; run it before a pull request too.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
-$env:ANDROID_NDK_HOME = Join-Path $sdk 'ndk\29.0.14206865'
+$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME }
+    elseif ($IsWindows) { "$env:LOCALAPPDATA\Android\Sdk" }
+    else { "$HOME/Android/Sdk" }
+$env:ANDROID_NDK_HOME = Join-Path $sdk 'ndk/29.0.14206865'
 $env:ANDROID_NDK_ROOT = $env:ANDROID_NDK_HOME
 
 function Step([string]$Name, [string]$Directory, [string]$File, [string[]]$Arguments) {
     @{ Name = $Name; Directory = (Join-Path $root $Directory); File = $File; Arguments = $Arguments }
 }
 function Script([string]$Name) { Step $Name '.' 'pwsh' @('-NoProfile', '-File', "tools/$Name.ps1") }
+$gradle = Join-Path $root ($IsWindows ? 'gradlew.bat' : 'gradlew')
+$python = $IsWindows ? 'python' : 'python3'
 $clippy = @('ndk', '-t', 'arm64-v8a', '--platform', '33', 'clippy', '--locked')
 
 # Each lane runs its steps in order; the lanes of one stage run side by side. The Rust tests get a
@@ -17,7 +21,7 @@ $clippy = @('ndk', '-t', 'arm64-v8a', '--platform', '33', 'clippy', '--locked')
 $stages = @(
     @(
         @{ Steps = @(
-            (Step 'Android unit tests and lint' '.' (Join-Path $root 'gradlew.bat') @(
+            (Step 'Android unit tests and lint' '.' $gradle @(
                 ':ui-common:testDebugUnitTest', ':standalone:testDebugUnitTest',
                 ':ui-common:lintDebug', ':standalone:lintDebug', ':root-frontend:lintDebug', '--console=plain'))
         ) },
@@ -29,7 +33,7 @@ $stages = @(
         @{ Steps = @(
             (Script 'check-architecture'), (Script 'test-architecture-gate'), (Script 'check-dependency-policy'),
             (Script 'test-notice-dependencies'),
-            (Step 'tool tests' '.' 'python' @('-m', 'unittest', 'discover', '-s', 'tools', '-p', 'test_*.py')),
+            (Step 'tool tests' '.' $python @('-m', 'unittest', 'discover', '-s', 'tools', '-p', 'test_*.py')),
             (Step 'tsnet helper tests' 'go/tsnet-helper' 'go' @('test', './...'))
         ) }
     ),

@@ -22,7 +22,7 @@ function Tap([double]$x, [double]$y) {
     Invoke-Shell ("input tap {0} {1}" -f [int]($x * $width), [int]($y * $height))
     Start-Sleep -Milliseconds 1800
 }
-$navY = 0.970
+$navY = 0.945
 $tabs = @{ Settings = 0.14; Home = 0.50; Automations = 0.84 }
 
 function Save-Page([string]$Lang, [string]$Name) {
@@ -55,6 +55,7 @@ Invoke-Shell 'am broadcast -a com.android.systemui.demo -e command battery -e le
 Invoke-Shell 'am broadcast -a com.android.systemui.demo -e command network -e wifi show -e level 4'
 Invoke-Shell 'am broadcast -a com.android.systemui.demo -e command network -e mobile hide'
 Invoke-Shell 'am broadcast -a com.android.systemui.demo -e command notifications -e visible false'
+Invoke-Shell 'cmd statusbar send-disable-flag notification-icons'
 try {
     foreach ($lang in $languages) {
         Invoke-Shell "cmd locale set-app-locales $Package --locales $($tags[$lang])"
@@ -64,15 +65,16 @@ try {
         Save-Page $lang 'home'
         Tap $tabs.Settings $navY
         Save-Page $lang 'settings'
-        Tap 0.50 0.203          # Execution & access
+        Tap 0.50 0.255          # Execution & access
         Save-Page $lang 'capabilities'
         Invoke-Shell 'input keyevent 4'; Start-Sleep -Milliseconds 1500
-        Tap 0.50 0.290          # Agent connection
+        Tap 0.50 0.335          # Agent connection
         Save-Page $lang 'agents'
         Invoke-Shell 'input keyevent 4'; Start-Sleep -Milliseconds 1500
     }
 } finally {
     Invoke-Shell 'am broadcast -a com.android.systemui.demo -e command exit'
+    Invoke-Shell 'cmd statusbar send-disable-flag none'
     Invoke-Shell "cmd locale set-app-locales $Package"   # no --locales: back to the system language
     if ($previousNight) { Invoke-Shell "cmd uimode night $previousNight" }
 }

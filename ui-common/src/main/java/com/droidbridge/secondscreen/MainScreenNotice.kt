@@ -40,6 +40,9 @@ class MainScreenNotice(
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val changing = Mutex()
+
+    /** Callers that do not wait are still served in the order they called. */
+    private val inOrder = Dispatchers.Default.limitedParallelism(1)
     private val aside = MutableStateFlow(false)
     private var notified = false
 
@@ -64,7 +67,12 @@ class MainScreenNotice(
 
     /** [show] for a caller that must not wait. */
     fun showSoon(agent: String?, renewal: Boolean, lifetimeMillis: Long) {
-        scope.launch { show(agent, renewal, lifetimeMillis) }
+        scope.launch(inOrder) { show(agent, renewal, lifetimeMillis) }
+    }
+
+    /** [remove] for a caller that must not wait. */
+    fun removeSoon() {
+        scope.launch(inOrder) { remove() }
     }
 
     suspend fun remove() = changing.withLock {

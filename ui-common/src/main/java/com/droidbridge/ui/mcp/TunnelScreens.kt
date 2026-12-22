@@ -23,12 +23,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -51,8 +49,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
+import com.droidbridge.ui.common.CheckSwitch
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.RowTone
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.common.RowIcon
-import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.product.deviceName
 import com.droidbridge.ui.product.mcp.CHATGPT_DEVELOPER_SETTINGS_URL
@@ -220,9 +223,7 @@ fun TunnelRoute(
             TopAppBar(
                 title = { Text(stringResource(R.string.tunnel_title)) },
                 navigationIcon = {
-                    IconButton(onClick = back, modifier = Modifier.testTag("route:TunnelSetup:back")) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.tunnel_title))
-                    }
+                    BackButton("route:TunnelSetup", back)
                 },
                 actions = {
                     IconButton(onClick = { showIntro = true }, modifier = Modifier.testTag("tunnel:intro")) {
@@ -257,8 +258,8 @@ fun TunnelRoute(
             if (orderedSetup) item { StepTitle(R.string.tunnel_step_connect, "tunnel:step:connect") }
             val failed = state.failed || state.unread
             if (failed || settings == null) {
-                item {
-                    ListItem(
+                item { GroupCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    GroupItem(
                         headlineContent = {
                             Text(stringResource(if (failed) R.string.state_error else R.string.state_loading))
                         },
@@ -272,7 +273,7 @@ fun TunnelRoute(
                         }) else null,
                         modifier = Modifier.testTag("tunnel:load_state"),
                     )
-                }
+                } }
             }
             if (showForm) {
                 item {
@@ -345,13 +346,13 @@ fun TunnelRoute(
                 }
             }
             if (settings?.configured == true) {
-                item {
-                    ListItem(
+                item { GroupCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.tunnel_enable)) },
                         leadingContent = { RowIcon(R.drawable.ic_power) },
                         supportingContent = { Text(settings.tunnelId.orEmpty()) },
                         trailingContent = {
-                            Switch(
+                            CheckSwitch(
                                 checked = settings.enabled,
                                 enabled = !state.loading,
                                 onCheckedChange = { enabled ->
@@ -365,11 +366,14 @@ fun TunnelRoute(
                             )
                         },
                     )
-                }
-                item {
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.tunnel_runtime_state)) },
-                        leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
+                        leadingContent = {
+                            RowIcon(
+                                R.drawable.ic_monitor_heart,
+                                if (state.unread || settings.state == TunnelRuntimeState.Failed) RowTone.Error else RowTone.Accent,
+                            )
+                        },
                         supportingContent = {
                             Column {
                                 Text(stringResource(if (state.unread) R.string.state_error else tunnelStateLabel(settings)))
@@ -390,10 +394,8 @@ fun TunnelRoute(
                         }) else null,
                         modifier = Modifier.testTag("tunnel:runtime_state"),
                     )
-                }
-                if (settings.enabled && notificationsUnavailable) {
-                    item {
-                        ListItem(
+                    if (settings.enabled && notificationsUnavailable) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.warning_notification_visibility_limited)) },
                             leadingContent = { RowIcon(R.drawable.ic_notifications_off) },
                             trailingContent = {
@@ -407,7 +409,7 @@ fun TunnelRoute(
                             modifier = Modifier.testTag("tunnel:notification_warning"),
                         )
                     }
-                }
+                } }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp)) {
                         TextButton(
@@ -425,21 +427,15 @@ fun TunnelRoute(
             }
             if (settings != null) {
                 item {
-                    Text(
-                        stringResource(R.string.tunnel_connection_status),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp),
-                    )
+                    SectionTitle(R.string.tunnel_connection_status, Modifier.padding(start = 16.dp, top = 16.dp))
                 }
-                item {
+                item { GroupCard(Modifier.padding(horizontal = 16.dp)) {
                     TunnelStatusRow(
                         R.string.tunnel_status_runtime,
                         R.drawable.ic_monitor_heart,
                         if (runtimeReady) R.string.state_ready else R.string.state_starting,
                         "tunnel:status:runtime",
                     )
-                }
-                item {
                     TunnelStatusRow(
                         R.string.tunnel_status_openai,
                         R.drawable.ic_cloud,
@@ -447,7 +443,7 @@ fun TunnelRoute(
                         "tunnel:status:openai",
                         tunnelReason(settings.reason),
                     )
-                }
+                } }
                 if (pluginStepVisible) {
                     if (orderedSetup) item { StepTitle(R.string.tunnel_step_developer_mode, "tunnel:step:developer_mode") }
                     item {
@@ -458,7 +454,9 @@ fun TunnelRoute(
                             if (!orderedSetup) {
                                 Text(
                                     stringResource(R.string.tunnel_developer_mode_title),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 16.dp, top = 16.dp),
                                 )
                             }
                             Text(stringResource(R.string.tunnel_developer_mode_instructions))
@@ -481,7 +479,9 @@ fun TunnelRoute(
                             if (!orderedSetup) {
                                 Text(
                                     stringResource(R.string.tunnel_create_plugin_title),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 16.dp, top = 16.dp),
                                 )
                             }
                             Text(stringResource(R.string.tunnel_create_plugin_instructions))
@@ -494,28 +494,22 @@ fun TunnelRoute(
                     }
                     if (settings.configured) {
                         item {
-                            Text(
-                                stringResource(R.string.tunnel_plugin_information),
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp),
-                            )
+                            SectionTitle(R.string.tunnel_plugin_information, Modifier.padding(start = 16.dp, top = 16.dp))
                         }
-                        item {
+                        item { GroupCard(Modifier.padding(horizontal = 16.dp)) {
                             CopyValueRow(
                                 title = R.string.tunnel_plugin_name,
                                 icon = R.drawable.ic_extension,
                                 value = pluginName,
                                 tag = "tunnel:copy_plugin_name",
                             ) { context.copyText(pluginName) }
-                        }
-                        item {
                             CopyValueRow(
                                 title = R.string.tunnel_id,
                                 icon = R.drawable.ic_badge,
                                 value = settings.tunnelId.orEmpty(),
                                 tag = "tunnel:copy_plugin_tunnel_id",
                             ) { context.copyText(settings.tunnelId.orEmpty()) }
-                        }
+                        } }
                     }
                     if (orderedSetup && !pluginConfirmed) {
                         item {
@@ -529,8 +523,8 @@ fun TunnelRoute(
                 }
                 if (callStepVisible) {
                     if (orderedSetup) item { StepTitle(R.string.tunnel_step_call, "tunnel:step:call") }
-                    item {
-                        ListItem(
+                    item { GroupCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.tunnel_first_call_title)) },
                             leadingContent = { RowIcon(R.drawable.ic_chat) },
                             supportingContent = {
@@ -541,7 +535,7 @@ fun TunnelRoute(
                             },
                             modifier = Modifier.testTag("tunnel:first_call"),
                         )
-                    }
+                    } }
                 }
             }
         }
@@ -668,7 +662,7 @@ private fun TunnelStatusRow(
     tag: String,
     reason: Int? = null,
 ) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(title)) },
         leadingContent = { RowIcon(icon) },
         supportingContent = {
@@ -683,7 +677,7 @@ private fun TunnelStatusRow(
 
 @Composable
 private fun CopyValueRow(title: Int, icon: Int, value: String, tag: String, copy: () -> Unit) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(title)) },
         leadingContent = { RowIcon(icon) },
         supportingContent = { Text(value) },

@@ -114,6 +114,10 @@ tasks.named("preBuild").configure { dependsOn(copyProductInfoAssets) }
 val sdkPath = androidComponents.sdkComponents.sdkDirectory.get().asFile
 val ndkPath = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath
 
+val d8 = sdkPath.resolve("build-tools/36.0.0").resolve(
+    if (System.getProperty("os.name").startsWith("Windows")) "d8.bat" else "d8",
+)
+
 val helperCommonSources = rootProject.file("magisk/framework-src/common")
 val java17Compiler = extensions.getByType(JavaToolchainService::class.java).compilerFor {
     languageVersion.set(JavaLanguageVersion.of(17))
@@ -127,7 +131,9 @@ val helperJars = (33..37).associateWith { api ->
             fileTree(rootProject.file("magisk/framework-src/api$api")) { include("**/*.java") },
         )
         inputs.dir(stubs)
-        classpath = files(sdkPath.resolve("platforms/android-$api/android.jar"))
+        // From 37 on, a platform's package carries its minor version.
+        val platform = if (api >= 37) "$api.0" else "$api"
+        classpath = files(sdkPath.resolve("platforms/android-$platform/android.jar"))
         options.sourcepath = files(stubs)
         options.compilerArgs.add("-implicit:none")
         destinationDirectory.set(classesDirectory)
@@ -150,7 +156,7 @@ val helperJars = (33..37).associateWith { api ->
         inputs.file(classesJar)
         outputs.dir(dexDirectory)
         commandLine(
-            sdkPath.resolve("build-tools/36.0.0/d8.bat").absolutePath,
+            d8.absolutePath,
             "--min-api", "33",
             "--output", dexDirectory.get().asFile.absolutePath,
             classesJar.get().asFile.absolutePath,

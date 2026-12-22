@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 fn d1() -> u32 {
     1
 }
+fn d10() -> u32 {
+    10
+}
 fn d50() -> u32 {
     50
 }
@@ -1136,6 +1139,8 @@ pub enum VisualCall {
     Interact(VisualInteractInput),
     #[serde(rename = "sequence")]
     Sequence(VisualSequenceInput),
+    #[serde(rename = "read_list")]
+    ReadList(VisualReadListInput),
     #[serde(rename = "lease")]
     Lease(VisualLeaseInput),
     #[serde(rename = "second_screen")]
@@ -1383,7 +1388,7 @@ pub enum VisualInteractInput {
     },
     #[serde(rename = "key")]
     Key {
-        /// Android key code; 4 is Back and 224 is Wake Up.
+        /// Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.
         key_code: i32,
         #[serde(default)]
         meta_state: i32,
@@ -1998,6 +2003,47 @@ pub struct VisualSequenceStop {
     pub reason: String,
 }
 
+string_enum!(ReadDirection{Down=>"down",Up=>"up"});
+#[allow(clippy::derivable_impls)]
+impl Default for ReadDirection {
+    fn default() -> Self {
+        Self::Down
+    }
+}
+string_enum!(ReadListEnd{End=>"end",PageLimit=>"page_limit",TimeLimit=>"time_limit",SizeLimit=>"size_limit",Interrupted=>"interrupted"});
+/// Read a list, chat or article that is longer than the screen, in one call. It scrolls the largest scrolling area of the page by itself, starting where the page stands now, and returns each text once and in order. Pictures and pages that tell no text need screenshots instead.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualReadListInput {
+    /// An observation of the app to read. Reading ends when another app comes in front.
+    pub observation_id: UuidV4,
+    /// `down` reads on towards the end; `up` reads back, as for the earlier messages of a chat.
+    #[serde(default)]
+    pub direction: ReadDirection,
+    /// How many screens to read at most. Ask for few when you need only the first entries.
+    #[serde(default = "d10")]
+    #[schemars(range(min = 1, max = 30))]
+    pub max_pages: u32,
+    /// Lease taken with `visual.lease`; required while a lease is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<UuidV4>,
+}
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualReadListResult {
+    /// The texts from top to bottom, whichever direction was read.
+    pub lines: Vec<String>,
+    pub pages: u32,
+    /// `end`: the page does not scroll further. After a limit, call again with the same observation_id to go on; the page now shown is read again first.
+    pub ended: ReadListEnd,
+    /// Why reading was interrupted. What was read before is complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Pages, counted from 1 in reading order, that share no text with the page before: lines between the two may be missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjoined_pages: Vec<u32>,
+}
+
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "input")]
 pub enum AndroidCall {
@@ -2105,6 +2151,11 @@ pub enum AndroidNotificationInput {
         notification_ref: String,
         #[schemars(range(max = 31))]
         action_index: u8,
+        /// The reply, for an action whose `requires_remote_input` is true; other actions take none.
+        /// It is handed to the app, which decides whether to send it: list again to see the outcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1))]
+        text: Option<String>,
     },
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
@@ -2172,7 +2223,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 34] = [
+pub const ACTION_SPECS: [ActionSpec; 35] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -2278,6 +2329,12 @@ pub const ACTION_SPECS: [ActionSpec; 34] = [
     ActionSpec {
         tool: "visual",
         action: "sequence",
+        automation_compatible: false,
+        capability_requirement: "dynamic",
+    },
+    ActionSpec {
+        tool: "visual",
+        action: "read_list",
         automation_compatible: false,
         capability_requirement: "dynamic",
     },

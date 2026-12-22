@@ -3,7 +3,7 @@ use crate::{
     ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, HostControlPort,
     NetworkDefaultChangedEvent, NetworkDefaultEventPlane, NetworkDefaultEventSource,
     NetworkDefaultSourceRegistration, NetworkDefaultSubscription, NetworkEventDelivery,
-    PersistencePort, RESERVE_FLOOR_BYTES, RETAINED_MUTATION_RECORD_BYTES,
+    NotificationEvents, PersistencePort, RESERVE_FLOOR_BYTES, RETAINED_MUTATION_RECORD_BYTES,
     RETAINED_RESULT_LIMIT_BYTES, RecoveryProof, RetainedMutationRecord, RuntimeState,
     STORE_LIMIT_BYTES, SYNCHRONOUS_RECORD_BYTES, SynchronousExecutionRecord,
     SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin, TaskRecord,
@@ -82,6 +82,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     synchronous_waiters: Arc<StdMutex<BTreeMap<String, watch::Sender<()>>>>,
     network_events: NetworkDefaultEventPlane,
     network_event_source: Arc<StdMutex<Option<Arc<dyn NetworkDefaultEventSource>>>>,
+    notification_events: NotificationEvents,
     automation_cancellations: Arc<StdMutex<BTreeMap<String, Arc<crate::AutomationCancellation>>>>,
     canonical_changes: Arc<Notify>,
     /// The last canonical write failed and none has succeeded since.
@@ -104,6 +105,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             synchronous_waiters: Arc::clone(&self.synchronous_waiters),
             network_events: self.network_events.clone(),
             network_event_source: Arc::clone(&self.network_event_source),
+            notification_events: self.notification_events.clone(),
             automation_cancellations: Arc::clone(&self.automation_cancellations),
             canonical_changes: Arc::clone(&self.canonical_changes),
             store_failed: Arc::clone(&self.store_failed),
@@ -139,6 +141,7 @@ where
             synchronous_waiters: Arc::new(StdMutex::new(BTreeMap::new())),
             network_events: NetworkDefaultEventPlane::new(),
             network_event_source: Arc::new(StdMutex::new(None)),
+            notification_events: NotificationEvents::default(),
             automation_cancellations: Arc::new(StdMutex::new(BTreeMap::new())),
             canonical_changes: Arc::new(Notify::new()),
             store_failed: Arc::new(AtomicBool::new(false)),
@@ -248,6 +251,15 @@ where
         {
             cancellation.request();
         }
+    }
+
+    pub fn with_notification_events(mut self, events: NotificationEvents) -> Self {
+        self.notification_events = events;
+        self
+    }
+
+    pub const fn notification_events(&self) -> &NotificationEvents {
+        &self.notification_events
     }
 
     pub fn with_network_default_event_source(

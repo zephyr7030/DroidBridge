@@ -67,7 +67,7 @@ class AppViewModel(
         }
     }
 
-    fun startRuntime() = client.bind()
+    fun startRuntime() = client.bind(this)
     fun recheckRuntime() = client.recheck()
     suspend fun requestShizukuAuthorization() = client.requestShizukuAuthorization()
     fun deliverMediaProjectionConsent(resultCode: Int, resultData: Intent) =
@@ -113,5 +113,5 @@ class AppViewModel(
 
     // The client belongs to the process graph and outlives this screen's ViewModel; a later
     // Activity in the same process binds it again.
-    override fun onCleared() = client.unbind()
+    override fun onCleared() = client.unbind(this)
 }

@@ -2,9 +2,12 @@ package com.droidbridge.helper;
 
 import android.app.Notification;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
+import android.content.IIntentSender;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.RemoteException;
 import android.service.notification.StatusBarNotification;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +18,9 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -48,7 +53,8 @@ interface PlatformBinding {
 
     void cancel(String key) throws RemoteException;
 
-    void sendAction(PendingIntent intent) throws PendingIntent.CanceledException;
+    /** Negative when the target no longer accepts it; filled is null unless the action takes a reply. */
+    int sendAction(IIntentSender target, IBinder allowlistToken, Intent filled) throws RemoteException;
 }
 
 final class HelperException extends Exception {
@@ -84,11 +90,14 @@ final class HelperOperations implements NotificationSink {
 
     private final PlatformBinding binding;
     private final Map<String, Entry> notifications = new HashMap<>();
+    private final BlockingQueue<JSONObject> news;
+    private boolean watching;
     private boolean listening;
     private long nextGeneration = 1;
 
-    HelperOperations(PlatformBinding binding) {
+    HelperOperations(PlatformBinding binding, BlockingQueue<JSONObject> news) {
         this.binding = binding;
+        this.news = news;
     }
 
     JSONObject handle(JSONObject request) {
@@ -133,15 +142,19 @@ final class HelperOperations implements NotificationSink {
                 case "notification_snapshot":
                     requireKeys(request);
                     return snapshot();
+                case "notification_watch":
+                    requireKeys(request, "enabled");
+                    return watch(request.getBoolean("enabled"));
                 case "notification_dismiss":
                     requireKeys(request, "key", "generation");
                     return dismiss(request.getString("key"), request.getLong("generation"));
                 case "notification_invoke":
-                    requireKeys(request, "key", "generation", "action_index");
+                    requireKeys(request, "key", "generation", "action_index", "text");
                     return invoke(
                         request.getString("key"),
                         request.getLong("generation"),
-                        request.getInt("action_index"));
+                        request.getInt("action_index"),
+                        request.isNull("text") ? null : request.getString("text"));
                 default:
                     return failure("INVALID_ARGUMENT");
             }
@@ -216,8 +229,50 @@ final class HelperOperations implements NotificationSink {
     @Override
     public synchronized void posted(StatusBarNotification notification) {
         if (!admitted(notification)) return;
-        notifications.put(notification.getKey(), new Entry(allocateGeneration(), notification));
+        Entry previous = notifications.put(notification.getKey(), new Entry(allocateGeneration(), notification));
         if (notifications.size() > MAX_ACTIVE_NOTIFICATIONS) evictOldest();
+        if (watching && isNews(notification, previous == null ? null : previous.notification)) announce(notification);
+    }
+
+    /** The App's ObservedNotification.isNews on this edition's notifications. */
+    private static boolean isNews(StatusBarNotification notification, StatusBarNotification previous) {
+        int flags = notification.getNotification().flags;
+        if ((flags & Notification.FLAG_GROUP_SUMMARY) != 0) return false;
+        if (previous == null) return true;
+        if ((flags & (Notification.FLAG_ONLY_ALERT_ONCE | Notification.FLAG_ONGOING_EVENT)) != 0) return false;
+        return !Objects.equals(title(notification), title(previous)) || !Objects.equals(text(notification), text(previous));
+    }
+
+    private void announce(StatusBarNotification notification) {
+        try {
+            // A full queue drops it: the daemon stopped reading.
+            news.offer(new JSONObject()
+                .put("package_name", notification.getPackageName())
+                .putOpt("title", title(notification))
+                .putOpt("text", text(notification)));
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private synchronized JSONObject watch(boolean enabled) throws Exception {
+        if (enabled) ensureListening();
+        watching = enabled;
+        return completed();
+    }
+
+    private static String title(StatusBarNotification notification) {
+        return content(notification, Notification.EXTRA_TITLE, MAX_TITLE_BYTES);
+    }
+
+    private static String text(StatusBarNotification notification) {
+        return content(notification, Notification.EXTRA_TEXT, MAX_TEXT_BYTES);
+    }
+
+    private static String content(StatusBarNotification notification, String key, int maxBytes) {
+        Bundle extras = notification.getNotification().extras;
+        CharSequence value = extras == null ? null : extras.getCharSequence(key);
+        return value == null ? null : boundedContent(value, maxBytes);
     }
 
     @Override
@@ -243,16 +298,12 @@ final class HelperOperations implements NotificationSink {
         for (Map.Entry<String, Entry> item : ordered) {
             StatusBarNotification notification = item.getValue().notification;
             Notification platform = notification.getNotification();
-            Bundle extras = platform.extras;
             JSONObject entry = new JSONObject()
                 .put("key", item.getKey())
                 .put("generation", item.getValue().generation)
                 .put("package_name", notification.getPackageName());
             if (notification.getPostTime() > 0) entry.put("posted_at_ms", notification.getPostTime());
-            CharSequence title = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE);
-            CharSequence text = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT);
-            if (title != null) entry.put("title", boundedContent(title, MAX_TITLE_BYTES));
-            if (text != null) entry.put("text", boundedContent(text, MAX_TEXT_BYTES));
+            entry.putOpt("title", title(notification)).putOpt("text", text(notification));
             JSONArray actions = new JSONArray();
             entry.put("action_count", platform.actions == null ? 0 : platform.actions.length);
             if (platform.actions != null) {
@@ -279,23 +330,40 @@ final class HelperOperations implements NotificationSink {
         return completed();
     }
 
-    private synchronized JSONObject invoke(String key, long generation, int index) throws Exception {
+    private synchronized JSONObject invoke(String key, long generation, int index, String reply)
+        throws Exception {
         StatusBarNotification notification = current(key, generation);
         Notification.Action[] actions = notification.getNotification().actions;
         if (index < 0 || index > 31 || actions == null || index >= actions.length) {
             throw new HelperException("INVALID_ARGUMENT");
         }
         Notification.Action action = actions[index];
-        if (action.getRemoteInputs() != null && action.getRemoteInputs().length > 0) {
-            throw new HelperException("UNSUPPORTED");
-        }
+        boolean replies = action.getRemoteInputs() != null && action.getRemoteInputs().length > 0;
+        if (replies != (reply != null)) throw new HelperException("INVALID_ARGUMENT");
         if (action.actionIntent == null) throw new HelperException("UNSUPPORTED");
-        try {
-            binding.sendAction(action.actionIntent);
-        } catch (PendingIntent.CanceledException cancelled) {
-            throw new HelperException("EXECUTION_FAILED");
-        }
+        // PendingIntent.send needs an app's ActivityThread since API 34, and this process has none.
+        int sent = binding.sendAction(
+            (IIntentSender) PendingIntent.class.getMethod("getTarget").invoke(action.actionIntent),
+            (IBinder) PendingIntent.class.getMethod("getWhitelistToken").invoke(action.actionIntent),
+            reply == null ? null : filled(action, reply));
+        if (sent < 0) throw new HelperException("EXECUTION_FAILED");
         return completed();
+    }
+
+    /** What the system's own notification shade adds to the action for a typed reply. */
+    private static Intent filled(Notification.Action action, String reply) throws HelperException {
+        // An immutable intent would reach the app without the text.
+        if (action.actionIntent.isImmutable()) throw new HelperException("UNSUPPORTED");
+        for (RemoteInput input : action.getRemoteInputs()) {
+            if (!input.getAllowFreeFormInput()) continue;
+            Bundle results = new Bundle();
+            results.putCharSequence(input.getResultKey(), reply);
+            Intent filled = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            RemoteInput.addResultsToIntent(action.getRemoteInputs(), filled, results);
+            RemoteInput.setResultsSource(filled, RemoteInput.SOURCE_FREE_FORM_INPUT);
+            return filled;
+        }
+        throw new HelperException("UNSUPPORTED");
     }
 
     private StatusBarNotification current(String key, long generation) throws HelperException {

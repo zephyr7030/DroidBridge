@@ -141,6 +141,7 @@ fn schema_bundle() -> SchemaBundle {
     schemas.insert("result.visual.interact", schema_for!(VisualInteractResult));
     schemas.insert("result.visual.lease", schema_for!(VisualLeaseResult));
     schemas.insert("result.visual.sequence", schema_for!(VisualSequenceResult));
+    schemas.insert("result.visual.read_list", schema_for!(VisualReadListResult));
     schemas.insert(
         "result.visual.second_screen",
         schema_for!(VisualSecondScreenResult),
@@ -225,6 +226,7 @@ pub fn result_schema_bindings() -> Value {
         ("visual.view", vec!["result.visual.view"]),
         ("visual.interact", vec!["result.visual.interact"]),
         ("visual.sequence", vec!["result.visual.sequence"]),
+        ("visual.read_list", vec!["result.visual.read_list"]),
         ("visual.lease", vec!["result.visual.lease"]),
         ("visual.second_screen", vec!["result.visual.second_screen"]),
         ("android.package", vec!["result.android.package"]),

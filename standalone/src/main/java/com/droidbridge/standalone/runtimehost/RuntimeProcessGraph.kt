@@ -1,9 +1,9 @@
 package com.droidbridge.standalone.runtimehost
 
 import android.app.Application
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.ParcelFileDescriptor
 import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidConnectivityAccess
@@ -22,6 +22,7 @@ import com.droidbridge.standalone.execution.android.AppProcessExecutor
 import com.droidbridge.standalone.execution.android.CapabilityRegistration
 import com.droidbridge.standalone.execution.android.AndroidExactAlarmAccess
 import com.droidbridge.standalone.execution.android.ContentResolverFilesystemAdapter
+import com.droidbridge.standalone.execution.android.DroidBridgeAccessibilityService
 import com.droidbridge.standalone.execution.android.ExactAlarmAdapter
 import com.droidbridge.standalone.execution.android.NativeAndroidExecutionDispatcher
 import com.droidbridge.standalone.execution.android.NetworkDefaultCallbackAdapter
@@ -44,9 +45,12 @@ internal class RuntimeProcessGraph(application: Application) {
 
     /** While Android has it connected. */
     @Volatile
-    var accessibilityService: Context? = null
+    var accessibilityService: DroidBridgeAccessibilityService? = null
     val mainScreenNotice =
         MainScreenNotice(application, MainScreenStopReceiver::class.java, service = { accessibilityService })
+    private val shizukuVolumeDown = AtomicReference<(() -> ParcelFileDescriptor?)?>(null)
+    val volumeStop =
+        VolumeStop({ accessibilityService }, { shizukuVolumeDown.get()?.invoke() }, ::stopMainScreenAgent)
     private val shizukuPrimitives = AtomicReference<AndroidExecutionBridge?>(null)
     private val networkDefaultForeground = AtomicReference<((Boolean) -> Unit)?>(null)
     private val networkAttachment = AndroidProcessNetworkAttachment(
@@ -116,7 +120,7 @@ internal class RuntimeProcessGraph(application: Application) {
             { androidExecutionRegistry.executor(ACCESSIBILITY_KEY) },
         )
         NativeAndroidExecutionDispatcher.install(androidExecutionRegistry)
-        NativeAndroidExecutionDispatcher.installMainScreenNotice(mainScreenNotice)
+        NativeAndroidExecutionDispatcher.installMainScreenStop(mainScreenNotice, volumeStop)
         hostController.setFrameworkReadySink { generation ->
             check(
                 androidExecutionRegistry.register(
@@ -141,6 +145,15 @@ internal class RuntimeProcessGraph(application: Application) {
      */
     fun setShizukuPrimitiveBridge(bridge: AndroidExecutionBridge?) {
         shizukuPrimitives.set(bridge)
+    }
+
+    fun setShizukuVolumeDown(source: (() -> ParcelFileDescriptor?)?) {
+        shizukuVolumeDown.set(source)
+    }
+
+    suspend fun stopMainScreenAgent() {
+        NativeRuntime.nativeStopMainScreenAgent()
+        mainScreenNotice.remove()
     }
 
     fun setNetworkDefaultForegroundSink(sink: ((Boolean) -> Unit)?) {
@@ -170,6 +183,7 @@ internal class RuntimeProcessGraph(application: Application) {
             AndroidPrimitive.AccessibilityNodeAction,
             AndroidPrimitive.AccessibilityGesture,
             AndroidPrimitive.AccessibilityText,
+            AndroidPrimitive.AccessibilityKey,
             AndroidPrimitive.VisualImageTransform,
             AndroidPrimitive.PackageInspect,
             AndroidPrimitive.LaunchActivity,
@@ -224,6 +238,7 @@ private class RoutedAndroidExecution(
             AndroidPrimitive.AccessibilityNodeAction,
             AndroidPrimitive.AccessibilityGesture,
             AndroidPrimitive.AccessibilityText,
+            AndroidPrimitive.AccessibilityKey,
             -> (accessibility() ?: throw AndroidExecutionException(CAPABILITY_UNAVAILABLE))
                 .execute(request)
             AndroidPrimitive.PackageInspect,
@@ -270,27 +285,33 @@ private class AndroidProcessNetworkAttachment(
                 attach(network)
             }
 
+            // What is active now is not asked for: Android may still name the network that is gone.
             override fun onLost(network: Network) {
-                attach(connectivity.activeNetwork)
+                detach(network)
             }
         }
         runCatching { connectivity.registerDefaultNetworkCallback(callback) }
-            .onSuccess {
-                registered = callback
-                attach(connectivity.activeNetwork)
-            }
+            .onSuccess { registered = callback }
             .isSuccess
     }
 
     /**
-     * Binds this process to `network`. The binding is recorded only after the platform accepted
-     * it, so a fact that repeats costs no call.
+     * A process left on a network that is gone opens no socket at all, loopback included, so one the
+     * platform does not accept leaves the process on none.
      */
-    private fun attach(network: Network?) {
+    private fun attach(network: Network) {
         synchronized(lock) {
             if (bound == network) return
-            connectivity.bindProcessToNetwork(network)
-            bound = network
+            bound = network.takeIf(connectivity::bindProcessToNetwork)
+            if (bound == null) connectivity.bindProcessToNetwork(null)
+        }
+    }
+
+    private fun detach(network: Network) {
+        synchronized(lock) {
+            if (bound != network) return
+            connectivity.bindProcessToNetwork(null)
+            bound = null
         }
     }
 }

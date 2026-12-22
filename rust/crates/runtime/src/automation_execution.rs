@@ -14,15 +14,20 @@ use contract::{
     AutomationTaskResult, AutomationTrigger, ErrorCode, ExecutionId, MotherTool, PublicError,
     RuntimeReadiness, ScalarValue, TaskState, TaskTerminalResult, True, UuidV4,
 };
-use domain::{DomainError, MAX_QUEUED_TASKS, TaskEvent, TaskLifecycle};
+use domain::{
+    CONTAINS_SUFFIX, DomainError, MAX_QUEUED_TASKS, NOTIFICATION_POSTED_EVENT, TaskEvent,
+    TaskLifecycle,
+};
 use std::collections::{BTreeMap, HashSet};
 
 /// The reserved non-callable Task provenance action of an AutomationExecution (R-TASK-003).
 pub const AUTOMATION_EXECUTION_ACTION: &str = "execution";
 pub const RUNTIME_READY_EVENT: &str = "runtime.ready";
-/// Exactly the two registered v1 Automation events (S-AUTO-001).
-pub const AUTOMATION_EVENT_NAMES: [&str; 2] =
-    [RUNTIME_READY_EVENT, crate::NETWORK_DEFAULT_CHANGED_EVENT];
+pub const AUTOMATION_EVENT_NAMES: [&str; 3] = [
+    RUNTIME_READY_EVENT,
+    crate::NETWORK_DEFAULT_CHANGED_EVENT,
+    NOTIFICATION_POSTED_EVENT,
+];
 pub const MAX_NON_TERMINAL_AUTOMATION_EXECUTIONS: usize = 320;
 pub const MAX_TERMINAL_EXECUTIONS_PER_AUTOMATION: usize = 100;
 pub const MAX_TERMINAL_AUTOMATION_EXECUTIONS: usize = 2_000;
@@ -161,6 +166,12 @@ where
     /// Whether an enabled `network.default_changed` Automation requires the sole S-NET-006
     /// subscription (S-AUTO-001).
     pub async fn requires_network_default_events(&self) -> Result<bool, DomainError> {
+        self.requires_event(crate::NETWORK_DEFAULT_CHANGED_EVENT)
+            .await
+    }
+
+    /// Whether an enabled Automation waits for `event`.
+    pub(crate) async fn requires_event(&self, event: &str) -> Result<bool, DomainError> {
         self.read_state(|state| {
             Ok(state.automations.iter().any(|record| {
                 record.deleted_at.is_none()
@@ -168,7 +179,7 @@ where
                     && matches!(
                         &record.automation.trigger,
                         AutomationTrigger::Event { name, .. }
-                            if name == crate::NETWORK_DEFAULT_CHANGED_EVENT
+                            if name == event
                     )
             }))
         })
@@ -375,9 +386,26 @@ fn accepts_event(
             AutomationTrigger::Event { name, r#match }
                 if name == event
                     && r#match.as_ref().is_none_or(|matches| {
-                        matches.iter().all(|(key, value)| facts.get(key) == Some(value))
+                        matches
+                            .iter()
+                            .all(|(key, value)| fact_accepts(event, facts, key, value))
                     })
         )
+}
+
+fn fact_accepts(
+    event: &str,
+    facts: &BTreeMap<String, ScalarValue>,
+    key: &str,
+    expected: &ScalarValue,
+) -> bool {
+    match (key.strip_suffix(CONTAINS_SUFFIX), expected) {
+        (Some(fact), ScalarValue::String(part)) if event == NOTIFICATION_POSTED_EVENT => {
+            matches!(facts.get(fact), Some(ScalarValue::String(text))
+                if text.to_lowercase().contains(&part.to_lowercase()))
+        }
+        _ => facts.get(key) == Some(expected),
+    }
 }
 
 fn earliest_due(

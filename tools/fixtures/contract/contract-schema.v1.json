@@ -643,6 +643,7 @@
               "type": "object",
               "properties": {
                 "match": {
+                  "description": "Every value given must match. `notification.posted` needs `package_name` and takes\n`title_contains` and `text_contains`, which ignore case. `network.default_changed` takes\n`transport`: \"wifi\" or \"cellular\".",
                   "type": [
                     "object",
                     "null"
@@ -652,6 +653,7 @@
                   }
                 },
                 "name": {
+                  "description": "`notification.posted`: an app shows a notification, or changes one so that it alerts\nagain; needs `android.notification_access`. `network.default_changed`: the default\nnetwork changes. `runtime.ready`: DroidBridge starts.",
                   "type": "string"
                 },
                 "type": {
@@ -1298,7 +1300,7 @@
               "type": "object",
               "properties": {
                 "key_code": {
-                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -1803,6 +1805,11 @@
                 "operation": {
                   "type": "string",
                   "const": "invoke_action"
+                },
+                "text": {
+                  "description": "The reply, for an action whose `requires_remote_input` is true; other actions take none.\nIt is handed to the app, which decides whether to send it: list again to see the outcome.",
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "additionalProperties": false,
@@ -2478,12 +2485,14 @@
               "type": "object",
               "properties": {
                 "match": {
+                  "description": "Every value given must match. `notification.posted` needs `package_name` and takes\n`title_contains` and `text_contains`, which ignore case. `network.default_changed` takes\n`transport`: \"wifi\" or \"cellular\".",
                   "type": "object",
                   "additionalProperties": {
                     "$ref": "#/$defs/ScalarValue"
                   }
                 },
                 "name": {
+                  "description": "`notification.posted`: an app shows a notification, or changes one so that it alerts\nagain; needs `android.notification_access`. `network.default_changed`: the default\nnetwork changes. `runtime.ready`: DroidBridge starts.",
                   "type": "string"
                 },
                 "type": {
@@ -3970,6 +3979,22 @@
                   "properties": {
                     "action": {
                       "type": "string",
+                      "const": "read_list"
+                    },
+                    "input": {
+                      "$ref": "#/$defs/VisualReadListInput"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "input"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string",
                       "const": "lease"
                     },
                     "input": {
@@ -4272,6 +4297,13 @@
               ],
               "unevaluatedProperties": false
             }
+          ]
+        },
+        "ReadDirection": {
+          "type": "string",
+          "enum": [
+            "down",
+            "up"
           ]
         },
         "Region": {
@@ -4691,7 +4723,7 @@
               "type": "object",
               "properties": {
                 "key_code": {
-                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -4799,6 +4831,37 @@
             }
           },
           "additionalProperties": false
+        },
+        "VisualReadListInput": {
+          "description": "Read a list, chat or article that is longer than the screen, in one call. It scrolls the largest scrolling area of the page by itself, starting where the page stands now, and returns each text once and in order. Pictures and pages that tell no text need screenshots instead.",
+          "type": "object",
+          "properties": {
+            "direction": {
+              "description": "`down` reads on towards the end; `up` reads back, as for the earlier messages of a chat.",
+              "$ref": "#/$defs/ReadDirection",
+              "default": "down"
+            },
+            "lease_id": {
+              "description": "Lease taken with `visual.lease`; required while a lease is held.",
+              "$ref": "#/$defs/UuidV4"
+            },
+            "max_pages": {
+              "description": "How many screens to read at most. Ask for few when you need only the first entries.",
+              "type": "integer",
+              "format": "uint32",
+              "default": 10,
+              "maximum": 30,
+              "minimum": 1
+            },
+            "observation_id": {
+              "description": "An observation of the app to read. Reading ends when another app comes in front.",
+              "$ref": "#/$defs/UuidV4"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "observation_id"
+          ]
         },
         "VisualScreen": {
           "type": "string",
@@ -6534,6 +6597,7 @@
               "type": "object",
               "properties": {
                 "match": {
+                  "description": "Every value given must match. `notification.posted` needs `package_name` and takes\n`title_contains` and `text_contains`, which ignore case. `network.default_changed` takes\n`transport`: \"wifi\" or \"cellular\".",
                   "type": [
                     "object",
                     "null"
@@ -6543,6 +6607,7 @@
                   }
                 },
                 "name": {
+                  "description": "`notification.posted`: an app shows a notification, or changes one so that it alerts\nagain; needs `android.notification_access`. `network.default_changed`: the default\nnetwork changes. `runtime.ready`: DroidBridge starts.",
                   "type": "string"
                 },
                 "type": {
@@ -7189,7 +7254,7 @@
               "type": "object",
               "properties": {
                 "key_code": {
-                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -8033,6 +8098,7 @@
               "type": "object",
               "properties": {
                 "match": {
+                  "description": "Every value given must match. `notification.posted` needs `package_name` and takes\n`title_contains` and `text_contains`, which ignore case. `network.default_changed` takes\n`transport`: \"wifi\" or \"cellular\".",
                   "type": [
                     "object",
                     "null"
@@ -8042,6 +8108,7 @@
                   }
                 },
                 "name": {
+                  "description": "`notification.posted`: an app shows a notification, or changes one so that it alerts\nagain; needs `android.notification_access`. `network.default_changed`: the default\nnetwork changes. `runtime.ready`: DroidBridge starts.",
                   "type": "string"
                 },
                 "type": {
@@ -8688,7 +8755,7 @@
               "type": "object",
               "properties": {
                 "key_code": {
-                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -9387,6 +9454,7 @@
               "type": "object",
               "properties": {
                 "match": {
+                  "description": "Every value given must match. `notification.posted` needs `package_name` and takes\n`title_contains` and `text_contains`, which ignore case. `network.default_changed` takes\n`transport`: \"wifi\" or \"cellular\".",
                   "type": [
                     "object",
                     "null"
@@ -9396,6 +9464,7 @@
                   }
                 },
                 "name": {
+                  "description": "`notification.posted`: an app shows a notification, or changes one so that it alerts\nagain; needs `android.notification_access`. `network.default_changed`: the default\nnetwork changes. `runtime.ready`: DroidBridge starts.",
                   "type": "string"
                 },
                 "type": {
@@ -10042,7 +10111,7 @@
               "type": "object",
               "properties": {
                 "key_code": {
-                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -14237,6 +14306,63 @@
           "enum": [
             "main",
             "second"
+          ]
+        }
+      }
+    },
+    "result.visual.read_list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "VisualReadListResult",
+      "type": "object",
+      "properties": {
+        "ended": {
+          "description": "`end`: the page does not scroll further. After a limit, call again with the same observation_id to go on; the page now shown is read again first.",
+          "$ref": "#/$defs/ReadListEnd"
+        },
+        "lines": {
+          "description": "The texts from top to bottom, whichever direction was read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pages": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reason": {
+          "description": "Why reading was interrupted. What was read before is complete.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unjoined_pages": {
+          "description": "Pages, counted from 1 in reading order, that share no text with the page before: lines between the two may be missing.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lines",
+        "pages",
+        "ended"
+      ],
+      "$defs": {
+        "ReadListEnd": {
+          "type": "string",
+          "enum": [
+            "end",
+            "page_limit",
+            "time_limit",
+            "size_limit",
+            "interrupted"
           ]
         }
       }

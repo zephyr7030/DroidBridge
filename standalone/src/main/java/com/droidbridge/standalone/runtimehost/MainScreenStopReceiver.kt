@@ -15,9 +15,8 @@ class MainScreenStopReceiver : BroadcastReceiver() {
         // A Runtime that is only starting holds the lock this waits for, and has no agent to stop.
         thread(name = "droidbridge-main-screen-stop") {
             try {
-                NativeRuntime.nativeStopMainScreenAgent()
                 val graph = (context.applicationContext as DroidBridgeApplication).requireRuntimeGraph()
-                runBlocking { graph.mainScreenNotice.remove() }
+                runBlocking { graph.stopMainScreenAgent() }
             } finally {
                 pending.finish()
             }

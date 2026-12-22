@@ -381,7 +381,7 @@ async fn i9_g02_scheduler_wake_admits_dues_and_returns_the_next_arm() {
 }
 
 #[tokio::test]
-async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
+async fn i9_g03_only_the_registered_events_admit_exact_matches() {
     let (core, persistence) = make_core();
     let ready = save(
         &core,
@@ -448,6 +448,69 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
         .collect::<Vec<_>>();
     assert!(owners.contains(&ready) && owners.contains(&wifi));
     assert!(!owners.contains(&typed));
+}
+
+#[tokio::test]
+async fn a_new_notification_runs_the_automation_waiting_for_its_app_and_words() {
+    let (core, persistence) = make_core();
+    let events = core.notification_events().clone();
+    let scheduler = Arc::new(AutomationScheduler::new(
+        core.clone(),
+        ManualClock::at(&at_minutes(1)),
+    ));
+    let running = tokio::spawn({
+        let scheduler = Arc::clone(&scheduler);
+        async move { scheduler.run_events_only().await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!events.wanted());
+
+    let code = save(
+        &core,
+        1,
+        "code",
+        true,
+        json!({"type": "event", "name": "notification.posted",
+            "match": {"package_name": "com.example.sms", "text_contains": "Code"}}),
+    )
+    .await;
+    save(
+        &core,
+        2,
+        "title",
+        true,
+        json!({"type": "event", "name": "notification.posted",
+            "match": {"package_name": "com.example.sms", "title_contains": "bank"}}),
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !events.wanted() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for (package_name, text) in [
+        ("com.example.other", "your code is 1234"),
+        ("com.example.sms", "hello"),
+        ("com.example.sms", "your code is 1234"),
+    ] {
+        events.publish(runtime::NotificationPosted {
+            package_name: package_name.to_owned(),
+            title: None,
+            text: Some(text.to_owned()),
+        });
+    }
+    settled(&persistence, 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let owners = persistence
+        .snapshot()
+        .automation_executions
+        .iter()
+        .map(|execution| execution.automation_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(owners, vec![code]);
+    running.abort();
 }
 
 #[tokio::test]

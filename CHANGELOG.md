@@ -1,5 +1,29 @@
 # Changelog / 更新日志
 
+## 0.9.0
+
+### English
+- Agents can reply to a notification; the root edition can also press its buttons.
+- An automation can start when an app shows a notification.
+- Settings > Activity lists the last 500 things agents did on this phone.
+- An agent reads a long list in one call instead of scrolling page by page.
+- Press volume down three times quickly to stop an agent on the main screen. This and the on-screen stop button each have a switch in Settings.
+- Back, Home, Recents and the D-pad work without Shizuku once accessibility is on.
+- A new look: Home shows every state in one card, and changing pages is much smoother.
+- The App is available in Japanese, based on a translation by yuan-dev39.
+- Fix: connections recover after the phone loses or changes its network; an outdated certificate library is replaced.
+
+### 中文
+- 智能体可以回复通知；Root 版还可以点击通知上的按钮。
+- 自动化可在应用弹出通知时运行。
+- 设置 > 操作记录：查看智能体最近 500 次操作。
+- 智能体一次调用即可读完长列表，无需逐页滚动。
+- 快速连按三次音量减键，可停止操作主屏幕的智能体；此功能与画面停止按钮可在设置中分别开关。
+- 开启无障碍后，返回、主页、最近任务和方向键无需 Shizuku。
+- 新界面：首页用一张卡片显示全部状态，切换页面更流畅。
+- 新增日语界面，基于 yuan-dev39 的翻译。
+- 修复：断网或切换网络后，连接自动恢复；更新存在漏洞的证书库。
+
 ## 0.8.5
 
 ### English

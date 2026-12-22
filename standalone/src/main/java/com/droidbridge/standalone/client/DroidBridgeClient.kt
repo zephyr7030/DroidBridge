@@ -44,13 +44,22 @@ class DroidBridgeClient(
     @Volatile
     private var runtime: IDroidBridgeRuntime? = null
     private var bound = false
+
+    /** Who bound it last. An Activity can be cleared after the next one has started. */
+    private var holder: Any? = null
     private var connection: ServiceConnection? = null
     private var subscription: IRuntimeEventCallback? = null
 
     override val state: StateFlow<ClientState> = mutableState.asStateFlow()
 
     @Synchronized
-    fun bind() {
+    fun bind(by: Any = this) {
+        holder = by
+        connect()
+    }
+
+    @Synchronized
+    private fun connect() {
         if (bound) return
         mutableState.value = ClientState.Connecting
         val token = tokenCounter.incrementAndGet()
@@ -65,7 +74,9 @@ class DroidBridgeClient(
     }
 
     @Synchronized
-    fun unbind() {
+    fun unbind(by: Any = this) {
+        if (holder !== by) return
+        holder = null
         val subscribedRuntime = runtime
         val subscribedCallback = subscription
         if (subscribedRuntime != null && subscribedCallback != null) {
@@ -86,11 +97,11 @@ class DroidBridgeClient(
         runtime?.let { service ->
             runCatching { service.requestCapabilityRecheck() }
             requestRefresh(tokenCounter.get())
-        } ?: bind()
+        } ?: connect()
     }
 
     suspend fun requestShizukuAuthorization(): Boolean {
-        val service = runtime ?: run { bind(); return false }
+        val service = runtime ?: run { connect(); return false }
         val requested = withContext(Dispatchers.IO) {
             runCatching { service.requestShizukuAuthorization() }.getOrDefault(false)
         }

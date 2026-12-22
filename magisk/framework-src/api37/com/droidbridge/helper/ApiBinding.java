@@ -1,14 +1,16 @@
 package com.droidbridge.helper;
 
 import android.app.ActivityOptions;
+import android.app.IActivityManager;
 import android.app.INotificationManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
-import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.IClipboard;
+import android.content.IIntentSender;
+import android.content.Intent;
 import android.content.pm.ParceledListSlice;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -63,8 +65,12 @@ final class ApiBinding implements PlatformBinding {
     }
 
     @Override
-    public void sendAction(PendingIntent intent) throws PendingIntent.CanceledException {
-        intent.send(ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS).toBundle());
+    public int sendAction(IIntentSender target, IBinder allowlistToken, Intent filled) throws RemoteException {
+        IActivityManager activities = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"));
+        if (activities == null) throw new RemoteException("activity service unavailable");
+        return activities.sendIntentSender(
+            null, target, allowlistToken, 0, filled, null, null, null,
+            ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS).toBundle());
     }
 
     static ClipData readClip(IBinder service) throws RemoteException {

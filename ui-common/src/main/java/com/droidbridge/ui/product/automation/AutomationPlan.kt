@@ -30,6 +30,8 @@ sealed interface PlanTrigger {
     data object RuntimeStarted : PlanTrigger
     /** A default-network change; a null transport accepts every network. */
     data class NetworkChanged(val transport: String?) : PlanTrigger
+    /** A notification of one app; an empty text accepts every title or body. */
+    data class NotificationPosted(val packageName: String, val title: String = "", val text: String = "") : PlanTrigger
 }
 
 enum class ElementBy(val wire: String) {
@@ -154,6 +156,15 @@ object AutomationPlans {
                 put("name", NETWORK_CHANGED)
                 trigger.transport?.let { transport -> put("match", buildJsonObject { put("transport", transport) }) }
             }
+            is PlanTrigger.NotificationPosted -> {
+                put("type", "event")
+                put("name", NOTIFICATION_POSTED)
+                put("match", buildJsonObject {
+                    put("package_name", trigger.packageName)
+                    if (trigger.title.isNotEmpty()) put("title_contains", trigger.title)
+                    if (trigger.text.isNotEmpty()) put("text_contains", trigger.text)
+                })
+            }
         }
     }
 
@@ -180,6 +191,13 @@ object AutomationPlans {
                     else -> null
                 }
             }
+            NOTIFICATION_POSTED -> trigger.obj("match")
+                ?.takeIf { (it.keys - NOTIFICATION_MATCH_KEYS).isEmpty() }
+                ?.let { match ->
+                    match.str("package_name")?.let {
+                        PlanTrigger.NotificationPosted(it, match.str("title_contains").orEmpty(), match.str("text_contains").orEmpty())
+                    }
+                }
             else -> null
         }
         else -> null
@@ -350,6 +368,8 @@ object AutomationPlans {
     private const val DEFAULT_COMMAND_OUTPUT_BYTES = 65_536L
     const val RUNTIME_READY = "runtime.ready"
     const val NETWORK_CHANGED = "network.default_changed"
+    const val NOTIFICATION_POSTED = "notification.posted"
+    private val NOTIFICATION_MATCH_KEYS = setOf("package_name", "title_contains", "text_contains")
     val NETWORK_TRANSPORTS = setOf("wifi", "cellular")
 }
 

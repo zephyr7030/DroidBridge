@@ -36,7 +36,17 @@ pub(crate) struct UserStops {
 struct MainWorker {
     caller: String,
     last_call_ms: u64,
-    notified_ms: u64,
+    /// None when the user has changed since what they want to be told with.
+    notified_ms: Option<u64>,
+}
+
+/// What the host has to do about the way to stop the agent on the main screen.
+#[derive(Debug, PartialEq)]
+enum MainNotice {
+    /// A `renewal` is of one the user has, or has swiped away.
+    Due { renewal: bool },
+    /// The agent works there no longer.
+    Over,
 }
 
 struct Stop {
@@ -106,16 +116,23 @@ impl UserStops {
     }
 
     /// The second screen answered that the user stopped it: that was for whoever worked there.
-    fn stop_worker(&mut self) {
-        if let Some((worker, last_call_ms)) = self.worker.take() {
-            self.stopped.insert(
-                worker,
-                Stop {
-                    told: false,
-                    last_call_ms,
-                },
-            );
-        }
+    fn stop_worker(&mut self) -> Option<MainNotice> {
+        let (worker, last_call_ms) = self.worker.take()?;
+        let notice = self.leave_main(&worker);
+        self.stopped.insert(
+            worker,
+            Stop {
+                told: false,
+                last_call_ms,
+            },
+        );
+        notice
+    }
+
+    fn leave_main(&mut self, caller: &str) -> Option<MainNotice> {
+        self.on_main
+            .take_if(|worker| worker.caller == caller)
+            .map(|_| MainNotice::Over)
     }
 
     /// The user pressed Stop in the notification. Returns whether an agent was at work there.
@@ -133,9 +150,8 @@ impl UserStops {
         true
     }
 
-    /// Follows the agent on the main screen. Answers when the notification is due: `Some(true)`
-    /// renews the one the user has, or has swiped away.
-    fn worked_on_main(&mut self, caller: &str, now_ms: u64) -> Option<bool> {
+    /// Follows the agent on the main screen.
+    fn worked_on_main(&mut self, caller: &str, now_ms: u64) -> Option<MainNotice> {
         // Stopped while this call ran.
         if self.stopped.contains_key(caller) {
             return None;
@@ -144,7 +160,7 @@ impl UserStops {
             .on_main
             .as_ref()
             .filter(|worker| worker.caller == caller)
-            .map(|worker| worker.notified_ms);
+            .and_then(|worker| worker.notified_ms);
         let due = match known {
             Some(notified) if within(notified, now_ms, NOTICE_RENEWAL_MS) => None,
             Some(notified) => Some(within(notified, now_ms, TURN_MS)),
@@ -153,13 +169,9 @@ impl UserStops {
         self.on_main = Some(MainWorker {
             caller: caller.to_owned(),
             last_call_ms: now_ms,
-            notified_ms: if due.is_some() {
-                now_ms
-            } else {
-                known.unwrap_or(now_ms)
-            },
+            notified_ms: if due.is_some() { Some(now_ms) } else { known },
         });
-        due
+        due.map(|renewal| MainNotice::Due { renewal })
     }
 
     fn settle(
@@ -168,7 +180,7 @@ impl UserStops {
         touches: Use,
         outcome: Outcome,
         now_ms: u64,
-    ) -> Option<bool> {
+    ) -> Option<MainNotice> {
         if let Some(worker) = &mut self.on_main
             && worker.caller == caller
         {
@@ -177,7 +189,6 @@ impl UserStops {
         match outcome {
             Outcome::Stopped => {
                 self.worker = None;
-                self.on_main = None;
                 self.stopped.insert(
                     caller.to_owned(),
                     Stop {
@@ -185,9 +196,11 @@ impl UserStops {
                         last_call_ms: now_ms,
                     },
                 );
+                return self.leave_main(caller);
             }
             Outcome::Served if matches!(touches, Use::Open | Use::Act) => {
                 self.worker = Some((caller.to_owned(), now_ms));
+                return self.leave_main(caller);
             }
             Outcome::Served if touches == Use::Main => {
                 return self.worked_on_main(caller, now_ms);
@@ -272,7 +285,11 @@ where
             Use::Act
         }
         PublicPayload::Visual {
-            call: VisualCall::Observe(_) | VisualCall::Interact(_) | VisualCall::Sequence(_),
+            call:
+                VisualCall::Observe(_)
+                | VisualCall::Interact(_)
+                | VisualCall::Sequence(_)
+                | VisualCall::ReadList(_),
         } => Use::Main,
         PublicPayload::Android {
             call: AndroidCall::Launch(AndroidLaunchInput::Package { screen, .. }),
@@ -339,9 +356,15 @@ where
     .await;
     match answer {
         Err(failure) if is_stop(&failure) => {
-            let mut stops = stops(core)?;
-            stops.stop_worker();
-            if stops.admit(caller, guarded.touches, now_ms) == Admission::Refuse {
+            let (notice, admission) = {
+                let mut stops = stops(core)?;
+                let notice = stops.stop_worker();
+                (notice, stops.admit(caller, guarded.touches, now_ms))
+            };
+            if notice.is_some() {
+                core.host_control().agent_on_main_screen(None);
+            }
+            if admission == Admission::Refuse {
                 return Err(refused());
             }
             Ok(Some(guarded))
@@ -381,6 +404,16 @@ where
     Ok(())
 }
 
+/// Has the agent's next step on the main screen follow what the user now wants to stop it with.
+pub fn stop_choice_changed<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+) -> Result<(), DomainError> {
+    if let Some(worker) = &mut stops(core)?.on_main {
+        worker.notified_ms = None;
+    }
+    Ok(())
+}
+
 impl Guarded {
     pub(crate) fn settle<T, P, A, E, C, H>(
         self,
@@ -399,7 +432,7 @@ impl Guarded {
             Err(_) => Outcome::Failed,
         };
         let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let due = core.user_stops.lock().ok().and_then(|mut stops| {
+        let notice = core.user_stops.lock().ok().and_then(|mut stops| {
             stops.settle(
                 &self.caller,
                 self.touches,
@@ -407,12 +440,17 @@ impl Guarded {
                 self.now_ms.saturating_add(elapsed),
             )
         });
-        if let Some(renewal) = due {
-            core.host_control().agent_on_main_screen(MainScreenNotice {
-                agent: self.agent,
-                renewal,
-                lifetime_ms: NOTICE_LIFETIME_MS,
-            });
+        match notice {
+            Some(MainNotice::Due { renewal }) => {
+                core.host_control()
+                    .agent_on_main_screen(Some(MainScreenNotice {
+                        agent: self.agent,
+                        renewal,
+                        lifetime_ms: NOTICE_LIFETIME_MS,
+                    }));
+            }
+            Some(MainNotice::Over) => core.host_control().agent_on_main_screen(None),
+            None => {}
         }
     }
 }
@@ -470,10 +508,26 @@ mod tests {
             stops.settle("gemini", Use::Main, Outcome::Served, now_ms)
         };
         // Told at once, renewed while the work goes on, and new for a later turn.
-        assert_eq!(act(&mut stops, 1_000), Some(false));
+        assert_eq!(
+            act(&mut stops, 1_000),
+            Some(MainNotice::Due { renewal: false })
+        );
         assert_eq!(act(&mut stops, 2_000), None);
-        assert_eq!(act(&mut stops, 31_000), Some(true));
-        assert_eq!(act(&mut stops, 31_000 + TURN_MS), Some(false));
+        assert_eq!(
+            act(&mut stops, 31_000),
+            Some(MainNotice::Due { renewal: true })
+        );
+        // The user chose another way to stop it.
+        stops.on_main.as_mut().unwrap().notified_ms = None;
+        assert_eq!(
+            act(&mut stops, 31_000),
+            Some(MainNotice::Due { renewal: false })
+        );
+        assert_eq!(act(&mut stops, 31_000), None);
+        assert_eq!(
+            act(&mut stops, 31_000 + TURN_MS),
+            Some(MainNotice::Due { renewal: false })
+        );
 
         // Pressed while a call runs, it holds although that call still succeeds.
         let now = 152_000;
@@ -489,6 +543,43 @@ mod tests {
             stops.admit("gemini", Use::Main, now + 1 + QUIET_MS),
             Admission::Admit
         );
+    }
+
+    #[test]
+    fn the_stop_on_the_main_screen_goes_once_the_agent_works_elsewhere() {
+        let on_main = || {
+            let mut stops = UserStops::default();
+            stops.settle("gemini", Use::Main, Outcome::Served, 1_000);
+            stops
+        };
+        let mut stops = on_main();
+        assert_eq!(
+            stops.settle("chatgpt", Use::Open, Outcome::Served, 2_000),
+            None
+        );
+        assert_eq!(
+            stops.settle("gemini", Use::Open, Outcome::Failed, 2_000),
+            None
+        );
+        assert_eq!(
+            stops.settle("gemini", Use::Open, Outcome::Served, 3_000),
+            Some(MainNotice::Over)
+        );
+        assert!(!stops.stop_main_worker());
+
+        // Stopping one agent on the second screen leaves the other one's.
+        let mut stops = on_main();
+        assert_eq!(
+            stops.settle("chatgpt", Use::Act, Outcome::Stopped, 2_000),
+            None
+        );
+        assert_eq!(
+            stops.settle("gemini", Use::Act, Outcome::Stopped, 2_000),
+            Some(MainNotice::Over)
+        );
+        let mut stops = working(500);
+        stops.settle("gemini", Use::Main, Outcome::Served, 1_000);
+        assert_eq!(stops.stop_worker(), Some(MainNotice::Over));
     }
 
     #[test]

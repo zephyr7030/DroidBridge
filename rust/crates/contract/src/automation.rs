@@ -35,7 +35,13 @@ pub enum AutomationTrigger {
     },
     #[serde(rename = "event")]
     Event {
+        /// `notification.posted`: an app shows a notification, or changes one so that it alerts
+        /// again; needs `android.notification_access`. `network.default_changed`: the default
+        /// network changes. `runtime.ready`: DroidBridge starts.
         name: String,
+        /// Every value given must match. `notification.posted` needs `package_name` and takes
+        /// `title_contains` and `text_contains`, which ignore case. `network.default_changed` takes
+        /// `transport`: "wifi" or "cellular".
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 32))]
         r#match: Option<BTreeMap<String, ScalarValue>>,

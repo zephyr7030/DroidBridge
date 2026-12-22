@@ -1,11 +1,25 @@
 package com.droidbridge.ui.mcp
 
+import android.provider.Settings as AndroidSettings
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.GroupShape
+import com.droidbridge.ui.common.RowTone
+import com.droidbridge.ui.common.inGroup
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.common.CheckSwitch
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.res.painterResource
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings as AndroidSettings
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -31,14 +44,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -271,7 +281,7 @@ fun RemoteAccessRoute(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.remote_access_title)) },
-                navigationIcon = { BackButton("route:RemoteAccess", R.string.remote_access_title, back) },
+                navigationIcon = { BackButton("route:RemoteAccess", back) },
             )
         },
         bottomBar = {
@@ -285,8 +295,8 @@ fun RemoteAccessRoute(
                 item { RouteLoading("remote") }
             }
             if (settings != null && configured) {
-                item {
-                    ListItem(
+                item { GroupCard(Modifier.padding(16.dp)) {
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.remote_enabled)) },
                         supportingContent = {
                             Column {
@@ -302,7 +312,7 @@ fun RemoteAccessRoute(
                             }
                         },
                         trailingContent = {
-                            Switch(
+                            CheckSwitch(
                                 checked = settings.enabled,
                                 enabled = !state.loading,
                                 onCheckedChange = { enabled ->
@@ -316,10 +326,8 @@ fun RemoteAccessRoute(
                             )
                         },
                     )
-                }
-                if (settings.enabled && notificationsUnavailable) {
-                    item {
-                        ListItem(
+                    if (settings.enabled && notificationsUnavailable) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.warning_notification_visibility_limited)) },
                             leadingContent = { RowIcon(R.drawable.ic_notifications_off) },
                             trailingContent = {
@@ -333,21 +341,8 @@ fun RemoteAccessRoute(
                             modifier = Modifier.testTag("remote:notification_warning"),
                         )
                     }
-                }
-                if (!editing) {
-                    // The form shows its own; out of it, a refused switch, pairing, revoke or clear
-                    // is reported here.
-                    state.error?.let { error ->
-                        item {
-                            Text(
-                                stringResource(errorLabel(error)),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(horizontal = 16.dp).testTag("remote:error"),
-                            )
-                        }
-                    }
-                    item {
-                        ListItem(
+                    if (!editing) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.remote_transport_section)) },
                             supportingContent = {
                                 Column {
@@ -375,6 +370,19 @@ fun RemoteAccessRoute(
                             },
                         )
                     }
+                } }
+                if (!editing) {
+                    // The form shows its own; out of it, a refused switch, pairing, revoke or clear
+                    // is reported here.
+                    state.error?.let { error ->
+                        item {
+                            Text(
+                                stringResource(errorLabel(error)),
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 16.dp).testTag("remote:error"),
+                            )
+                        }
+                    }
                 }
             }
             if (showConfigForm) {
@@ -394,6 +402,7 @@ fun RemoteAccessRoute(
                         offered.forEach { option ->
                             val selected = activeTransport == option.wire
                             Card(
+                                shape = GroupShape,
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (selected) {
                                         MaterialTheme.colorScheme.primaryContainer
@@ -603,6 +612,7 @@ fun RemoteAccessRoute(
                     val authUrl = settings.authUrl
                     item {
                         Card(
+                            shape = GroupShape,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                                 .testTag("remote:tailscale_login_card"),
@@ -646,6 +656,7 @@ fun RemoteAccessRoute(
                     val actionUrl = settings.enableUrl?.takeIf(String::isNotBlank) ?: TAILSCALE_ADMIN_DNS_URL
                     item {
                         Card(
+                            shape = GroupShape,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                                 .testTag("remote:tailscale_funnel_card"),
@@ -739,9 +750,9 @@ fun RemoteAccessRoute(
                         )
                     }
                 } else if (endpoint != null) {
-                    item {
-                        val copiedText = stringResource(R.string.remote_copied)
-                        ListItem(
+                    item { GroupCard(Modifier.padding(horizontal = 16.dp)) {
+                        val copiedText = stringResource(R.string.remote_copied, stringResource(R.string.remote_endpoint))
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.remote_endpoint)) },
                             supportingContent = { Text(endpoint) },
                             trailingContent = {
@@ -755,28 +766,22 @@ fun RemoteAccessRoute(
                                 ) { Text(stringResource(R.string.remote_copy)) }
                             },
                         )
-                    }
+                    } }
                 }
             }
             if (settings != null && configured) {
-                item { HorizontalDivider(modifier = Modifier.padding(top = 16.dp)) }
-                item {
-                    Text(
-                        stringResource(R.string.remote_clients_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
+                item { SectionTitle(R.string.remote_clients_title, Modifier.padding(start = 16.dp, top = 24.dp)) }
                 settings.authFailure?.let { failure ->
-                    item {
-                        ListItem(
+                    item { GroupCard(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.remote_auth_failure)) },
+                            leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
                             supportingContent = {
                                 Text("${stringResource(authFailureLabel(failure.code))} · ${relative(failure.atMillis)}")
                             },
                             modifier = Modifier.testTag("remote:auth_failure"),
                         )
-                    }
+                    } }
                 }
                 if (settings.clients.isEmpty()) {
                     item {
@@ -788,29 +793,20 @@ fun RemoteAccessRoute(
                         )
                     }
                 }
-                items(settings.clients, key = RemoteClient::clientId) { client ->
+                itemsIndexed(settings.clients, key = { _, client -> client.clientId }) { index, client ->
                     val name = client.name ?: stringResource(R.string.remote_unnamed_client)
                     val authorized = stringResource(R.string.remote_authorized_at, relative(client.authorizedMillis))
                     val lastUsed = client.lastUsedMillis?.let { stringResource(R.string.remote_last_used, relative(it)) }
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(name) },
                         supportingContent = {
                             Text(listOfNotNull(client.redirectHost.ifEmpty { null }, authorized, lastUsed).joinToString(" · "))
                         },
+                        leadingContent = { RowIcon(R.drawable.ic_smart_toy) },
                         trailingContent = {
-                            Row {
-                                TextButton(
-                                    onClick = { renaming = client },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.testTag("remote:rename"),
-                                ) { Text(stringResource(R.string.remote_rename)) }
-                                TextButton(
-                                    onClick = { revoking = client },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.testTag("remote:revoke"),
-                                ) { Text(stringResource(R.string.remote_revoke)) }
-                            }
+                            ClientMenu(name, enabled = !state.loading, rename = { renaming = client }, revoke = { revoking = client })
                         },
+                        modifier = Modifier.padding(horizontal = 16.dp).inGroup(index, settings.clients.size),
                     )
                 }
                 item {
@@ -931,7 +927,6 @@ private fun nameAndAddress(endpoint: String) = listOf(
 private fun AgentHints(endpoint: String) {
     var selected by rememberSaveable { mutableStateOf(RemoteAgent.Claude) }
     val context = LocalContext.current
-    val copiedText = stringResource(R.string.remote_copied)
     Column(modifier = Modifier.fillMaxWidth().testTag("remote:agent_hints")) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -952,20 +947,46 @@ private fun AgentHints(endpoint: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp).testTag("remote:agent_path"),
         )
-        selected.values(endpoint).forEach { value ->
-            ListItem(
-                headlineContent = { Text(stringResource(value.label)) },
-                supportingContent = { Text(value.value) },
-                trailingContent = {
-                    TextButton(
-                        onClick = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText(copiedText, value.value))
-                            Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.testTag("remote:copy:${value.label}"),
-                    ) { Text(stringResource(R.string.remote_copy)) }
-                },
+        GroupCard(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            selected.values(endpoint).forEach { value ->
+                val copiedText = stringResource(R.string.remote_copied, stringResource(value.label))
+                GroupItem(
+                    headlineContent = { Text(stringResource(value.label)) },
+                    supportingContent = { Text(value.value) },
+                    trailingContent = {
+                        TextButton(
+                            onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText(copiedText, value.value))
+                                Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("remote:copy:${value.label}"),
+                        ) { Text(stringResource(R.string.remote_copy)) }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClientMenu(name: String, enabled: Boolean, rename: () -> Unit, revoke: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.testTag("remote:client_menu")) {
+            Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_client_menu, name))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.remote_rename)) },
+                onClick = { open = false; rename() },
+                modifier = Modifier.testTag("remote:rename"),
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.remote_revoke)) },
+                onClick = { open = false; revoke() },
+                colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("remote:revoke"),
             )
         }
     }
@@ -978,7 +999,11 @@ private fun RouteStepTitle(expanded: Boolean, toggle: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) { StepTitle(R.string.remote_step_route, "remote:step:route") }
-        RowIcon(if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward, Modifier.padding(top = 16.dp))
+        Icon(
+            painterResource(if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward),
+            contentDescription = null,
+            modifier = Modifier.padding(top = 16.dp),
+        )
     }
 }
 
@@ -1004,20 +1029,22 @@ private fun CloudflareRoute(settings: RemoteSettings, open: (String) -> Unit, co
             )
         }
         val (subdomain, domain) = CloudflareSetup.hostname(settings.publicOrigin.orEmpty())
-        // The dashboard's own fields, in its order.
-        listOf(
-            R.string.remote_cloudflare_subdomain to subdomain,
-            R.string.remote_cloudflare_domain to domain,
-            R.string.remote_cloudflare_path to "",
-            R.string.remote_cloudflare_service_url to settings.tunnelTarget.orEmpty(),
-        ).forEach { (field, value) ->
-            ListItem(
-                headlineContent = { Text(stringResource(field)) },
-                supportingContent = { Text(value.ifEmpty { stringResource(R.string.remote_cloudflare_leave_empty) }) },
-                trailingContent = if (value.isEmpty()) null else ({
-                    TextButton(onClick = { copy(value) }) { Text(stringResource(R.string.remote_copy)) }
-                }),
-            )
+        GroupCard(Modifier.padding(horizontal = 16.dp)) {
+            // The dashboard's own fields, in its order.
+            listOf(
+                R.string.remote_cloudflare_subdomain to subdomain,
+                R.string.remote_cloudflare_domain to domain,
+                R.string.remote_cloudflare_path to "",
+                R.string.remote_cloudflare_service_url to settings.tunnelTarget.orEmpty(),
+            ).forEach { (field, value) ->
+                GroupItem(
+                    headlineContent = { Text(stringResource(field)) },
+                    supportingContent = { Text(value.ifEmpty { stringResource(R.string.remote_cloudflare_leave_empty) }) },
+                    trailingContent = if (value.isEmpty()) null else ({
+                        TextButton(onClick = { copy(value) }) { Text(stringResource(R.string.remote_copy)) }
+                    }),
+                )
+            }
         }
         Text(
             stringResource(R.string.remote_cloudflare_route_finish),

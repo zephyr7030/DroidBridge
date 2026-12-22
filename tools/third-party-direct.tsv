@@ -40,8 +40,8 @@ rust	chrono	0.4.45	MIT OR Apache-2.0	https://github.com/chronotope/chrono
 rust	chrono-tz	0.10.4	MIT OR Apache-2.0	https://github.com/chronotope/chrono-tz
 rust	rrule	0.14.0	MIT OR Apache-2.0	https://github.com/fmeringdal/rust-rrule
 rust	reqwest	0.13.4	MIT OR Apache-2.0	https://github.com/seanmonstar/reqwest
-rust	rustls	0.23.35	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls
-rust	webpki-roots	1.0.9	CDLA-Permissive-2.0	https://github.com/rustls/webpki-roots
+rust	rustls	0.23.47	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls
+rust	webpki-roots	1.0.12	CDLA-Permissive-2.0	https://github.com/rustls/webpki-roots
 rust	zip	8.6.0	MIT	https://github.com/zip-rs/zip2
 rust	tar	0.4.46	MIT OR Apache-2.0	https://github.com/composefs/tar-rs
 rust	flate2	1.1.10	MIT OR Apache-2.0	https://github.com/rust-lang/flate2-rs

@@ -1,13 +1,19 @@
 package com.droidbridge.ui
 
+import com.droidbridge.ui.product.settings.StopControls
 import com.droidbridge.ui.product.runtime.PublicResult
 import com.droidbridge.ui.product.about.ProductInfo
+import com.droidbridge.ui.product.activity.ActivityEntry
+import com.droidbridge.ui.product.activity.ActivityOutcome
+import com.droidbridge.ui.product.activity.ActivityReplies
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileStatus
 import com.droidbridge.ui.product.home.AgentConnectionSummary
 import com.droidbridge.ui.product.home.ConnectedAgent
+import com.droidbridge.ui.product.home.ConnectionUse.Blocked
 import com.droidbridge.ui.product.home.ConnectionUse.InUse
 import com.droidbridge.ui.product.home.ConnectionUse.Off
+import com.droidbridge.ui.product.home.ConnectionUse.Starting
 import com.droidbridge.ui.product.home.ConnectionUse.Waiting
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
@@ -42,6 +48,7 @@ import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.home.HomeUiState
 import com.droidbridge.ui.home.agentSummary
 import com.droidbridge.ui.home.strandedClearError
+import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.CloudflareSetup
 import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsView
@@ -144,7 +151,7 @@ class I11_ProductDataTest {
         assertEquals(connected(ConnectedAgent.ChatGpt), HomeProjection.agentConnections(Off, InUse, Off))
         assertEquals(connected(ConnectedAgent.RemoteAccess), HomeProjection.agentConnections(Off, Off, InUse))
         assertEquals(
-            connected(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt, ConnectedAgent.RemoteAccess),
+            connected(ConnectedAgent.RemoteAccess, ConnectedAgent.ChatGpt, ConnectedAgent.LocalMcp),
             HomeProjection.agentConnections(InUse, InUse, InUse),
         )
         assertEquals(connected(), HomeProjection.agentConnections(Off, Off, Off))
@@ -156,8 +163,27 @@ class I11_ProductDataTest {
             AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false, listOf(ConnectedAgent.RemoteAccess)),
             HomeProjection.agentConnections(null, InUse, Waiting),
         )
-        assertEquals(Waiting, HomeProjection.use(running = true, agentKnown = false))
-        assertEquals(Off, HomeProjection.use(running = false, agentKnown = true))
+        // One that is on but cannot run is named beside what works, never as merely unconnected.
+        assertEquals(
+            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false, blocked = listOf(ConnectedAgent.RemoteAccess)),
+            HomeProjection.agentConnections(null, InUse, Blocked),
+        )
+    }
+
+    @Test
+    fun a_connection_that_is_on_but_does_not_run_says_so() {
+        val on = REMOTE_OFF.copy(configured = true, enabled = true)
+        assertEquals(Off, HomeProjection.use(REMOTE_OFF))
+        assertEquals(Starting, HomeProjection.use(on.copy(state = "starting")))
+        for (state in listOf("needs_login", "funnel_unavailable", "failed")) {
+            assertEquals(state, Blocked, HomeProjection.use(on.copy(state = state)))
+        }
+        assertEquals(Waiting, HomeProjection.use(on.copy(state = "running")))
+        assertEquals(Blocked, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Failed)))
+        assertEquals(Starting, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Connecting)))
+        val mcp = McpSettingsView(true, McpListenerState.Failed, "port", "http://127.0.0.1:8765/mcp", "2025-11-25")
+        assertEquals(Blocked, HomeProjection.use(mcp))
+        assertEquals(Off, HomeProjection.use(mcp.copy(enabled = false)))
     }
 
     @Test
@@ -171,9 +197,9 @@ class I11_ProductDataTest {
         // The Tasks are their own fact: without them the connection is still known.
         assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(tasksFailed = true).agentSummary()?.connected)
         assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), running.copy(mcpFailed = true).agentSummary())
-        // Enabled but not running is not a live connection.
+        // Enabled but not bound yet is not a live connection.
         assertEquals(
-            AgentConnectionSummary(emptyList(), unreadable = false),
+            AgentConnectionSummary(emptyList(), unreadable = false, starting = listOf(ConnectedAgent.LocalMcp)),
             off.copy(mcp = mcp.copy(enabled = true)).agentSummary(),
         )
         assertNull(HomeUiState().agentSummary())
@@ -281,6 +307,14 @@ class I11_ProductDataTest {
         val waiting = AgentConnectionSummary(emptyList(), unreadable = false, waiting = listOf(ConnectedAgent.RemoteAccess))
         assertEquals(HomeUsability.WaitingForAgent, HomeProjection.usability(waiting, attention = 0, checking = false))
         assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(waiting, attention = 1, checking = false))
+        assertEquals(
+            HomeUsability.NeedsAttention,
+            HomeProjection.usability(none.copy(blocked = listOf(ConnectedAgent.RemoteAccess)), attention = 0, checking = false),
+        )
+        assertEquals(
+            HomeUsability.Connecting,
+            HomeProjection.usability(none.copy(starting = listOf(ConnectedAgent.RemoteAccess)), attention = 0, checking = false),
+        )
         // A running Runtime that no agent reaches is not usable, whatever else is set up.
         assertEquals(HomeUsability.NoAgentConnected, HomeProjection.usability(none, attention = 3, checking = true))
         assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(connected, attention = 1, checking = true))
@@ -350,6 +384,31 @@ class I11_ProductDataTest {
         assertNull(MaintenanceReplies.state("""{"schema_version":1,"error":"IO_ERROR"}"""))
         assertTrue(MaintenanceReplies.resetSucceeded("""{"schema_version":1,"reset":true}"""))
         assertFalse(MaintenanceReplies.resetSucceeded("""{"schema_version":1,"error":"HOST_TRANSITION_PENDING"}"""))
+    }
+
+    @Test
+    fun stopControlsAreReadWholeOrNotAtAll() {
+        assertEquals(
+            StopControls(button = false, volumeKeys = true),
+            StopControls.of("""{"schema_version":1,"button":false,"volume_keys":true}"""),
+        )
+        assertNull(StopControls.of("""{"schema_version":1,"error":"IO_ERROR"}"""))
+        assertNull(StopControls.of("""{"schema_version":1,"button":true}"""))
+    }
+
+    @Test
+    fun activityEntriesKeepWhoDidWhatAndHowItEnded() {
+        val reply = """{"schema_version":1,"entries":[
+            {"at_epoch_ms":2,"agent":"Gemini","operation":"visual.interact","outcome":"completed"},
+            {"at_epoch_ms":1,"agent":null,"operation":"command.run","outcome":"unknown"}]}"""
+        assertEquals(
+            listOf(
+                ActivityEntry(2, "Gemini", "visual", "interact", ActivityOutcome.Completed),
+                ActivityEntry(1, null, "command", "run", ActivityOutcome.Unknown),
+            ),
+            ActivityReplies.entries(reply),
+        )
+        assertNull(ActivityReplies.entries("""{"schema_version":1,"error":"IO_ERROR"}"""))
     }
 
     private fun snapshot(state: String, cancelRequested: Boolean) = TaskSnapshot(

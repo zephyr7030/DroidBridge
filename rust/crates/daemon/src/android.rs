@@ -55,6 +55,11 @@ impl HelperConnection {
         self.broken.load(Ordering::Acquire)
     }
 
+    /// Ends this helper: the host replaces it.
+    pub(crate) fn give_up(&self) {
+        self.broken.store(true, Ordering::Release);
+    }
+
     pub(crate) fn request(&self, request: &Value) -> Result<Value, DomainError> {
         if self.is_broken() {
             return Err(helper_unavailable());
@@ -575,6 +580,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         execution: &AdmittedExecution,
         identity: &AndroidNotificationIdentity,
         action_index: u8,
+        text: Option<&str>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         claim.checkpoint().map_err(clean)?;
@@ -588,6 +594,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                         "key": identity.key,
                         "generation": identity.generation,
                         "action_index": action_index,
+                        "text": text,
                     }),
                 )
                 .and_then(require_completed)

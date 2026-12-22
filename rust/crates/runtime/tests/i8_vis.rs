@@ -1907,8 +1907,9 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
     assert!(!primitives.state.lock().unwrap().window_aside);
     let notices = host.main_screen_notices();
     assert_eq!(notices.len(), 1, "{observed}");
-    assert_eq!(notices[0].agent.as_deref(), Some("Gemini"));
-    assert!(!notices[0].renewal);
+    let notice = notices[0].as_ref().expect("a way to stop it");
+    assert_eq!(notice.agent.as_deref(), Some("Gemini"));
+    assert!(!notice.renewal);
 
     // It reaches a sequence under way, and every tool after that.
     let tap = serde_json::json!({
@@ -2188,6 +2189,70 @@ async fn i8_vis_a_sequence_stops_at_the_first_step_whose_target_is_gone() {
     .await;
     assert_eq!(refused["error"]["code"], "STALE_REFERENCE", "{refused}");
     assert_eq!(second_screen_inputs(&primitive), 5);
+}
+
+#[tokio::test]
+async fn i8_vis_a_list_is_read_to_its_end_in_one_call() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    // Rows of 200 px in a list of 1000 px, scrolled by `first` rows.
+    let page = |first: i32| {
+        let mut nodes = vec![
+            placed("Title", 0, 0, 300, 100),
+            VisualNode {
+                scrollable: Some(true),
+                ..placed("", 0, 100, 1080, 1100)
+            },
+        ];
+        nodes.extend((0..5).map(|row| {
+            let top = 100 + row * 200;
+            placed(&format!("Row {}", first + row), 0, top, 1080, top + 150)
+        }));
+        nodes
+    };
+    primitive.state.lock().unwrap().second_screen_nodes = Some(page(0));
+    let observed = submit(&core, 760, second_screen_observe(), NOW_MS).await;
+    let read = |pages: u32| {
+        serde_json::json!({"tool": "visual", "action": "read_list", "input": {
+            "observation_id": observed["result"]["observation_id"], "max_pages": pages
+        }})
+    };
+    let rows = |rows: std::ops::Range<u32>| -> Vec<String> {
+        rows.map(|row| format!("Row {row}")).collect()
+    };
+
+    primitive.state.lock().unwrap().second_screen_pages = [page(2)].into();
+    let limited = submit(&core, 761, read(2), NOW_MS + 1).await;
+    assert_eq!(limited["result"]["ended"], "page_limit", "{limited}");
+    assert_eq!(limited["result"]["lines"], serde_json::json!(rows(0..7)));
+    assert!(matches!(
+        primitive
+            .state
+            .lock()
+            .unwrap()
+            .second_screen
+            .iter()
+            .rev()
+            .find(|request| { matches!(request, runtime::SecondScreenRequest::Swipe { .. }) }),
+        Some(runtime::SecondScreenRequest::Swipe {
+            from_x: 540,
+            from_y: 850,
+            to_y: 350,
+            ..
+        })
+    ));
+
+    primitive.state.lock().unwrap().second_screen_pages = [page(5), page(6)].into();
+    let whole = submit(&core, 762, read(10), NOW_MS + 2).await;
+    assert_eq!(whole["result"]["ended"], "end", "{whole}");
+    assert_eq!(whole["result"]["lines"], serde_json::json!(rows(2..11)));
+    assert_eq!(whole["result"]["pages"], 3);
+
+    // A page that scrolls nowhere is answered with what to do instead.
+    primitive.state.lock().unwrap().second_screen_nodes = Some(vec![placed("A", 0, 0, 9, 9)]);
+    let before = second_screen_inputs(&primitive);
+    let refused = submit(&core, 763, read(10), NOW_MS + 3).await;
+    assert_eq!(refused["error"]["code"], "NOT_FOUND", "{refused}");
+    assert_eq!(second_screen_inputs(&primitive), before);
 }
 
 #[tokio::test]

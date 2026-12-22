@@ -189,7 +189,7 @@ struct PortState {
     clipboard: Option<Result<Option<String>, ErrorCode>>,
     notifications: Vec<AndroidNotificationRecord>,
     dismissed: Vec<AndroidNotificationIdentity>,
-    invoked: Vec<(AndroidNotificationIdentity, u8)>,
+    invoked: Vec<(AndroidNotificationIdentity, u8, Option<String>)>,
     shown: Option<contract::ComponentName>,
     phone_locked: bool,
 }
@@ -376,13 +376,18 @@ impl AndroidPrimitivePort for FixturePort {
         execution: &AdmittedExecution,
         identity: &AndroidNotificationIdentity,
         action_index: u8,
+        text: Option<&str>,
         _claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         self.record(execution, "notification_invoke");
         if self.current_generation(&identity.key) != Some(identity.generation) {
             return Err(failure(ErrorCode::StaleReference));
         }
-        self.with(|state| state.invoked.push((identity.clone(), action_index)));
+        self.with(|state| {
+            state
+                .invoked
+                .push((identity.clone(), action_index, text.map(str::to_owned)))
+        });
         Ok(())
     }
 }
@@ -1048,15 +1053,42 @@ async fn i8_android_g07_stale_refs_and_actions_never_retarget() {
         success(&invoked),
         &json!({"operation": "invoke_action", "notification_ref": new_ref, "action_index": 1, "invoked": true})
     );
+    for (id, action_index, text) in [
+        (20, 0, None),
+        (21, 1, Some("hi")),
+        (22, 0, Some("")),
+        (23, 9, None),
+    ] {
+        let mut input = json!({"operation": "invoke_action", "notification_ref": new_ref, "action_index": action_index});
+        if let Some(text) = text {
+            input["text"] = json!(text);
+        }
+        let refused = submit(&core, id, "notification", input, NOW_MS).await;
+        assert_eq!(
+            error_code(&refused),
+            "INVALID_ARGUMENT",
+            "{action_index} {text:?}"
+        );
+    }
+    let replied = submit(
+        &core,
+        24,
+        "notification",
+        json!({"operation": "invoke_action", "notification_ref": new_ref, "action_index": 0, "text": "好的"}),
+        NOW_MS,
+    )
+    .await;
+    assert_eq!(success(&replied)["invoked"], true);
+    let identity = AndroidNotificationIdentity {
+        key: "0|chat|1".to_owned(),
+        generation: 2,
+    };
     assert_eq!(
         port.with(|state| state.invoked.clone()),
-        vec![(
-            AndroidNotificationIdentity {
-                key: "0|chat|1".to_owned(),
-                generation: 2,
-            },
-            1,
-        )]
+        vec![
+            (identity.clone(), 1, None),
+            (identity, 0, Some("好的".to_owned())),
+        ]
     );
 
     let unknown = submit(

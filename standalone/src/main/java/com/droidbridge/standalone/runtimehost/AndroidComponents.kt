@@ -6,7 +6,9 @@ import android.content.Intent
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ServiceConnection
+import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
@@ -29,12 +31,24 @@ import com.droidbridge.standalone.execution.android.MAX_NOTIFICATION_TEXT_BYTES
 import com.droidbridge.standalone.execution.android.MAX_NOTIFICATION_TITLE_BYTES
 import com.droidbridge.standalone.execution.android.boundedUtf8
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class DroidBridgeNotificationListenerService : NotificationListenerService() {
     private val componentGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
     private var bound = false
+
+    /** In order and off the main thread: a Runtime that is still starting keeps its callers waiting. */
+    private val announcements = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val operations by lazy {
-        NotificationOperationSurface(ListenerPlatform(), graph().hostController::validatesFence)
+        NotificationOperationSurface(ListenerPlatform(), graph().hostController::validatesFence) {
+            announcements.launch {
+                NativeRuntime.nativeNotificationPosted(it.packageName, it.title.orEmpty(), it.text.orEmpty())
+            }
+        }
     }
     private val runtimeConnection = object : ServiceConnection {
         override fun onServiceConnected(name: android.content.ComponentName, service: IBinder) {
@@ -102,6 +116,7 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         operations.disconnected()
+        announcements.cancel()
         if (bound) unbindService(runtimeConnection)
         bound = false
         super.onDestroy()
@@ -129,6 +144,8 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
                     requiresRemoteInput = action.remoteInputs?.isNotEmpty() == true,
                 )
             }.toList(),
+            quiet = notification.flags and QUIET_UPDATE_FLAGS != 0,
+            summary = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
             handle = sbn,
         )
     }
@@ -142,14 +159,15 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        override fun sendAction(handle: StatusBarNotification, index: Int) {
-            val intent = handle.notification.actions?.getOrNull(index)?.actionIntent
-                ?: throw AndroidExecutionException("UNSUPPORTED")
+        override fun sendAction(handle: StatusBarNotification, index: Int, reply: String?) {
+            val action = handle.notification.actions?.getOrNull(index)
+            val intent = action?.actionIntent ?: throw AndroidExecutionException("UNSUPPORTED")
+            val filled = reply?.let { filled(action, it) }
             try {
                 intent.send(
                     this@DroidBridgeNotificationListenerService,
                     0,
-                    null,
+                    filled,
                     null,
                     null,
                     null,
@@ -159,11 +177,28 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
                 throw AndroidExecutionException("EXECUTION_FAILED")
             }
         }
+
+        /** What the system's own notification shade adds to the action for a typed reply. */
+        private fun filled(action: Notification.Action, reply: String): Intent {
+            val input = action.remoteInputs.orEmpty().firstOrNull { it.allowFreeFormInput }
+                ?: throw AndroidExecutionException("UNSUPPORTED", reason = "this action offers fixed choices only")
+            // An immutable intent would reach the app without the text.
+            if (action.actionIntent.isImmutable) {
+                throw AndroidExecutionException("UNSUPPORTED", reason = "the app accepts no reply here")
+            }
+            return Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND).also {
+                RemoteInput.addResultsToIntent(
+                    action.remoteInputs, it, Bundle().apply { putCharSequence(input.resultKey, reply) },
+                )
+                RemoteInput.setResultsSource(it, RemoteInput.SOURCE_FREE_FORM_INPUT)
+            }
+        }
     }
 
     private fun graph() = (application as DroidBridgeApplication).requireRuntimeGraph()
 
     private companion object {
+        const val QUIET_UPDATE_FLAGS = Notification.FLAG_ONLY_ALERT_ONCE or Notification.FLAG_ONGOING_EVENT
         val NOTIFICATION_PRIMITIVES = setOf(
             AndroidPrimitive.NotificationSnapshot,
             AndroidPrimitive.NotificationDismiss,

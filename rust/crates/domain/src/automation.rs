@@ -417,6 +417,29 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
     Ok(metrics)
 }
 
+/// A match value whose key ends so accepts any fact containing it.
+pub const CONTAINS_SUFFIX: &str = "_contains";
+pub const NOTIFICATION_POSTED_EVENT: &str = "notification.posted";
+
+/// One app is always named: an Automation that ran for every notification would run all day.
+fn notification_match(values: Option<&BTreeMap<String, ScalarValue>>) -> Result<(), DomainError> {
+    let known = |key: &str| matches!(key, "package_name" | "title_contains" | "text_contains");
+    let accepted = values.is_some_and(|values| {
+        values.contains_key("package_name")
+            && values.iter().all(|(key, value)| {
+                known(key)
+                    && matches!(value, ScalarValue::String(text) if (1..=256).contains(&text.len()))
+            })
+    });
+    if accepted {
+        Ok(())
+    } else {
+        Err(DomainError::invalid(
+            "a notification.posted match names package_name and may add title_contains and text_contains, each 1 to 256 bytes of text",
+        ))
+    }
+}
+
 pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics, DomainError> {
     bounded(&automation.name, 1, 128, "Automation name is out of bounds")?;
     if automation.revision == 0 {
@@ -437,8 +460,16 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
             bounded(timezone, 1, 255, "Automation timezone is out of bounds")?;
         }
         AutomationTrigger::Event { name, r#match } => {
-            if !matches!(name.as_str(), "runtime.ready" | "network.default_changed") {
-                return Err(DomainError::invalid("Automation event is not registered"));
+            if !matches!(
+                name.as_str(),
+                "runtime.ready" | "network.default_changed" | NOTIFICATION_POSTED_EVENT
+            ) {
+                return Err(DomainError::invalid(
+                    "trigger.name is notification.posted, network.default_changed or runtime.ready",
+                ));
+            }
+            if name == NOTIFICATION_POSTED_EVENT {
+                notification_match(r#match.as_ref())?;
             }
             if let Some(values) = r#match {
                 if values.len() > 32 {

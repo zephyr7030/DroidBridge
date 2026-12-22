@@ -52,13 +52,25 @@ internal class ObservedNotification<Handle>(
     val text: String?,
     val actionCount: Int,
     val actions: List<NotificationActionFact>,
+    /** Changing it does not alert again, as with a download's progress. */
+    val quiet: Boolean,
+    /** It only heads a group whose notifications are delivered themselves. */
+    val summary: Boolean,
     val handle: Handle,
-)
+) {
+    /** Whether this is news to the user after [previous], the same notification as it stood before. */
+    fun isNews(previous: ObservedNotification<Handle>?): Boolean = when {
+        summary -> false
+        previous == null -> true
+        else -> !quiet && (title != previous.title || text != previous.text)
+    }
+}
 
 internal interface NotificationPlatform<Handle> {
     fun cancel(key: String)
 
-    fun sendAction(handle: Handle, index: Int)
+    /** Hands [reply] over with the action when there is one. */
+    fun sendAction(handle: Handle, index: Int, reply: String?)
 }
 
 /**
@@ -70,6 +82,7 @@ internal interface NotificationPlatform<Handle> {
 internal class NotificationOperationSurface<Handle>(
     private val platform: NotificationPlatform<Handle>,
     private val validatesFence: (String, Long, String) -> Boolean,
+    private val announce: (ObservedNotification<Handle>) -> Unit,
 ) : AndroidExecutionBridge {
     private class Entry<Handle>(val generation: Long, val notification: ObservedNotification<Handle>)
 
@@ -86,17 +99,20 @@ internal class NotificationOperationSurface<Handle>(
             .forEach { entries[it.key] = Entry(allocateGeneration(), it) }
     }
 
-    @Synchronized
     fun posted(notification: ObservedNotification<Handle>) {
         val admitted = normalized(notification) ?: return
-        entries[admitted.key] = Entry(allocateGeneration(), admitted)
-        if (entries.size > MAX_ACTIVE_NOTIFICATIONS) {
-            val oldest = entries.values.minWithOrNull(
-                compareBy<Entry<Handle>> { it.notification.postedAtMillis }
-                    .thenByDescending { it.notification.key },
-            )
-            oldest?.let { entries.remove(it.notification.key) }
+        val news = synchronized(this) {
+            val previous = entries.put(admitted.key, Entry(allocateGeneration(), admitted))
+            if (entries.size > MAX_ACTIVE_NOTIFICATIONS) {
+                val oldest = entries.values.minWithOrNull(
+                    compareBy<Entry<Handle>> { it.notification.postedAtMillis }
+                        .thenByDescending { it.notification.key },
+                )
+                oldest?.let { entries.remove(it.notification.key) }
+            }
+            admitted.isNews(previous?.notification)
         }
+        if (news) announce(admitted)
     }
 
     @Synchronized
@@ -127,11 +143,11 @@ internal class NotificationOperationSurface<Handle>(
                 dismiss(input.key(), input.generation())
             }
             AndroidPrimitive.NotificationAction -> {
-                requireKeys(input, setOf("key", "generation", "action_index"))
+                requireKeys(input, setOf("key", "generation", "action_index", "text"))
                 val index = input["action_index"]?.jsonPrimitive?.intOrNull
                     ?.takeIf { it in 0..31 }
                     ?: throw AndroidExecutionException(INVALID_ARGUMENT)
-                invoke(input.key(), input.generation(), index)
+                invoke(input.key(), input.generation(), index, input["text"]?.jsonPrimitive?.contentOrNull)
             }
             else -> throw AndroidExecutionException(UNSUPPORTED)
         }
@@ -176,12 +192,12 @@ internal class NotificationOperationSurface<Handle>(
     }
 
     @Synchronized
-    private fun invoke(key: String, generation: Long, index: Int): AndroidExecutionResult {
+    private fun invoke(key: String, generation: Long, index: Int, reply: String?): AndroidExecutionResult {
         val notification = current(key, generation)
         val action = notification.actions.getOrNull(index)
             ?: throw AndroidExecutionException(INVALID_ARGUMENT)
-        if (action.requiresRemoteInput) throw AndroidExecutionException(UNSUPPORTED)
-        platform.sendAction(notification.handle, index)
+        if (action.requiresRemoteInput != (reply != null)) throw AndroidExecutionException(INVALID_ARGUMENT)
+        platform.sendAction(notification.handle, index, reply)
         return completed()
     }
 
@@ -214,6 +230,8 @@ internal class NotificationOperationSurface<Handle>(
                     requiresRemoteInput = action.requiresRemoteInput,
                 )
             },
+            quiet = notification.quiet,
+            summary = notification.summary,
             handle = notification.handle,
         )
     }

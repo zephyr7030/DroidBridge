@@ -8,15 +8,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemColors
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,44 +30,55 @@ import com.droidbridge.ui.client.settledCapabilityStates
 fun CapabilityListItem(
     row: CapabilityRow,
     refreshing: Boolean,
-    colors: ListItemColors = ListItemDefaults.colors(),
     emphasized: Boolean = true,
+    inStatusCard: Boolean = false,
+    modifier: Modifier = Modifier,
     onAction: () -> Unit,
 ) {
     val action = row.action
     val reason = rowReason(row)
     val loadingDescription = stringResource(R.string.state_loading)
-    ListItem(
-        headlineContent = { Text(stringResource(rowTitle(row.key))) },
-        supportingContent = {
-            Column {
-                Text(
-                    listOfNotNull(rowState(row), rowPurpose(row)).map { stringResource(it) }.joinToString(" · "),
-                )
-                reason?.let { Text(stringResource(it)) }
+    val headline: @Composable () -> Unit = { Text(stringResource(rowTitle(row.key))) }
+    val supporting: @Composable () -> Unit = {
+        Column {
+            Text(listOfNotNull(rowState(row), rowPurpose(row)).map { stringResource(it) }.joinToString(" · "))
+            reason?.let { Text(stringResource(it)) }
+        }
+    }
+    val leading: @Composable () -> Unit = {
+        RowIcon(statusIcon(row.state), if (row.state in settledCapabilityStates) RowTone.Accent else RowTone.Neutral)
+    }
+    val trailing: (@Composable () -> Unit)? = when {
+        refreshing -> ({
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp).semantics { contentDescription = loadingDescription },
+            )
+        })
+        action != null -> ({
+            val tag = Modifier.testTag("cap:${rowTag(row.key)}:${action.name.lowercase()}")
+            if (emphasized) {
+                Button(onClick = onAction, modifier = tag) { Text(stringResource(actionText(action))) }
+            } else {
+                FilledTonalButton(onClick = onAction, modifier = tag) { Text(stringResource(actionText(action))) }
             }
-        },
-        leadingContent = { Icon(painterResource(statusIcon(row.state)), contentDescription = null) },
-        trailingContent = when {
-            refreshing -> ({
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp).semantics { contentDescription = loadingDescription },
-                )
-            })
-            action != null -> ({
-                val tag = Modifier.testTag("cap:${rowTag(row.key)}:${action.name.lowercase()}")
-                if (emphasized) {
-                    Button(onClick = onAction, modifier = tag) { Text(stringResource(actionText(action))) }
-                } else {
-                    FilledTonalButton(onClick = onAction, modifier = tag) { Text(stringResource(actionText(action))) }
-                }
-            })
-            else -> null
-        },
-        colors = colors,
-        modifier = Modifier.clickable(enabled = action != null && !refreshing, onClick = onAction)
-            .testTag("cap:${rowTag(row.key)}"),
-    )
+        })
+        else -> null
+    }
+    val clickable = modifier.clickable(enabled = action != null && !refreshing, onClick = onAction)
+        .testTag("cap:${rowTag(row.key)}")
+    if (inStatusCard) {
+        StatusCardItem(headline, clickable, supporting, leading, trailing)
+    } else {
+        GroupItem(headline, clickable, supporting, leading, trailing)
+    }
+}
+
+/** The setup state every page states alike; until [checking] ends, a count could still change. */
+@Composable
+fun setupSummary(pending: Int, checking: Boolean): String = when {
+    checking -> stringResource(R.string.capabilities_checking)
+    pending > 0 -> pluralStringResource(R.plurals.capabilities_remaining, pending, pending)
+    else -> stringResource(R.string.home_all_ready)
 }
 
 @StringRes private fun rowTitle(key: CapabilityRowKey): Int = when (key) {

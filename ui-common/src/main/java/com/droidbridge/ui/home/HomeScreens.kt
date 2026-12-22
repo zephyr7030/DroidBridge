@@ -1,9 +1,52 @@
 package com.droidbridge.ui.home
 
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.GroupShape
+import com.droidbridge.ui.common.SectionTitle
+import com.droidbridge.ui.common.RowChevron
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.layout.heightIn
+import com.droidbridge.ui.common.TabTopBar
 import com.droidbridge.ui.product.home.AgentConnectionSummary
 import com.droidbridge.ui.common.GroupCard
 import com.droidbridge.ui.product.runtime.PublicResult
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.droidbridge.ui.common.AppIcon
+import com.droidbridge.ui.common.inGroup
+import com.droidbridge.ui.common.StatusCardItem
+import com.droidbridge.ui.common.StatusIconSize
+import com.droidbridge.ui.common.setupSummary
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,13 +65,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,10 +77,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -50,18 +88,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.material3.Badge
-import androidx.compose.foundation.Image
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.graphics.drawable.toBitmap
 import com.droidbridge.ui.R
 import com.droidbridge.ui.tasks.TaskRow
-import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.client.RuntimeReadiness
-import com.droidbridge.ui.product.home.HomeMcpRow
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
@@ -69,7 +101,6 @@ import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
-import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
 import com.droidbridge.ui.product.tasks.TaskFilter
 import com.droidbridge.ui.product.tasks.TaskRepository
@@ -135,15 +166,9 @@ data class HomeUiState(
  * remote connection knows its agents; the other two know one by its call since they started.
  */
 fun HomeUiState.agentSummary(): AgentConnectionSummary? = if (!loaded) null else HomeProjection.agentConnections(
-    mcp = mcp?.takeUnless { mcpFailed }?.let {
-        HomeProjection.use(HomeProjection.mcpRow(it) == HomeMcpRow.Running, it.lastCallEpochMs != null)
-    },
-    tunnel = tunnel?.takeUnless { tunnelFailed }?.let {
-        HomeProjection.use(it.state == TunnelRuntimeState.Running, it.lastCallEpochMs != null)
-    },
-    remote = remote?.takeUnless { remoteFailed }?.let {
-        HomeProjection.use(it.state == "running", it.clients.isNotEmpty())
-    },
+    mcp = mcp?.takeUnless { mcpFailed }?.let(HomeProjection::use),
+    tunnel = tunnel?.takeUnless { tunnelFailed }?.let(HomeProjection::use),
+    remote = remote?.takeUnless { remoteFailed }?.let(HomeProjection::use),
 )
 
 class HomeViewModel(
@@ -233,10 +258,10 @@ fun KeepHomeCurrent(viewModel: HomeViewModel) {
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
+                viewModel.refresh(quiet = true)
                 // A Runtime that is still starting answers nothing yet, so the first read is
                 // retried quickly and the page settles as soon as the Runtime is up.
                 delay(if (viewModel.state.value.loaded) HOME_POLL_MILLIS else HOME_STARTUP_POLL_MILLIS)
-                viewModel.refresh(quiet = true)
             }
         }
     }
@@ -259,6 +284,7 @@ fun HomeRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     KeepHomeCurrent(viewModel)
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     // A Runtime that has not started yet reports itself unavailable, which is indistinguishable
     // from one that cannot start until this grace passes; until then Home reads as loading.
     var startupGracePassed by remember { mutableStateOf(false) }
@@ -267,9 +293,10 @@ fun HomeRoute(
         startupGracePassed = true
     }
     Scaffold(
-        modifier = Modifier.testTag("route:Home"),
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("route:Home"),
         topBar = {
-            TopAppBar(
+            TabTopBar(
+                scroll = scroll,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIcon(Modifier.size(32.dp))
@@ -337,75 +364,53 @@ private fun HomeContent(
 ) {
     val snapshot = (clientState as? ClientState.Available)?.snapshot
     val slot = newerVersionAvailable?.let { HomeProjection.updateSlot(snapshot?.compatibility.orEmpty(), it) }
-    val transparent = ListItemDefaults.colors(containerColor = Color.Transparent)
     val agentState = requireNotNull(state.agentSummary())
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            StatusCard(clientState, HomeProjection.usability(agentState, attention.size, checking)) {
-                open(HomeDestination.Diagnostics)
+        item(key = "status") {
+            StatusCard(clientState, HomeProjection.usability(agentState, attention.size, checking), open) {
+                attention.forEach { row ->
+                    CapabilityListItem(row, refreshing = false, inStatusCard = true) { onCapabilityAction(row) }
+                }
+                StatusRow(
+                    title = R.string.capabilities_title,
+                    // The rows above already say what is left.
+                    state = if (attention.isEmpty()) setupSummary(remaining, checking) else null,
+                    icon = R.drawable.ic_verified_user,
+                    tag = "home:capabilities",
+                ) { open(HomeDestination.Capabilities) }
+                StatusRow(
+                    title = R.string.agent_connection_title,
+                    state = agentConnectionLabel(agentState),
+                    icon = R.drawable.ic_smart_toy,
+                    tag = "home:agent",
+                ) { open(HomeDestination.AgentConnections) }
+                if (slot?.visible == true) {
+                    StatusRow(
+                        title = R.string.home_updates,
+                        state = if (slot.newerVersionAvailable) stringResource(R.string.settings_updates_available) else null,
+                        icon = R.drawable.ic_system_update,
+                        tag = "home:updates",
+                    ) { open(HomeDestination.Updates) }
+                }
             }
         }
         // Only while the Runtime is not ready: a live Runtime settles its own executions.
         if ((state.strandedExecutions ?: 0) > 0 && snapshot?.readiness != RuntimeReadiness.Ready) {
-            item { StrandedExecutionsCard(state.clearingStranded, state.strandedClearError, clearStranded) }
+            item(key = "stranded") {
+                Box(Modifier.padding(top = 16.dp)) {
+                    StrandedExecutionsCard(state.clearingStranded, state.strandedClearError, clearStranded)
+                }
+            }
         }
         if (state.strandedReadFailed && snapshot?.readiness != RuntimeReadiness.Ready) {
-            item { StrandedReadErrorCard(refreshStranded) }
-        }
-        item {
-            Column {
-                if (attention.isNotEmpty()) SectionTitle(R.string.home_attention)
-                GroupCard {
-                    attention.forEach { row -> CapabilityListItem(row, refreshing = false, colors = transparent) { onCapabilityAction(row) } }
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.capabilities_title)) },
-                        // A step still being determined asks for nothing yet, which is not the same as done.
-                        supportingContent = if (attention.isEmpty()) ({
-                            Text(
-                                when {
-                                    checking -> stringResource(R.string.capabilities_checking)
-                                    remaining > 0 -> pluralStringResource(R.plurals.capabilities_remaining, remaining, remaining)
-                                    else -> stringResource(R.string.home_all_ready)
-                                },
-                            )
-                        }) else null,
-                        leadingContent = { RowIcon(R.drawable.ic_verified_user) },
-                        colors = transparent,
-                        modifier = Modifier.clickable { open(HomeDestination.Capabilities) }.testTag("home:capabilities"),
-                    )
-                }
-            }
-        }
-        item {
-            GroupCard {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.agent_connection_title)) },
-                    supportingContent = { Text(agentConnectionLabel(agentState)) },
-                    leadingContent = { RowIcon(R.drawable.ic_smart_toy) },
-                    colors = transparent,
-                    modifier = Modifier.clickable { open(HomeDestination.AgentConnections) }.testTag("home:agent"),
-                )
-            }
-        }
-        if (slot?.visible == true) {
-            item {
-                GroupCard {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.home_updates)) },
-                        leadingContent = { Icon(painterResource(R.drawable.ic_system_update), contentDescription = null) },
-                        colors = transparent,
-                        modifier = Modifier.clickable { open(HomeDestination.Updates) }.testTag("home:updates"),
-                    )
-                }
-            }
+            item(key = "stranded:error") { Box(Modifier.padding(top = 16.dp)) { StrandedReadErrorCard(refreshStranded) } }
         }
         val tasks = state.tasks
-        item(key = "tasks:title") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        item(key = "tasks") {
+            Row(Modifier.padding(top = 16.dp)) {
                 SectionTitle(R.string.nav_tasks)
                 if (tasks != null && !state.tasksFailed && tasks.activeCount > 0) {
                     Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:tasks:badge")) {
@@ -415,60 +420,161 @@ private fun HomeContent(
             }
         }
         if (state.tasksFailed) {
-            item(key = "tasks:error") { GroupCard { RouteError("home:tasks", retry = null) } }
-        }
-        if (tasks != null && tasks.rows.isEmpty() && !state.tasksFailed) {
+            item(key = "tasks:error") {
+                GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("home:tasks", retry = null) }
+            }
+        } else if (tasks != null && tasks.rows.isEmpty()) {
             item(key = "tasks:empty") {
                 GroupCard {
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.tasks_empty)) },
-                        colors = transparent,
                         modifier = Modifier.testTag("home:tasks:empty"),
                     )
                 }
             }
-        } else if (!tasks?.rows.isNullOrEmpty()) {
-            item(key = "tasks") {
-                GroupCard {
-                    tasks.rows.forEach { task -> TaskRow(task, transparent) { openTask(task.taskId) } }
-                }
-            }
+        }
+        // Each row on its own, so that opening Home builds only the ones on screen.
+        val rows = tasks?.rows.orEmpty()
+        itemsIndexed(rows, key = { _, task -> task.taskId }, contentType = { _, _ -> "task" }) { index, task ->
+            TaskRow(task, Modifier.inGroup(index, rows.size)) { openTask(task.taskId) }
         }
     }
 }
 
+/** Every state of this phone in one card: what they come to at the top, then each one as a row. */
 @Composable
-private fun StatusCard(clientState: ClientState, usability: HomeUsability, open: () -> Unit) {
+private fun StatusCard(
+    clientState: ClientState,
+    usability: HomeUsability,
+    open: (HomeDestination) -> Unit,
+    rows: @Composable ColumnScope.() -> Unit,
+) {
     val status = runtimeStatus(clientState, usability)
     val colors = MaterialTheme.colorScheme
+    val container by animateColorAsState(
+        when (status.tone) {
+            StatusTone.Ready -> colors.primary
+            StatusTone.Pending -> colors.secondaryContainer
+            StatusTone.Failed -> colors.errorContainer
+        },
+        tween(STATUS_COLOR_MILLIS),
+        label = "status container",
+    )
+    val content by animateColorAsState(
+        when (status.tone) {
+            StatusTone.Ready -> colors.onPrimary
+            StatusTone.Pending -> colors.onSecondaryContainer
+            StatusTone.Failed -> colors.onErrorContainer
+        },
+        // Quick and in the middle: a slow change would pass through the container's own shade.
+        tween(STATUS_COLOR_MILLIS / 5, delayMillis = STATUS_COLOR_MILLIS / 4),
+        label = "status content",
+    )
+    // The rows lead to what they state; only a Runtime that does not run has no row of its own.
+    val failed = status.tone == StatusTone.Failed
     Card(
-        onClick = open,
-        colors = CardDefaults.cardColors(
-            containerColor = when (status.tone) {
-                StatusTone.Ready -> colors.primaryContainer
-                StatusTone.Pending -> colors.secondaryContainer
-                StatusTone.Failed -> colors.errorContainer
-            },
-        ),
-        modifier = Modifier.fillMaxWidth().testTag("home:status"),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(status.icon), contentDescription = null, modifier = Modifier.size(32.dp))
-            Column(Modifier.padding(start = 16.dp)) {
-                Text(stringResource(R.string.home_status_title), style = MaterialTheme.typography.labelLarge)
-                Text(stringResource(status.label), style = MaterialTheme.typography.titleLarge)
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(enabled = failed) { open(HomeDestination.Diagnostics) }
+                .testTag("home:status")
+                .heightIn(min = 112.dp).padding(horizontal = 16.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusIcon(status)
+            Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                AnimatedContent(status.label, transitionSpec = { StatusTextTransition }, label = "status") {
+                    Text(stringResource(it), style = MaterialTheme.typography.headlineSmall)
+                }
                 (clientState as? ClientState.Unavailable)?.reason?.let { reason ->
                     Text(stringResource(ReasonText.resource(reason)), style = MaterialTheme.typography.bodyMedium)
                 }
             }
+            if (failed) RowChevron()
         }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = content.copy(alpha = 0.16f))
+        Column(Modifier.animateContentSize().padding(vertical = 8.dp), content = rows)
     }
 }
+
+/** One state in the [StatusCard]; the row opens the page that owns it. */
+@Composable
+private fun StatusRow(@StringRes title: Int, state: String?, @DrawableRes icon: Int, tag: String, open: () -> Unit) {
+    StatusCardItem(
+        headlineContent = { Text(stringResource(title)) },
+        supportingContent = state?.let { current ->
+            // Only faded: a line that moves gives the row a second baseline, and with it another height.
+            { Crossfade(current, label = tag) { Text(it) } }
+        },
+        leadingContent = { Icon(painterResource(icon), contentDescription = null) },
+        trailingContent = { RowChevron() },
+        modifier = Modifier.clickable(onClick = open).testTag(tag),
+    )
+}
+
+/** The status icon on a scalloped disc, which turns while the state is still being worked out. */
+@Composable
+private fun StatusIcon(status: RuntimeStatus) {
+    val turn = remember { Animatable(0f) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(status.working, owner) {
+        if (!status.working) return@LaunchedEffect
+        // Only in front: Home stays built beside another tab, where nobody sees it turn.
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            turn.animateTo(turn.value + 360f, infiniteRepeatable(tween(STATUS_TURN_MILLIS, easing = LinearEasing)))
+        }
+    }
+    val depth by animateFloatAsState(
+        if (status.working || status.tone == StatusTone.Ready) 0.07f else 0f,
+        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow),
+        label = "status disc",
+    )
+    val disc = LocalContentColor.current.copy(alpha = 0.16f)
+    Box(Modifier.size(StatusIconSize), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { rotationZ = turn.value }.drawWithCache {
+                val shape = scallop(size, depth)
+                onDrawBehind { drawPath(shape, disc) }
+            },
+        )
+        AnimatedContent(
+            status.icon,
+            transitionSpec = {
+                (fadeIn() + scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow), initialScale = 0.4f))
+                    .togetherWith(fadeOut() + scaleOut())
+            },
+            label = "status icon",
+        ) { Icon(painterResource(it), contentDescription = null, modifier = Modifier.size(32.dp)) }
+    }
+}
+
+/** A disc whose edge waves inwards by [depth] of its radius; at zero it is a circle. */
+private fun scallop(size: Size, depth: Float): Path = Path().apply {
+    val radius = size.minDimension / 2
+    repeat(SCALLOP_POINTS) { point ->
+        val angle = 2 * PI.toFloat() * point / SCALLOP_POINTS
+        val reach = radius * (1 - depth + depth * cos(SCALLOP_WAVES * angle))
+        val x = size.width / 2 + reach * cos(angle)
+        val y = size.height / 2 + reach * sin(angle)
+        if (point == 0) moveTo(x, y) else lineTo(x, y)
+    }
+    close()
+}
+
+private val StatusTextTransition = ContentTransform(
+    targetContentEnter = fadeIn(tween(220, delayMillis = 90)) + slideInVertically { it / 3 },
+    initialContentExit = fadeOut(tween(90)),
+    sizeTransform = SizeTransform(clip = false),
+)
 
 @Composable
 private fun StrandedExecutionsCard(clearing: Boolean, error: String?, clear: () -> Unit) {
     var confirming by remember { mutableStateOf(false) }
     Card(
+        shape = GroupShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         modifier = Modifier.fillMaxWidth().testTag("home:stranded"),
     ) {
@@ -507,6 +613,7 @@ private fun StrandedExecutionsCard(clearing: Boolean, error: String?, clear: () 
 @Composable
 private fun StrandedReadErrorCard(retry: () -> Unit) {
     Card(
+        shape = GroupShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         modifier = Modifier.fillMaxWidth().testTag("home:stranded:read-error"),
     ) {
@@ -521,25 +628,25 @@ private fun StrandedReadErrorCard(retry: () -> Unit) {
     }
 }
 
+private const val STATUS_COLOR_MILLIS = 400
+private const val STATUS_TURN_MILLIS = 8_000
+private const val SCALLOP_WAVES = 9
+private const val SCALLOP_POINTS = 180
 private const val HOME_POLL_MILLIS = 5_000L
 /** While Home has read nothing yet, the Runtime is most likely still starting. */
 private const val HOME_STARTUP_POLL_MILLIS = 1_000L
 private const val HOME_STARTUP_GRACE_MILLIS = 30_000L
 
-@Composable
-private fun SectionTitle(@StringRes title: Int) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-    )
-}
-
 
 private enum class StatusTone { Ready, Pending, Failed }
 
-private data class RuntimeStatus(@StringRes val label: Int, @DrawableRes val icon: Int, val tone: StatusTone)
+private data class RuntimeStatus(
+    @StringRes val label: Int,
+    @DrawableRes val icon: Int,
+    val tone: StatusTone,
+    /** Whether this state settles by itself. */
+    val working: Boolean = false,
+)
 
 private fun runtimeStatus(clientState: ClientState, usability: HomeUsability): RuntimeStatus = when (clientState) {
     is ClientState.Available -> when (clientState.snapshot.readiness) {
@@ -547,25 +654,19 @@ private fun runtimeStatus(clientState: ClientState, usability: HomeUsability): R
             HomeUsability.Usable -> RuntimeStatus(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)
             HomeUsability.WaitingForAgent ->
                 RuntimeStatus(R.string.home_state_waiting, R.drawable.ic_status_schedule, StatusTone.Pending)
+            HomeUsability.Connecting -> working(R.string.tunnel_state_connecting)
             HomeUsability.NoAgentConnected ->
-                RuntimeStatus(R.string.home_state_no_agent, R.drawable.ic_status_unknown, StatusTone.Pending)
+                RuntimeStatus(R.string.home_state_no_agent, R.drawable.ic_link, StatusTone.Pending)
             HomeUsability.NeedsAttention ->
                 RuntimeStatus(R.string.home_attention, R.drawable.ic_status_error, StatusTone.Pending)
-            HomeUsability.Checking ->
-                RuntimeStatus(R.string.capabilities_checking, R.drawable.ic_status_schedule, StatusTone.Pending)
+            HomeUsability.Checking -> working(R.string.capabilities_checking)
         }
-        RuntimeReadiness.Initializing -> RuntimeStatus(R.string.state_starting, R.drawable.ic_status_schedule, StatusTone.Pending)
+        RuntimeReadiness.Initializing -> working(R.string.state_starting)
         RuntimeReadiness.Unavailable -> RuntimeStatus(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
     }
-    ClientState.Connecting, ClientState.Disconnected ->
-        RuntimeStatus(R.string.state_starting, R.drawable.ic_status_schedule, StatusTone.Pending)
+    ClientState.Connecting, ClientState.Disconnected -> working(R.string.state_starting)
     is ClientState.Unavailable -> RuntimeStatus(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
 }
 
-/** The launcher icon, so Home carries the App's own mark beside its name. */
-@Composable
-private fun AppIcon(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val icon = remember { context.packageManager.getApplicationIcon(context.packageName).toBitmap().asImageBitmap() }
-    Image(icon, contentDescription = null, modifier = modifier)
-}
+private fun working(@StringRes label: Int) =
+    RuntimeStatus(label, R.drawable.ic_status_schedule, StatusTone.Pending, working = true)

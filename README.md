@@ -38,15 +38,18 @@ Once connected, tell your agent what you want in plain words:
 
 > Open Clock and add an alarm for 7:30 called "Morning run".
 >
+> Mum just texted. Reply "Home by seven".
+>
+> Go through my whole shopping cart and add up the total.
+>
+> When a text that mentions a parcel arrives, open my delivery app.
+>
 > Which files in Downloads take the most space? List them so I can pick what to delete.
->
-> Every morning at 8, open my music app and tap Play.
->
-> The phone is on Wi-Fi but pages won't load. Is it DNS or the network?
 
 - **You keep your phone.** With Shizuku or root, the agent works on a second screen. A small window shows which agent is working and what it does. Stop it, take over, or finish a step for it and hand the app back.
+- **Stop it at any moment.** While an agent works on the main screen, there is a Stop button on it, and three quick presses of volume down stop the agent too. **Settings → Activity** shows what agents did.
 - **Connect from anywhere.** Reach the phone from an agent on the web, on a computer or on the phone itself.
-- **Ask once, keep it running.** Automations are saved on the phone and run on time without the agent.
+- **Ask once, keep it running.** Automations are saved on the phone and run on time, or when a notification arrives, without the agent.
 - **You set the limits.** An agent can do what you allowed on the phone and no more. Each remote agent is paired first and can be revoked at any time.
 
 ## Install
@@ -58,10 +61,19 @@ You need Android 13 to 17. Pick an edition:
 | **DroidBridge** | Phones without root. Add [Shizuku](https://shizuku.rikka.app/) to get the second screen and shell commands | `arm64-v8a.apk` from the [latest release](https://github.com/zephyr7030/DroidBridge/releases/latest), or `x86_64.apk` for emulators and ChromeOS |
 | **Root edition** | arm64 phones rooted with Magisk, KernelSU or APatch. Runs on its own in the background and starts at boot | `droidbridge-magisk-<version>.zip` from the newest [`magisk-v` release](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true) |
 
-- **DroidBridge:** install the APK and open it. The first-run guide helps you pick an agent and turn on permissions. Later versions arrive on the app's **Updates** page.
+- **DroidBridge:** install the APK and open it. Later versions arrive on the app's **Updates** page.
 - **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions; from 0.8.5 on, they need no reboot.
 
 Both editions can be installed on the same phone without getting in each other's way.
+
+### First setup
+
+1. **Choose a connection.** Open DroidBridge, tap **Start setup** and choose by the agent you use; see [Connect an agent](#connect-an-agent).
+2. **Turn on permissions.** Each item has a button that opens the right settings page. All of them are optional: an agent can do what you turn on. For the second screen, install and start Shizuku first, then allow it here.
+3. **Connect the agent.** Follow the steps on the page. A remote connection also asks for the 6-digit pairing code from the phone.
+4. **Say something.** Ask the agent "How is my phone doing?" If it can tell you, you are set.
+
+The root edition needs neither of the first two steps: open **DroidBridge Root** and start at **Agent connection**.
 
 <details>
 <summary><b>Compare the editions</b></summary>
@@ -72,7 +84,7 @@ Both editions can be installed on the same phone without getting in each other's
 | Screenshots | With your screen-capture consent | ✓ | ✓ |
 | Type text | Accessibility service | Any text on the second screen; on the main screen, non-English text and emoji need the Accessibility service | ✓ |
 | Second screen and small window | — | ✓ | ✓ |
-| Notifications | Notification access | Notification access | ✓ |
+| Read and reply to notifications | Notification access | Notification access | ✓ |
 | Commands | As the app | As the app or shell | As root |
 | Capture and inject network traffic | — | — | ✓ |
 | Built-in Cloudflare Tunnel | — | — | ✓ |
@@ -191,7 +203,7 @@ The endpoint speaks MCP 2026-07-28 and also serves clients that begin with `init
 
 Have an agent create one once, and the phone keeps running it, with no agent, computer or open conversation.
 
-- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, or when the network changes or DroidBridge starts.
+- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, or when the network changes or DroidBridge starts.
 - **What it can do:** open apps, tap and type, manage and download files, run commands and check the network, with conditions, repeats and waits.
 - **You can see it:** each run appears in the task list on the home page, where you can open or cancel it.
 
@@ -232,8 +244,8 @@ This is what an agent saves with `automation` → `save`. You don't have to writ
 
 | Tool | What an agent does with it |
 |---|---|
-| `visual` | See the screen, tap, swipe, type and press keys, up to 30 steps at once; work on the second screen and hand an app to you |
-| `android` | Open apps (by name on the second screen); read installed apps, the clipboard and notifications |
+| `visual` | See the screen, tap, swipe, type and press keys, up to 30 steps at once; read a long list in one go; work on the second screen and hand an app to you |
+| `android` | Open apps (by name on the second screen); read installed apps and the clipboard; read and reply to notifications |
 | `filesystem` | Find, read, write, move, delete, zip and download files |
 | `command` | Run commands |
 | `network` | Diagnose DNS, TCP and TLS; in the root edition, also capture and inject traffic |
@@ -274,10 +286,12 @@ Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.
 
 - **Chat:** [Telegram group](https://t.me/anDroidBridge)
 - **Report a problem:** [GitHub Issues](https://github.com/zephyr7030/DroidBridge/issues)
-- **Build from source:** see [CONTRIBUTING.md](CONTRIBUTING.md); the build scripts currently target Windows with PowerShell 7
+- **Build from source:** see [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Support the author:** DroidBridge is made in spare time, and you can support it on [Ko-fi](https://ko-fi.com/zephyr7030)
 
 Thanks to **Mike** ([@mikex8593-ai](https://github.com/mikex8593-ai)) for careful testing on a Pixel, a Fold and a Chromebook. Their reports led to several stability fixes, the x86_64 build ChromeOS needs, and faster screenshots.
+
+The Japanese interface builds on the translation by [@yuan-dev39](https://github.com/yuan-dev39). If something reads oddly, please [tell us](https://github.com/zephyr7030/DroidBridge/issues).
 
 ## License
 

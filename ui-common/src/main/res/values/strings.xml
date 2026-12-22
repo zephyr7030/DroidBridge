@@ -13,6 +13,7 @@
     <string name="action_add_step">Add step</string>
     <string name="action_allow">Allow</string>
     <string name="action_authorize">Authorize</string>
+    <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_cancel_task">Cancel task</string>
     <string name="action_confirm">Confirm</string>
@@ -51,6 +52,8 @@
     <string name="action_turn_off">Turn off</string>
     <string name="action_update_module">Update module</string>
     <string name="agent_connected">%1$s connected</string>
+    <string name="agent_blocked">%1$s: needs attention</string>
+    <string name="agent_starting">%1$s connecting</string>
     <string name="agent_waiting">%1$s: on, waiting for an agent</string>
     <string name="agent_connection_idle">Not connected</string>
     <string name="agent_connection_title">Agent connection</string>
@@ -129,7 +132,7 @@
     <string name="dialog_reset_host_title">Reset Runtime host to APK?</string>
     <string name="dialog_reset_mcp_body">The current token stops working immediately, and agents must be connected again.</string>
     <string name="dialog_reset_mcp_title">Reset Local MCP credentials?</string>
-    <string name="dialog_reset_runtime_body">Tasks, automations, artifacts, and remote connection settings and approvals will be deleted.</string>
+    <string name="dialog_reset_runtime_body">Tasks, automations, artifacts, activity, and remote connection settings and approvals will be deleted.</string>
     <string name="dialog_reset_runtime_title">Reset Runtime data?</string>
     <string name="dialog_rotate_token_body">The current token will stop working immediately.</string>
     <string name="dialog_rotate_token_title">Regenerate access token?</string>
@@ -151,6 +154,8 @@
     <string name="field_key">Key</string>
     <string name="field_long_press">Long press</string>
     <string name="field_network">Network</string>
+    <string name="field_notification_text">Text contains (optional)</string>
+    <string name="field_notification_title">Title contains (optional)</string>
     <string name="field_run_as">Run as</string>
     <string name="field_seconds">Seconds</string>
     <string name="field_target_text">Text in the field</string>
@@ -164,7 +169,6 @@
     <string name="home_state_no_agent">No agent connected</string>
     <string name="home_state_usable">Ready to use</string>
     <string name="home_state_waiting">On, waiting for an agent</string>
-    <string name="home_status_title">DroidBridge status</string>
     <string name="home_updates">Updates &amp; compatibility</string>
     <string name="key_back">Back</string>
     <string name="key_enter">Enter</string>
@@ -227,6 +231,11 @@
     <string name="settings_group_app">App</string>
     <string name="settings_group_appearance">Appearance</string>
     <string name="settings_group_connection">Connection</string>
+    <string name="settings_group_stop">Stop an agent on the main screen</string>
+    <string name="settings_stop_button">On-screen Stop button</string>
+    <string name="settings_stop_button_summary">Shown while an agent works</string>
+    <string name="settings_stop_volume">Volume key</string>
+    <string name="settings_stop_volume_summary">Press volume down three times quickly</string>
     <string name="settings_group_maintenance">Maintenance</string>
     <string name="settings_language">Language</string>
     <string name="settings_open_welcome">Open welcome page</string>
@@ -351,11 +360,16 @@
     <string name="trigger_every_minutes">Every %1$d min</string>
     <string name="trigger_kind_daily">Every day</string>
     <string name="trigger_kind_every">Repeatedly</string>
+    <string name="trigger_kind_notification">When an app notifies</string>
     <string name="trigger_kind_once">Once</string>
     <string name="trigger_kind_weekly">Every week</string>
     <string name="trigger_network_any">When the network changes</string>
     <string name="trigger_network_cellular">When mobile data takes over</string>
     <string name="trigger_network_wifi">When Wi-Fi connects</string>
+    <string name="trigger_notification">When %1$s notifies</string>
+    <string name="trigger_notification_access">Needs notification access</string>
+    <string name="trigger_notification_text">Text contains “%1$s”</string>
+    <string name="trigger_notification_title">Title contains “%1$s”</string>
     <string name="trigger_once">Once at %1$s</string>
     <string name="trigger_started">When DroidBridge starts</string>
     <string name="trigger_starts">Starts %1$s</string>
@@ -414,7 +428,6 @@
         <item quantity="other">Repeat %1$d times</item>
     </plurals>
     <string name="reason_backend_not_connected">The root backend is not running. Check that the DroidBridge module is enabled in your root manager, then reboot.</string>
-    <string name="capabilities_all_set">Everything is ready</string>
     <string name="nav_home">Home</string>
     <string name="settings_data_summary_runtime">Credentials and Runtime data</string>
     <string name="shizuku_state_compat_required">Compat Hub setup required</string>
@@ -426,7 +439,7 @@
     <string name="remote_clear_title">Forget remote connection?</string>
     <string name="remote_clients_empty">No agent is approved yet.</string>
     <string name="remote_clients_title">Approved agents</string>
-    <string name="remote_copied">Connector address copied</string>
+    <string name="remote_copied">%1$s copied</string>
     <string name="remote_copy">Copy</string>
     <string name="remote_enable_link_copied">Tailscale enable link copied</string>
     <string name="remote_enabled">Remote connection</string>
@@ -450,6 +463,7 @@
     <string name="remote_pin_show">Show</string>
     <string name="remote_public_url">Public address</string>
     <string name="remote_rename">Rename</string>
+    <string name="remote_client_menu">More actions for %1$s</string>
     <string name="remote_rename_title">Agent name</string>
     <string name="remote_revoke">Revoke</string>
     <string name="remote_revoke_body">%1$s must be approved again to regain access.</string>
@@ -553,4 +567,20 @@
     <string name="second_screen_empty">Waiting for the agent to open an app</string>
     <string name="second_screen_hide">Hide at the side</string>
     <string name="second_screen_show">Show the second screen window</string>
+    <string name="activity_title">Activity</string>
+    <string name="activity_summary">What agents did recently</string>
+    <string name="activity_empty">No activity</string>
+    <string name="activity_unknown">Outcome unknown</string>
+    <string name="action_clear">Clear</string>
+    <string name="dialog_clear_activity_title">Clear activity?</string>
+    <string name="task_context_diagnostics">Read diagnostics</string>
+    <string name="task_visual_read_list">Read list</string>
+    <string name="task_visual_lease">Keep screen session</string>
+    <string name="task_visual_second_screen">Second screen</string>
+    <string name="task_automation_read">View automations</string>
+    <string name="task_automation_save">Save automation</string>
+    <string name="task_automation_set_enabled">Turn automation on or off</string>
+    <string name="task_automation_delete">Delete automation</string>
+    <string name="task_task_control_read">View tasks</string>
+    <string name="task_task_control_cancel">Cancel task</string>
 </resources>

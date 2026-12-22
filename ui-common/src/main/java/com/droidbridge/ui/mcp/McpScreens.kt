@@ -1,12 +1,18 @@
 package com.droidbridge.ui.mcp
 
+import android.provider.Settings as AndroidSettings
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.CheckSwitch
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.PersistableBundle
-import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
@@ -16,13 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -35,13 +37,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
+import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.product.home.HomeProjection
@@ -185,9 +187,7 @@ fun McpRoute(
             TopAppBar(
                 title = { Text(stringResource(R.string.home_mcp)) },
                 navigationIcon = {
-                    IconButton(onClick = back, modifier = Modifier.testTag("route:MCP:back")) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.home_mcp))
-                    }
+                    BackButton("route:MCP", back)
                 },
             )
         },
@@ -199,11 +199,11 @@ fun McpRoute(
         },
     ) { padding ->
         val settings = state.settings
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             val failed = state.failed || state.unread
             if (failed || settings == null) {
-                item {
-                    ListItem(
+                item { GroupCard {
+                    GroupItem(
                         headlineContent = { Text(stringResource(if (failed) R.string.state_error else R.string.state_loading)) },
                         trailingContent = if (failed) ({
                             Button(onClick = viewModel::refresh, modifier = Modifier.testTag("mcp:retry")) {
@@ -212,15 +212,15 @@ fun McpRoute(
                         }) else null,
                         modifier = Modifier.testTag("mcp:state"),
                     )
-                }
+                } }
             }
             if (settings != null) {
-                item {
-                    ListItem(
+                item { GroupCard {
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.mcp_enable)) },
                         leadingContent = { RowIcon(R.drawable.ic_power) },
                         trailingContent = {
-                            Switch(
+                            CheckSwitch(
                                 checked = settings.enabled,
                                 enabled = !state.loading,
                                 onCheckedChange = { enabled ->
@@ -234,10 +234,8 @@ fun McpRoute(
                             )
                         },
                     )
-                }
-                if (settings.enabled && notificationsUnavailable) {
-                    item {
-                        ListItem(
+                    if (settings.enabled && notificationsUnavailable) {
+                        GroupItem(
                             headlineContent = { Text(stringResource(R.string.warning_notification_visibility_limited)) },
                             leadingContent = { RowIcon(R.drawable.ic_notifications_off) },
                             trailingContent = {
@@ -251,10 +249,8 @@ fun McpRoute(
                             modifier = Modifier.testTag("mcp:notification_warning"),
                         )
                     }
-                }
-                item {
                     val failedReason = listenerReason(settings)
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.mcp_runtime_state)) },
                         leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
                         supportingContent = {
@@ -270,72 +266,74 @@ fun McpRoute(
                         }) else null,
                         modifier = Modifier.testTag("mcp:runtime_state"),
                     )
-                }
-                item {
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.mcp_endpoint)) },
                         leadingContent = { RowIcon(R.drawable.ic_link) },
                         supportingContent = { Text(settings.endpoint) },
                         modifier = Modifier.testTag("mcp:endpoint"),
                     )
-                }
-                item {
-                    ListItem(
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.mcp_access_token)) },
                         leadingContent = { RowIcon(R.drawable.ic_key) },
-                        supportingContent = { Text(state.revealedToken ?: MASKED_TOKEN, modifier = Modifier.testTag("mcp:token")) },
-                    )
-                    Row(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        TextButton(onClick = viewModel::reveal, modifier = Modifier.testTag("mcp:reveal")) {
-                            Text(stringResource(R.string.action_reveal))
-                        }
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    val token = viewModel.tokenForCopy()
-                                    val copied = token != null && runCatching {
-                                        context.getSystemService(ClipboardManager::class.java)
-                                            .setPrimaryClip(ClipData.newPlainText(copiedText, token))
-                                    }.isSuccess
-                                    if (copied) snackbars.showSnackbar(copiedText) else viewModel.copyFailed()
+                        supportingContent = {
+                            Column {
+                                Text(state.revealedToken ?: MASKED_TOKEN, modifier = Modifier.testTag("mcp:token"))
+                                Row(Modifier.offset(x = (-12).dp)) {
+                                    TextButton(onClick = viewModel::reveal, modifier = Modifier.testTag("mcp:reveal")) {
+                                        Text(stringResource(R.string.action_reveal))
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val token = viewModel.tokenForCopy()
+                                                val copied = token != null && runCatching {
+                                                    context.getSystemService(ClipboardManager::class.java)
+                                                        .setPrimaryClip(sensitiveClip(copiedText, token))
+                                                }.isSuccess
+                                                if (copied) snackbars.showSnackbar(copiedText) else viewModel.copyFailed()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("mcp:copy"),
+                                    ) { Text(stringResource(R.string.action_copy)) }
+                                    TextButton(onClick = { confirmRotate = true }, modifier = Modifier.testTag("mcp:rotate")) {
+                                        Text(stringResource(R.string.action_rotate))
+                                    }
                                 }
-                            },
-                            modifier = Modifier.testTag("mcp:copy"),
-                        ) { Text(stringResource(R.string.action_copy)) }
-                        TextButton(onClick = { confirmRotate = true }, modifier = Modifier.testTag("mcp:rotate")) {
-                            Text(stringResource(R.string.action_rotate))
-                        }
-                    }
-                }
-                item {
-                    ListItem(
+                            }
+                        },
+                    )
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.mcp_setup_prompt)) },
                         leadingContent = { RowIcon(R.drawable.ic_smart_toy) },
-                        supportingContent = { Text(stringResource(R.string.mcp_setup_prompt_summary)) },
-                    )
-                    Row(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        // An agent can only verify a listener that is serving.
-                        Button(
-                            enabled = settings.enabled && settings.listener == McpListenerState.Running,
-                            onClick = {
-                                scope.launch {
-                                    val prompt = viewModel.tokenForCopy()?.let { token ->
-                                        McpSetupPrompt.compose(promptTemplate, settings.endpoint, token)
-                                    }
-                                    val copied = prompt != null && runCatching {
-                                        context.getSystemService(ClipboardManager::class.java)
-                                            .setPrimaryClip(sensitiveClip(promptCopiedText, prompt))
-                                    }.isSuccess
-                                    if (copied) snackbars.showSnackbar(promptCopiedText) else viewModel.copyFailed()
+                        supportingContent = {
+                            Column {
+                                Text(stringResource(R.string.mcp_setup_prompt_summary))
+                                Row(Modifier.padding(top = 8.dp)) {
+                                    // An agent can only verify a listener that is serving.
+                                    Button(
+                                        enabled = settings.enabled && settings.listener == McpListenerState.Running,
+                                        onClick = {
+                                            scope.launch {
+                                                val prompt = viewModel.tokenForCopy()?.let { token ->
+                                                    McpSetupPrompt.compose(promptTemplate, settings.endpoint, token)
+                                                }
+                                                val copied = prompt != null && runCatching {
+                                                    context.getSystemService(ClipboardManager::class.java)
+                                                        .setPrimaryClip(sensitiveClip(promptCopiedText, prompt))
+                                                }.isSuccess
+                                                if (copied) snackbars.showSnackbar(promptCopiedText) else viewModel.copyFailed()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("mcp:setup_prompt"),
+                                    ) { Text(stringResource(R.string.mcp_setup_prompt_copy)) }
                                 }
-                            },
-                            modifier = Modifier.testTag("mcp:setup_prompt"),
-                        ) { Text(stringResource(R.string.mcp_setup_prompt_copy)) }
+                            }
+                        },
+                    )
+                    if (settings.listener == McpListenerState.Running) {
+                        FirstCallRow(settings.lastCallEpochMs, R.string.mcp_first_call_waiting, "mcp:first_call")
                     }
-                }
-                if (settings.listener == McpListenerState.Running) {
-                    item { FirstCallRow(settings.lastCallEpochMs, R.string.mcp_first_call_waiting, "mcp:first_call") }
-                }
+                } }
             }
         }
     }

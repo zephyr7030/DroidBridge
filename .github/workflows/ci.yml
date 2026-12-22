@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tests and policy checks
+            run: pwsh -NoProfile -File tools/check-tests.ps1
+          - name: Build both editions
+            run: |
+              pwsh -NoProfile -File tools/build-libpcap.ps1
+              ./gradlew :standalone:assembleDebug :root-frontend:assembleDebugMagiskModule --console=plain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: go/tsnet-helper/go.sum
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-ndk
+          key: cargo-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Install the pinned toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flex bison
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-33" "platforms;android-34" "platforms;android-35" "platforms;android-36" "platforms;android-37.0" \
+            "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.31.6" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          rustup toolchain install 1.98.0 --profile minimal --component clippy \
+            --target aarch64-linux-android --target x86_64-linux-android
+          command -v cargo-ndk || cargo +1.98.0 install --locked cargo-ndk --version 4.1.2
+          pwsh -NoProfile -File tools/check-toolchain.ps1
+      - run: ${{ matrix.run }}

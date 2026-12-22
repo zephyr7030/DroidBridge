@@ -109,6 +109,12 @@
       "tool": "visual"
     },
     {
+      "action": "read_list",
+      "automation_compatible": false,
+      "capability_requirement": "dynamic",
+      "tool": "visual"
+    },
+    {
       "action": "lease",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
@@ -381,6 +387,9 @@
     ],
     "visual.observe": [
       "result.visual.observe"
+    ],
+    "visual.read_list": [
+      "result.visual.read_list"
     ],
     "visual.second_screen": [
       "result.visual.second_screen"

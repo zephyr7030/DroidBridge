@@ -1,5 +1,6 @@
 package com.droidbridge.ui.mcp
 
+import com.droidbridge.ui.common.GroupItem
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +27,7 @@ internal fun formatLastCall(epochMs: Long): String =
 /** Whether an agent has reached this connection yet, the proof that its setup works. */
 @Composable
 internal fun FirstCallRow(lastCallEpochMs: Long?, @StringRes waiting: Int, tag: String) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(R.string.setup_first_call_title)) },
         leadingContent = { RowIcon(R.drawable.ic_chat) },
         supportingContent = {

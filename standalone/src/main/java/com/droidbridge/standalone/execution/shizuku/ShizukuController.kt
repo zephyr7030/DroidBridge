@@ -5,8 +5,10 @@ import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Binder
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
 import com.droidbridge.standalone.execution.android.AndroidExecutionRegistry
@@ -156,6 +158,15 @@ internal class ShizukuController(
             }
             next
         }
+    }
+
+    /** A pipe the user service writes to for as long as it is read; see [IShizukuUserService]. */
+    fun watchVolumeDown(): ParcelFileDescriptor? {
+        val current = synchronized(this) { session } ?: return null
+        val (stops, sink) = ParcelFileDescriptor.createPipe()
+        val watched = runCatching { sink.use { current.remote.watchVolumeDown(current.token, it) } }
+        watched.exceptionOrNull()?.let { Log.w("DroidBridge", "volume keys are not watched", it) }
+        return if (watched.isSuccess) stops else stops.close().let { null }
     }
 
     @Synchronized

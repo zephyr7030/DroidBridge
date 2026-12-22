@@ -107,8 +107,8 @@ impl HostControlPort for AppHostControl {
         }
     }
 
-    fn agent_on_main_screen(&self, notice: runtime::MainScreenNotice) {
-        if let Err(error) = crate::show_main_screen_notice(&notice) {
+    fn agent_on_main_screen(&self, notice: Option<runtime::MainScreenNotice>) {
+        if let Err(error) = crate::show_main_screen_notice(notice.as_ref()) {
             eprintln!(
                 "DroidBridge: main screen notice failed: {:?} {}",
                 error.code, error.reason

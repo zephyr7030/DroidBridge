@@ -24,7 +24,7 @@ class I11_McpSetupPromptTest {
 
     @Test
     fun I11_setupPromptCarriesTheEndpointItsPortAndTheTokenInEveryLocale() {
-        for (directory in listOf("values", "values-zh-rCN")) {
+        for (directory in listOf("values", "values-zh-rCN", "values-ja")) {
             val prompt = McpSetupPrompt.compose(template(directory), "http://127.0.0.1:18766/mcp", "tok-123")
             assertNotNull(directory, prompt)
             prompt!!

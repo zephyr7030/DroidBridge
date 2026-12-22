@@ -70,7 +70,9 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
     }
 
     fun call(operation: String, payload: JsonObject): String {
-        val connection = AgentConnection.entries.firstOrNull { operation.startsWith(it.prefix) } ?: return UNKNOWN
+        val connection = AgentConnection.entries.firstOrNull { operation.startsWith(it.prefix) }
+            // What concerns no single connection starts and stops none.
+            ?: return native.call(operation, payload.toString()) ?: UNKNOWN
         val starts = starts(connection, operation, payload)
         val kept = starts && synchronized(lock) { keep(connection).also { if (it) starting += connection } }
         // A remote that cannot start is refused with nothing changed; the others report it as the

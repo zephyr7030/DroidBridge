@@ -4,8 +4,8 @@
 //! each operation commits before it applies and answers with the committed state.
 
 use crate::{
-    CloudflaredCommand, McpFacade, McpHost, McpListener, RemoteAccessManager, RemoteStore,
-    RemoteTransport, TunnelKeySeal,
+    ActivityLog, CloudflaredCommand, McpFacade, McpHost, McpListener, RemoteAccessManager,
+    RemoteStore, RemoteTransport, StopChoice, StopControls, TunnelKeySeal,
     connection_settings::{ConnectionSettings, TunnelSettings, valid_api_key, valid_tunnel_id},
     tunnel::{TunnelClient, TunnelDiagnostics, TunnelRuntime, validate_tunnel_credentials},
 };
@@ -42,8 +42,13 @@ pub struct ConnectionsConfig {
 }
 
 pub struct AgentConnections<H> {
+    activity: Arc<ActivityLog>,
+    stop_controls: StopControls,
     state: Arc<Mutex<State<H>>>,
 }
+
+/// The operation after which the Runtime's host calls [crate::stop_choice_changed].
+pub const STOP_CONTROLS_SET: &str = "stop_controls_set";
 
 /// The host that serves a connection, or why none does when the reason is worth telling.
 enum Service<H> {
@@ -63,6 +68,7 @@ enum DefaultNetwork {
 }
 
 struct State<H> {
+    activity: Arc<ActivityLog>,
     settings: ConnectionSettings,
     port: u16,
     product_version: String,
@@ -83,8 +89,12 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
         let mut remote = RemoteAccessManager::new(RemoteStore::new(config.base.clone()));
         remote.set_tsnet_binary(config.tsnet_binary);
         remote.set_cloudflared(config.cloudflared);
+        let activity = Arc::new(ActivityLog::new(&config.base));
         Self {
+            stop_controls: StopControls::new(&config.base),
+            activity: Arc::clone(&activity),
             state: Arc::new(Mutex::new(State {
+                activity,
                 settings: ConnectionSettings::new(config.base, config.tunnel_key_seal),
                 port: config.port,
                 product_version: config.product_version,
@@ -161,9 +171,47 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
         self.state().tunnel_diagnostics()
     }
 
-    /// Removes remote access and everything it stored, as a reset of the Runtime data does.
-    pub fn clear_remote(&self) -> Value {
-        self.state().remote_clear()
+    /// Removes what a reset of the Runtime data takes from here: remote access with everything it
+    /// stored, and what agents did.
+    pub fn clear_for_reset(&self) -> Value {
+        // Neither failure keeps the other from being removed.
+        let remote = self.state().remote_clear();
+        let activity = self.activity_clear();
+        if activity.get("error").is_some() {
+            return activity;
+        }
+        remote
+    }
+
+    /// What the user stops an agent on the main screen with.
+    pub fn stop_choice(&self) -> StopChoice {
+        self.stop_controls.choice()
+    }
+
+    fn stop_controls(&self) -> Value {
+        self.stop_controls
+            .read()
+            .map_or_else(|_| failure("IO_ERROR"), stop_reply)
+    }
+
+    fn stop_controls_set(&self, choice: StopChoice) -> Value {
+        self.stop_controls
+            .write(choice)
+            .map_or_else(|_| failure("IO_ERROR"), |()| stop_reply(choice))
+    }
+
+    fn activity(&self) -> Value {
+        match self.activity.recent() {
+            Ok(entries) => json!({"schema_version": 1, "entries": entries}),
+            Err(_) => failure("IO_ERROR"),
+        }
+    }
+
+    fn activity_clear(&self) -> Value {
+        match self.activity.clear() {
+            Ok(()) => self.activity(),
+            Err(_) => failure("IO_ERROR"),
+        }
     }
 
     /// Runs one operation of the interface, or answers none for a name that is not one of these.
@@ -197,7 +245,20 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             "remote_rename" => text("client_id")
                 .zip(text("name"))
                 .map(|(client_id, name)| self.state().remote_rename(client_id, name)),
-            "remote_clear" => Some(self.clear_remote()),
+            "remote_clear" => Some(self.state().remote_clear()),
+            "activity" => Some(self.activity()),
+            "activity_clear" => Some(self.activity_clear()),
+            "stop_controls" => Some(self.stop_controls()),
+            STOP_CONTROLS_SET => {
+                flag("button")
+                    .zip(flag("volume_keys"))
+                    .map(|(button, volume_keys)| {
+                        self.stop_controls_set(StopChoice {
+                            button,
+                            volume_keys,
+                        })
+                    })
+            }
             _ => return None,
         };
         Some(answered.unwrap_or_else(|| failure("INVALID_PAYLOAD")))
@@ -559,6 +620,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             return;
         }
         let started = McpFacade::new(host, self.product_version.clone())
+            .map(|facade| facade.with_activity(Arc::clone(&self.activity)))
             .and_then(|facade| McpListener::start(self.port, token.clone(), facade))
             .and_then(|listener| match listener.set_remote(remote) {
                 Ok(()) => Ok(listener),
@@ -673,6 +735,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             return;
         };
         let started = McpFacade::new(host, self.product_version.clone())
+            .map(|facade| facade.with_activity(Arc::clone(&self.activity)))
             .ok()
             .and_then(|facade| {
                 TunnelClient::new(facade, &settings.tunnel_id, &api_key, &self.product_version).ok()
@@ -747,6 +810,14 @@ impl<H> Drop for State<H> {
         self.stop_listener();
         self.stop_tunnel();
     }
+}
+
+fn stop_reply(choice: StopChoice) -> Value {
+    json!({
+        "schema_version": 1,
+        "button": choice.button,
+        "volume_keys": choice.volume_keys,
+    })
 }
 
 fn failure(code: &str) -> Value {
@@ -1009,6 +1080,16 @@ mod tests {
         );
         assert_eq!(renamed["clients"][0]["client_name"], "My Gemini");
         assert_eq!(mcp_call(port, &access).status, 200);
+        let activity = connections.run("activity", json!({}));
+        assert_eq!(activity["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(activity["entries"][0]["agent"], "My Gemini");
+        assert_eq!(activity["entries"][2]["agent"], "Gemini");
+        assert_eq!(activity["entries"][0]["operation"], "task_control.list");
+        assert_eq!(activity["entries"][0]["outcome"], "completed");
+        assert_eq!(
+            connections.run("activity_clear", json!({}))["entries"],
+            json!([])
+        );
 
         let revoked = connections.run("remote_revoke", json!({"client_id": client_id}));
         assert_eq!(revoked["clients"], json!([]), "{revoked}");
@@ -1236,6 +1317,36 @@ mod tests {
     }
 
     #[test]
+    fn the_ways_to_stop_an_agent_are_both_on_until_the_user_turns_one_off() {
+        let (base, port) = fresh("stop-controls");
+        let connections = serving_nothing(&base, port, None);
+        let both = json!({"schema_version": 1, "button": true, "volume_keys": true});
+        assert_eq!(connections.run("stop_controls", json!({})), both);
+        let keys = json!({"schema_version": 1, "button": false, "volume_keys": true});
+        for reply in [
+            connections.run(
+                "stop_controls_set",
+                json!({"button": false, "volume_keys": true}),
+            ),
+            connections.run("stop_controls", json!({})),
+        ] {
+            assert_eq!(reply, keys);
+        }
+        assert_eq!(
+            connections.run("stop_controls_set", json!({"button": true}))["error"],
+            "INVALID_PAYLOAD"
+        );
+
+        std::fs::write(base.join("stop_controls.json"), "{").unwrap();
+        assert_eq!(
+            connections.run("stop_controls", json!({}))["error"],
+            "IO_ERROR"
+        );
+        let choice = connections.stop_choice();
+        assert!(choice.button && choice.volume_keys);
+    }
+
+    #[test]
     fn a_first_call_outlives_its_tunnel_but_not_its_credentials() {
         let (base, port) = fresh("tunnel-call");
         let tunnel_id = format!("tunnel_{}", "a1".repeat(16));
@@ -1344,6 +1455,25 @@ mod tests {
             assert!(connections.is_held(connection), "{operation}");
         }
         assert_eq!(local(&token), 200);
+        drop(connections);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_reset_removes_remote_access_even_when_the_activity_log_stays() {
+        let (base, port) = fresh("reset");
+        let connections = serving_nothing(&base, port, None);
+        connections.attach(Some(Host));
+        connections.run("remote_configure", external("https://pad.example.xyz"));
+        std::fs::create_dir(base.join("activity.jsonl")).unwrap();
+
+        assert_eq!(connections.clear_for_reset()["error"], "IO_ERROR");
+        assert_eq!(
+            connections.run("remote_settings", json!({}))["configured"],
+            false
+        );
+        std::fs::remove_dir(base.join("activity.jsonl")).unwrap();
+        assert!(connections.clear_for_reset().get("error").is_none());
         drop(connections);
         std::fs::remove_dir_all(base).unwrap();
     }

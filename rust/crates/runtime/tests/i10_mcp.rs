@@ -771,6 +771,12 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         ),
         (
             "android",
+            json!({"input": {}}),
+            "params.arguments.action",
+            "required, one of: package, launch, intent, clipboard, notification",
+        ),
+        (
+            "android",
             json!({"action": "start", "input": {}}),
             "params.arguments.action",
             "required, one of: package, launch, intent, clipboard, notification",

@@ -75,8 +75,8 @@ class DaemonConnection(
     private var absenceTimer: Job? = null
     private val refreshing = Mutex()
 
-    /** In the order the daemon sent them. */
-    private val windowMoves = Channel<WindowMove>(Channel.UNLIMITED)
+    /** In the order the daemon sent them; null takes the window away. */
+    private val windowMoves = Channel<WindowMove?>(Channel.UNLIMITED)
 
     private class WindowMove(val number: Long, val aside: Boolean)
 
@@ -92,6 +92,10 @@ class DaemonConnection(
         val server = LocalServerSocket(socketName)
         scope.launch {
             for (move in windowMoves) {
+                if (move == null) {
+                    mainScreen.remove()
+                    continue
+                }
                 mainScreen.stepAside(move.aside)
                 runCatching { request("main_screen_window_moved", buildJsonObject { put("move", move.number) }) }
             }
@@ -246,6 +250,10 @@ class DaemonConnection(
                 val response = readFrame(input)
                 (response["move"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.let { number ->
                     windowMoves.trySend(WindowMove(number, (response["aside"] as? JsonPrimitive)?.booleanOrNull == true))
+                    continue
+                }
+                if ("close" in response) {
+                    windowMoves.trySend(null)
                     continue
                 }
                 val id = (response["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: break

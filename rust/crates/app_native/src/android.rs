@@ -213,6 +213,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         execution: &AdmittedExecution,
         identity: &AndroidNotificationIdentity,
         action_index: u8,
+        text: Option<&str>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         provider(execution, ProviderToken::NotificationListener, claim)?;
@@ -221,6 +222,7 @@ impl AndroidPrimitivePort for ApkAndroidPort {
             execution,
             identity,
             action_index,
+            text,
         )
         .map_err(clean_failure)
     }

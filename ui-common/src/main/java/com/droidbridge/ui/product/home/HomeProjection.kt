@@ -2,6 +2,9 @@ package com.droidbridge.ui.product.home
 
 import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsView
+import com.droidbridge.ui.product.mcp.RemoteSettings
+import com.droidbridge.ui.product.mcp.TunnelRuntimeState
+import com.droidbridge.ui.product.mcp.TunnelSettingsView
 import com.droidbridge.ui.product.tasks.TaskSummary
 
 enum class HomeMcpRow { Off, Running, EnabledNotRunning }
@@ -10,19 +13,24 @@ enum class HomeMcpRow { Off, Running, EnabledNotRunning }
 data class HomeTasks(val activeCount: Int, val rows: List<TaskSummary>)
 
 /** An agent a live connection serves; the declaration order is the display order. */
-enum class ConnectedAgent { LocalMcp, ChatGpt, RemoteAccess }
+enum class ConnectedAgent { RemoteAccess, ChatGpt, LocalMcp }
 
-/** Whether an agent uses a connection: [Waiting] is one that runs while no agent is known to use it. */
-enum class ConnectionUse { Off, Waiting, InUse }
+/**
+ * Whether an agent uses a connection: [Waiting] is one that runs while no agent is known to use it,
+ * [Blocked] one that is on and does not run until the user does something.
+ */
+enum class ConnectionUse { Off, Starting, Blocked, Waiting, InUse }
 
 /**
  * What the one agent-connection entry states: every connection an agent uses, those that wait for
- * one, or, with neither, whether that is known or a read failed.
+ * one or cannot run, or, with none of these, whether that is known or a read failed.
  */
 data class AgentConnectionSummary(
     val connected: List<ConnectedAgent>,
     val unreadable: Boolean,
     val waiting: List<ConnectedAgent> = emptyList(),
+    val starting: List<ConnectedAgent> = emptyList(),
+    val blocked: List<ConnectedAgent> = emptyList(),
 )
 
 /**
@@ -30,7 +38,7 @@ data class AgentConnectionSummary(
  * now. A running Runtime alone is not that, so the card never reads as usable while no agent is
  * connected, while something still needs the user, or while a fact it depends on is unread.
  */
-enum class HomeUsability { Usable, WaitingForAgent, NoAgentConnected, NeedsAttention, Checking }
+enum class HomeUsability { Usable, WaitingForAgent, Connecting, NoAgentConnected, NeedsAttention, Checking }
 
 /** The `ui.product.v1` Home update slot; UpdateManager owns `newer_version_available`. */
 data class HomeUpdateSlot(
@@ -72,22 +80,45 @@ object HomeProjection {
      */
     fun agentConnections(mcp: ConnectionUse?, tunnel: ConnectionUse?, remote: ConnectionUse?): AgentConnectionSummary {
         val uses = mapOf(
-            ConnectedAgent.LocalMcp to mcp,
-            ConnectedAgent.ChatGpt to tunnel,
             ConnectedAgent.RemoteAccess to remote,
+            ConnectedAgent.ChatGpt to tunnel,
+            ConnectedAgent.LocalMcp to mcp,
         )
-        val connected = uses.filterValues { it == ConnectionUse.InUse }.keys.toList()
-        val waiting = uses.filterValues { it == ConnectionUse.Waiting }.keys.toList()
-        val unread = uses.values.any { it == null }
-        return AgentConnectionSummary(connected, unreadable = unread && connected.isEmpty() && waiting.isEmpty(), waiting)
+        fun those(use: ConnectionUse) = uses.filterValues { it == use }.keys.toList()
+        return AgentConnectionSummary(
+            connected = those(ConnectionUse.InUse),
+            unreadable = uses.values.any { it == null } && uses.values.all { it == null || it == ConnectionUse.Off },
+            waiting = those(ConnectionUse.Waiting),
+            starting = those(ConnectionUse.Starting),
+            blocked = those(ConnectionUse.Blocked),
+        )
     }
 
-    /** A connection that [running], and that an agent was approved for or has called through. */
-    fun use(running: Boolean, agentKnown: Boolean): ConnectionUse = when {
-        !running -> ConnectionUse.Off
-        agentKnown -> ConnectionUse.InUse
-        else -> ConnectionUse.Waiting
+    /** An enabled listener that is stopped has not been bound yet; one that cannot bind fails. */
+    fun use(settings: McpSettingsView): ConnectionUse = when {
+        !settings.enabled -> ConnectionUse.Off
+        settings.listener == McpListenerState.Running -> running(settings.lastCallEpochMs != null)
+        settings.listener == McpListenerState.Failed -> ConnectionUse.Blocked
+        else -> ConnectionUse.Starting
     }
+
+    fun use(settings: TunnelSettingsView): ConnectionUse = when (settings.state) {
+        TunnelRuntimeState.Stopped -> ConnectionUse.Off
+        TunnelRuntimeState.Connecting -> ConnectionUse.Starting
+        TunnelRuntimeState.Running -> running(settings.lastCallEpochMs != null)
+        TunnelRuntimeState.Failed -> ConnectionUse.Blocked
+    }
+
+    fun use(settings: RemoteSettings): ConnectionUse = when (settings.state) {
+        "running" -> running(settings.clients.isNotEmpty())
+        "starting" -> ConnectionUse.Starting
+        "off" -> ConnectionUse.Off
+        else -> ConnectionUse.Blocked
+    }
+
+    /** A running connection is in use once an agent was approved for it or has called through it. */
+    private fun running(agentKnown: Boolean): ConnectionUse =
+        if (agentKnown) ConnectionUse.InUse else ConnectionUse.Waiting
 
     /**
      * [attention] counts the steps waiting on the user, [checking] whether a step is still being
@@ -95,7 +126,11 @@ object HomeProjection {
      * the phone.
      */
     fun usability(agents: AgentConnectionSummary, attention: Int, checking: Boolean): HomeUsability = when {
-        agents.connected.isEmpty() && agents.waiting.isEmpty() && !agents.unreadable -> HomeUsability.NoAgentConnected
+        agents.connected.isEmpty() && agents.waiting.isEmpty() && !agents.unreadable -> when {
+            agents.blocked.isNotEmpty() -> HomeUsability.NeedsAttention
+            agents.starting.isNotEmpty() -> HomeUsability.Connecting
+            else -> HomeUsability.NoAgentConnected
+        }
         attention > 0 -> HomeUsability.NeedsAttention
         agents.unreadable || checking -> HomeUsability.Checking
         agents.connected.isEmpty() -> HomeUsability.WaitingForAgent

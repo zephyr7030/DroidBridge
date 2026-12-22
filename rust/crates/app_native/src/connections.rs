@@ -10,9 +10,9 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring},
 };
 use runtime::{
-    AgentConnection, AgentConnections, ConnectionsConfig, MCP_DEBUG_PORT, MCP_STABLE_PORT,
-    McpArtifactReply, McpHost, PortFuture, RemoteAccessManager, RemoteStore, SealedApiKey,
-    TunnelKeySeal,
+    ActivityLog, AgentConnection, AgentConnections, ConnectionsConfig, MCP_DEBUG_PORT,
+    MCP_STABLE_PORT, McpArtifactReply, McpHost, PortFuture, RemoteAccessManager, RemoteStore,
+    SealedApiKey, StopChoice, TunnelKeySeal,
 };
 use serde_json::Value;
 use std::{
@@ -327,18 +327,31 @@ mod bridge {
     }
 }
 
-/// Removes remote access as part of a Runtime reset, before the reset counts as done.
-pub(crate) fn clear_remote_for_reset(base: &Path) -> Result<(), DomainError> {
+/// What the user stops an agent on the main screen with.
+pub(crate) fn stop_choice() -> StopChoice {
+    CONNECTIONS.get().map_or(
+        StopChoice {
+            button: true,
+            volume_keys: true,
+        },
+        AgentConnections::stop_choice,
+    )
+}
+
+/// Removes remote access and the activity log as part of a Runtime reset, before the reset counts as done.
+pub(crate) fn clear_for_reset(base: &Path) -> Result<(), DomainError> {
     let failed = match CONNECTIONS.get() {
-        Some(connections) => connections.clear_remote().get("error").is_some(),
-        None => RemoteAccessManager::new(RemoteStore::new(base.to_path_buf()))
-            .clear()
-            .is_err(),
+        Some(connections) => connections.clear_for_reset().get("error").is_some(),
+        None => {
+            let remote = RemoteAccessManager::new(RemoteStore::new(base.to_path_buf())).clear();
+            let activity = ActivityLog::new(base).clear();
+            remote.is_err() || activity.is_err()
+        }
     };
     if failed {
         return Err(DomainError::new(
             ErrorCode::IoError,
-            "remote access was not cleared",
+            "remote access or the activity log was not cleared",
         ));
     }
     Ok(())
@@ -410,6 +423,10 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                 let payload = serde_json::from_str(&payload).ok()?;
                 connections.handle(&operation, &payload)
             });
+            if operation == runtime::STOP_CONTROLS_SET {
+                // Without a Runtime no agent is at work.
+                let _ = crate::with_host(|host| runtime::stop_choice_changed(&host.core));
+            }
             match reply {
                 Some(reply) => Ok(owned.new_string(reply.to_string())?.into_raw()),
                 None => Ok(ptr::null_mut()),

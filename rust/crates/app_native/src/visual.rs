@@ -254,6 +254,24 @@ where
                 execution,
             )
             .map_err(clean_failure),
+            (
+                ProviderToken::Accessibility,
+                VisualInteractionRequest::Key {
+                    key_code,
+                    meta_state,
+                    expected_package,
+                },
+            ) => dispatch_completed(
+                "visual.accessibility",
+                "AccessibilityKey",
+                &serde_json::json!({
+                    "key_code":key_code,
+                    "meta_state":meta_state,
+                    "expected_package":expected_package,
+                }),
+                execution,
+            )
+            .map_err(clean_failure),
             (ProviderToken::Shizuku, request) => self.interact_shizuku(execution, request, claim),
             _ => Err(stale("visual interaction provider is invalid")),
         }

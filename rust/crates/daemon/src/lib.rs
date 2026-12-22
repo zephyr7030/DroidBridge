@@ -560,6 +560,9 @@ mod second_screen;
 mod automation_wake;
 
 #[cfg(unix)]
+mod volume_stop;
+
+#[cfg(unix)]
 pub mod process;
 
 impl ExecutionGuardState {

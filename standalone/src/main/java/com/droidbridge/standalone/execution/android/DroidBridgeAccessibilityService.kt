@@ -3,6 +3,7 @@
 package com.droidbridge.standalone.execution.android
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
@@ -15,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.droidbridge.secondscreen.CollectedHierarchy
@@ -123,6 +125,7 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
                         AndroidPrimitive.AccessibilityNodeAction,
                         AndroidPrimitive.AccessibilityGesture,
                         AndroidPrimitive.AccessibilityText,
+                        AndroidPrimitive.AccessibilityKey,
                     ),
                 ),
             ),
@@ -134,6 +137,25 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType !in SCENE_EVENTS) return
         graph().visualSceneActivity.changed()
+    }
+
+    /** Android hands the keys over only while this is asked for. */
+    fun watchVolumeDown(watch: Boolean) {
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        info.flags = if (watch) info.flags or flag else info.flags and flag.inv()
+        serviceInfo = info
+    }
+
+    /** Only watches, so every key goes on to where it was meant to. */
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        // A virtual device is another app that presses the key, such as the agent itself.
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 && event.device?.isVirtual == false
+        ) {
+            graph().volumeStop.pressed(event.eventTime)
+        }
+        return false
     }
 
     override fun onInterrupt() {
@@ -189,6 +211,7 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
         )
     }
 }
@@ -215,6 +238,7 @@ private class AccessibilityVisualAdapter(
             AndroidPrimitive.AccessibilityNodeAction -> nodeAction(request, textAction = false)
             AndroidPrimitive.AccessibilityText -> text(request)
             AndroidPrimitive.AccessibilityGesture -> gesture(request)
+            AndroidPrimitive.AccessibilityKey -> key(request)
             else -> throw AndroidExecutionException("UNSUPPORTED")
         }
     }
@@ -420,6 +444,28 @@ private class AccessibilityVisualAdapter(
             }
         } else {
             nodeAction(request, textAction = true)
+        }
+    }
+
+    private suspend fun key(request: AndroidExecutionRequest): AndroidExecutionResult {
+        val input = request.payloadObject()
+        if (input.keys != KEY_KEYS) throw AndroidExecutionException("INVALID_ARGUMENT")
+        val action = GLOBAL_KEYS[input.requiredInt("key_code")]
+            .takeIf { input.requiredInt("meta_state") == 0 }
+            ?: throw AndroidExecutionException("UNSUPPORTED", reason = KEY_NEEDS_SHELL)
+        val expectedPackage = input.getValue("expected_package").takeUnless { it is JsonNull }
+            ?.jsonPrimitive?.contentOrNull
+        return withTimeout(ACTION_TIMEOUT_MS) {
+            withContext(Dispatchers.Main.immediate) {
+                if (expectedPackage != null) {
+                    val root = activeRoot() ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+                    val foreground = root.packageName?.toString()
+                    root.recycle()
+                    if (foreground != expectedPackage) throw stale(STALE_WINDOW)
+                }
+                if (!service.performGlobalAction(action)) throw AndroidExecutionException("IO_ERROR")
+                deliveredResult()
+            }
         }
     }
 
@@ -629,6 +675,19 @@ private class AccessibilityVisualAdapter(
             "observation_id", "node_ref", "operation", "text", "display",
             "display_generation", "proof",
         )
+        val KEY_KEYS = setOf("key_code", "meta_state", "expected_package")
+        val GLOBAL_KEYS = mapOf(
+            KeyEvent.KEYCODE_BACK to AccessibilityService.GLOBAL_ACTION_BACK,
+            KeyEvent.KEYCODE_HOME to AccessibilityService.GLOBAL_ACTION_HOME,
+            KeyEvent.KEYCODE_APP_SWITCH to AccessibilityService.GLOBAL_ACTION_RECENTS,
+            KeyEvent.KEYCODE_DPAD_UP to AccessibilityService.GLOBAL_ACTION_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN to AccessibilityService.GLOBAL_ACTION_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT to AccessibilityService.GLOBAL_ACTION_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT to AccessibilityService.GLOBAL_ACTION_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER to AccessibilityService.GLOBAL_ACTION_DPAD_CENTER,
+        )
+        const val KEY_NEEDS_SHELL =
+            "without Shizuku only Back (4), Home (3), Recents (187) and the D-pad (19 to 23) can be pressed, without meta_state"
         val GESTURE_KEYS = setOf(
             "observation_id", "operation", "from_x", "from_y", "to_x", "to_y",
             "duration_ms", "display", "display_generation", "proof", "target",

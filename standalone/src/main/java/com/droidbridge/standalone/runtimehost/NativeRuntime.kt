@@ -42,7 +42,9 @@ internal object NativeRuntime {
         transport: String,
     ): Boolean
     external fun nativeAutomationWake(): Boolean
+    external fun nativeNotificationPosted(packageName: String, title: String, text: String)
     external fun nativeStopMainScreenAgent(): Boolean
+    external fun nativeVolumeDownPressed(atMillis: Long): Boolean
     external fun nativeProbeAppGuard(guardPath: String): Boolean
     external fun nativePrepareShizukuGuardProof(executionId: String): Int
     external fun nativeSettleShizukuGuardProof(executionId: String): String

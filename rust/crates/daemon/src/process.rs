@@ -9,6 +9,7 @@ use crate::{
     magisk_host::{HostSubmitter, MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
     unix_transport::connect_abstract,
+    volume_stop::VOLUME_STOP,
 };
 use contract::{ErrorCode, RuntimeHost, UuidV4};
 use domain::DomainError;
@@ -154,6 +155,16 @@ impl Daemon {
     /// Ends well only to let the supervisor put a staged module version in this one's place.
     fn run(self: Arc<Self>) -> Result<(), DomainError> {
         let mut staged = None;
+        let daemon = Arc::downgrade(&self);
+        VOLUME_STOP.install(move || {
+            let Some(daemon) = daemon.upgrade() else {
+                return;
+            };
+            match daemon.stop_main_screen_agent() {
+                Ok(()) => frontend::MAIN_SCREEN_WINDOW.close(),
+                Err(error) => eprintln!("droidbridged: not stopped: {}", error.reason),
+            }
+        });
         loop {
             if self.update_ready(&mut staged) {
                 self.end_host(0);
@@ -304,18 +315,19 @@ impl Daemon {
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
         if let Some(answered) = self.connections.handle(operation, payload) {
+            if operation == runtime::STOP_CONTROLS_SET
+                && let Some(host) = &self.slot().host
+                && let Err(error) = host.submitter().stop_choice_changed()
+            {
+                return error_payload(&error);
+            }
             return answered;
         }
         let flag = |name: &str| payload.get(name).and_then(Value::as_bool);
         let answered = match operation {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
-            "stop_main_screen_agent" => self
-                .slot()
-                .host
-                .as_ref()
-                .map_or(Ok(()), |host| host.submitter().stop_main_screen_agent())
-                .map(|()| json!({})),
+            "stop_main_screen_agent" => self.stop_main_screen_agent().map(|()| json!({})),
             "main_screen_window" => flag("shown")
                 .map(|shown| json!({"aside": frontend::MAIN_SCREEN_WINDOW.shown(shown)}))
                 .ok_or_else(invalid_payload),
@@ -338,6 +350,13 @@ impl Daemon {
             )),
         };
         answered.unwrap_or_else(|error| error_payload(&error))
+    }
+
+    fn stop_main_screen_agent(&self) -> Result<(), DomainError> {
+        self.slot()
+            .host
+            .as_ref()
+            .map_or(Ok(()), |host| host.submitter().stop_main_screen_agent())
     }
 
     fn status(&self) -> Value {
@@ -498,11 +517,12 @@ impl Daemon {
         if let Err(error) = reset {
             return error_payload(&error);
         }
-        let remote = self.connections.clear_remote();
+        let remote = self.connections.clear_for_reset();
         slot.failures = 0;
         self.activate(&mut slot);
         match &slot.failure {
-            // Remote access is Runtime data too: a reset that could not clear it did not finish.
+            // Remote access and the activity log are Runtime data too: a reset that could not clear
+            // them did not finish.
             None if remote.get("error").is_some() => remote,
             None => json!({"reset": true}),
             Some(error) => error_payload(error),
@@ -515,10 +535,10 @@ impl Daemon {
         await_live_lock_release(&self.base)?;
         let cleanup =
             persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-        if self.connections.clear_remote().get("error").is_some() {
+        if self.connections.clear_for_reset().get("error").is_some() {
             return Err(DomainError::new(
                 ErrorCode::IoError,
-                "remote access was not cleared",
+                "remote access or the activity log was not cleared",
             ));
         }
         self.store.recover_confirmed_reset(cleanup).map(|_| ())

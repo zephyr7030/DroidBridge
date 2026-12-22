@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/contract", "crates/domain", "crates/runtime", "crates/persistence", "crates/app_native", "crates/daemon", "crates/supervisor"]
 
 [workspace.package]
-version = "0.8.5"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -21,8 +21,8 @@ chrono = { version = "=0.4.45", default-features = false, features = ["std", "cl
 chrono-tz = { version = "=0.10.4", features = ["serde"] }
 rrule = "=0.14.0"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
-rustls = { version = "=0.23.35", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "=1.0.9"
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 tar = "=0.4.46"
 flate2 = "=1.1.10"

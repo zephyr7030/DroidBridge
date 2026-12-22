@@ -31,5 +31,6 @@ internal object ShizukuNativeLauncher {
     external fun nativeWait(clientId: String, executionId: String, handle: Long): Int
     external fun nativeCloseClient(clientId: String): Int
     external fun nativeRename(source: String, destination: String, exchange: Boolean): Int
+    external fun nativeWatchVolumeDown(pipe: Int): Boolean
     external fun nativeReadDirectory(path: String, cookie: Long, limit: Int): ByteArray?
 }

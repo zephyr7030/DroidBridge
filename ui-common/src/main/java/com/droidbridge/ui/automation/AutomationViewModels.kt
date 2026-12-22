@@ -243,6 +243,7 @@ sealed interface PlanProblem {
     data object OncePast : PlanProblem
     data object WeeklyDays : PlanProblem
     data object Interval : PlanProblem
+    data object AppRequired : PlanProblem
     data class SaveFailed(val error: PublicError) : PlanProblem
 }
 
@@ -351,6 +352,7 @@ class AutomationEditorViewModel(
             is PlanTrigger.Weekly -> if (trigger.days.isEmpty()) return PlanProblem.WeeklyDays
             is PlanTrigger.Every -> if (trigger.minutes < 1) return PlanProblem.Interval
             is PlanTrigger.Once -> if (!trigger.at.isAfter(now())) return PlanProblem.OncePast
+            is PlanTrigger.NotificationPosted -> if (trigger.packageName.isEmpty()) return PlanProblem.AppRequired
             else -> {}
         }
         if (plan.steps.isEmpty()) return PlanProblem.StepsRequired

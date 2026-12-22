@@ -2,6 +2,7 @@ package com.droidbridge.standalone.execution.android
 
 import android.os.ParcelFileDescriptor
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.standalone.runtimehost.VolumeStop
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -16,6 +17,9 @@ internal object NativeAndroidExecutionDispatcher {
 
     @Volatile
     private var mainScreenNotice: MainScreenNotice? = null
+
+    @Volatile
+    private var volumeStop: VolumeStop? = null
 
     fun install(value: AndroidExecutionRegistry) {
         check(registry.compareAndSet(null, value) || registry.get() === value)
@@ -49,13 +53,21 @@ internal object NativeAndroidExecutionDispatcher {
         taskActivitySink?.invoke(activeTasks)
     }
 
-    fun installMainScreenNotice(value: MainScreenNotice) {
-        mainScreenNotice = value
+    fun installMainScreenStop(notice: MainScreenNotice, volume: VolumeStop) {
+        mainScreenNotice = notice
+        volumeStop = volume
     }
 
     @JvmStatic
-    fun agentOnMainScreen(agent: String?, renewal: Boolean, lifetimeMillis: Long) {
-        mainScreenNotice?.showSoon(agent, renewal, lifetimeMillis)
+    fun agentOnMainScreen(
+        agent: String?,
+        renewal: Boolean,
+        lifetimeMillis: Long,
+        button: Boolean,
+        volumeKeys: Boolean,
+    ) {
+        volumeStop?.run { if (volumeKeys) watch(lifetimeMillis) else end() }
+        mainScreenNotice?.run { if (button) showSoon(agent, renewal, lifetimeMillis) else removeSoon() }
     }
 
     @JvmStatic

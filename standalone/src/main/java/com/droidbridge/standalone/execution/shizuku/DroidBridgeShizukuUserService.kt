@@ -20,6 +20,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -387,6 +388,22 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
     override fun secondScreenFrame(token: IBinder?, afterFrame: Long): Bundle {
         synchronized(this) { requireClient(requireNotNull(token), Binder.getCallingUid()) }
         return secondScreen.frame(afterFrame)
+    }
+
+    /** Writes one byte to [stops] for each three quick presses of volume-down, until its reader is gone. */
+    override fun watchVolumeDown(token: IBinder?, stops: ParcelFileDescriptor?) {
+        val pipe = requireNotNull(stops)
+        try {
+            synchronized(this) { requireClient(requireNotNull(token), Binder.getCallingUid()) }
+        } catch (error: RuntimeException) {
+            pipe.close()
+            throw error
+        }
+        thread(name = "droidbridge-volume-down") {
+            pipe.use {
+                if (!ShizukuNativeLauncher.nativeWatchVolumeDown(it.fd)) Log.w(LOG_TAG, "volume keys cannot be read")
+            }
+        }
     }
 
     @Synchronized

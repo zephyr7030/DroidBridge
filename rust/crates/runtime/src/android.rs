@@ -39,6 +39,7 @@ const EXTRA_STRING_MAX_BYTES: usize = 4_096;
 const VERSION_NAME_MAX_BYTES: usize = 256;
 const NOTIFICATION_TITLE_MAX_BYTES: usize = 256;
 const NOTIFICATION_TEXT_MAX_BYTES: usize = 512;
+const NOTIFICATION_REPLY_MAX_BYTES: usize = 16_384;
 const NOTIFICATION_ACTION_TITLE_MAX_BYTES: usize = 512;
 const NOTIFICATION_ACTIONS_MAX: usize = 32;
 const NOTIFICATION_SNAPSHOT_MAX: usize = ANDROID_NOTIFICATION_REF_LIMIT;
@@ -249,6 +250,7 @@ pub trait AndroidPrimitivePort: Send + Sync {
         execution: &AdmittedExecution,
         identity: &AndroidNotificationIdentity,
         action_index: u8,
+        text: Option<&str>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
 }
@@ -357,6 +359,7 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AdmittedExecution,
         _: &AndroidNotificationIdentity,
         _: u8,
+        _: Option<&str>,
         _: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         unavailable_primitive()
@@ -611,11 +614,21 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
             Ok(())
         }
         AndroidCall::Notification(AndroidNotificationInput::InvokeAction {
-            action_index, ..
+            action_index,
+            text,
+            ..
         }) => {
             if *action_index > 31 {
                 return Err(DomainError::invalid(
                     "notification action index is out of range",
+                ));
+            }
+            if text
+                .as_ref()
+                .is_some_and(|text| text.is_empty() || text.len() > NOTIFICATION_REPLY_MAX_BYTES)
+            {
+                return Err(DomainError::invalid(
+                    "a notification reply takes 1 to 16384 bytes of text",
                 ));
             }
             Ok(())
@@ -1125,20 +1138,7 @@ fn execute_notification<P: AndroidPrimitivePort>(
                 &execution.executor,
                 now_ms,
             )?;
-            let snapshot =
-                validated_notifications(primitives.notification_snapshot(execution, claim)?)?;
-            notifications
-                .lock()
-                .map_err(|_| verified_failure(notification_lock_error()))?
-                .apply_snapshot(&execution.executor, &snapshot, now_ms);
-            let Some(record) = snapshot
-                .iter()
-                .find(|record| record.key == pinned.identity.key)
-                .filter(|record| record.generation == pinned.identity.generation)
-            else {
-                pinned.invalidate();
-                return Err(verified_failure(stale_reference()));
-            };
+            let record = pinned.record(primitives, execution, claim, now_ms)?;
             let actions = record
                 .actions
                 .iter()
@@ -1154,7 +1154,7 @@ fn execute_notification<P: AndroidPrimitivePort>(
                 })
                 .collect();
             Ok(AndroidNotificationResult::Get {
-                notification: summary(record, notification_ref.clone(), pinned.created_at_ms)?,
+                notification: summary(&record, notification_ref.clone(), pinned.created_at_ms)?,
                 actions,
                 actions_truncated: record.action_count as usize > NOTIFICATION_ACTIONS_MAX,
             })
@@ -1178,6 +1178,7 @@ fn execute_notification<P: AndroidPrimitivePort>(
         AndroidNotificationInput::InvokeAction {
             notification_ref,
             action_index,
+            text,
         } => {
             let pinned = PinnedNotification::pin(
                 notifications,
@@ -1185,9 +1186,34 @@ fn execute_notification<P: AndroidPrimitivePort>(
                 &execution.executor,
                 now_ms,
             )?;
+            let record = pinned.record(primitives, execution, claim, now_ms)?;
+            match record.actions.get(usize::from(*action_index)) {
+                None => {
+                    return Err(verified_failure(DomainError::invalid(
+                        "this notification has no action with that action_index",
+                    )));
+                }
+                Some(action) if action.requires_remote_input && text.is_none() => {
+                    return Err(verified_failure(DomainError::invalid(
+                        "this action takes a reply: give it as text",
+                    )));
+                }
+                Some(action) if !action.requires_remote_input && text.is_some() => {
+                    return Err(verified_failure(DomainError::invalid(
+                        "this action takes no text",
+                    )));
+                }
+                Some(_) => {}
+            }
             claim.checkpoint().map_err(verified_failure)?;
             primitives
-                .notification_invoke(execution, &pinned.identity, *action_index, claim)
+                .notification_invoke(
+                    execution,
+                    &pinned.identity,
+                    *action_index,
+                    text.as_deref(),
+                    claim,
+                )
                 .inspect_err(|failure| pinned.invalidate_if_stale(failure))?;
             Ok(AndroidNotificationResult::InvokeAction {
                 notification_ref: notification_ref.clone(),
@@ -1302,6 +1328,31 @@ impl<'a> PinnedNotification<'a> {
             identity,
             created_at_ms,
         })
+    }
+
+    /// The notification as it stands now, refused once it was replaced or removed.
+    fn record<P: AndroidPrimitivePort>(
+        &self,
+        primitives: &P,
+        execution: &AdmittedExecution,
+        claim: &LocalExecutionClaim,
+        now_ms: u64,
+    ) -> Result<AndroidNotificationRecord, ExecutionFailure> {
+        let snapshot =
+            validated_notifications(primitives.notification_snapshot(execution, claim)?)?;
+        self.cache
+            .lock()
+            .map_err(|_| verified_failure(notification_lock_error()))?
+            .apply_snapshot(&execution.executor, &snapshot, now_ms);
+        snapshot
+            .into_iter()
+            .find(|record| {
+                record.key == self.identity.key && record.generation == self.identity.generation
+            })
+            .ok_or_else(|| {
+                self.invalidate();
+                verified_failure(stale_reference())
+            })
     }
 
     fn invalidate(&self) {
@@ -1855,6 +1906,7 @@ pub fn bridge_notification_invoke<D: AndroidExecutionDispatch + ?Sized>(
     execution: &AdmittedExecution,
     identity: &AndroidNotificationIdentity,
     action_index: u8,
+    text: Option<&str>,
 ) -> Result<(), DomainError> {
     bridge_completed(
         dispatch,
@@ -1863,6 +1915,7 @@ pub fn bridge_notification_invoke<D: AndroidExecutionDispatch + ?Sized>(
             "key": identity.key,
             "generation": identity.generation,
             "action_index": action_index,
+            "text": text,
         }),
         execution,
     )

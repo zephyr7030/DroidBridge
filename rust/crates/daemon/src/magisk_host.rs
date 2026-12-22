@@ -18,6 +18,7 @@ use crate::{
     reprobe_families,
     unix_transport::{peer_uid, receive_json},
     visual::MagiskVisualPort,
+    volume_stop::VOLUME_STOP,
 };
 use chrono::{SecondsFormat, Utc};
 use contract::{
@@ -33,7 +34,8 @@ use runtime::{
     ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
     CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
     NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
-    NativeVisualExecutionSurface, ProviderToken, RecoveryProof, RuntimeCore, VerticalEnvironment,
+    NativeVisualExecutionSurface, NotificationEvents, ProviderToken, RecoveryProof, RuntimeCore,
+    StopControls, VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -125,6 +127,10 @@ impl HostSubmitter {
 
     pub(crate) fn stop_main_screen_agent(&self) -> Result<(), DomainError> {
         runtime::stop_main_screen_agent(&self.core)
+    }
+
+    pub(crate) fn stop_choice_changed(&self) -> Result<(), DomainError> {
+        runtime::stop_choice_changed(&self.core)
     }
 
     /// Submits one public envelope from a thread outside this host's reactor.
@@ -308,8 +314,17 @@ impl MagiskHost {
             wake_alarm_ready,
             capability_generation.current(),
         )?;
+        let notification_events = NotificationEvents::default();
         let helper = framework_boot_completed()
-            .then(|| FrameworkHelper::start(module_root, sdk_int, helper_generation.current()).ok())
+            .then(|| {
+                FrameworkHelper::start(
+                    module_root,
+                    sdk_int,
+                    helper_generation.current(),
+                    notification_events.clone(),
+                )
+                .ok()
+            })
             .flatten();
         let helper_port = HelperPort::default();
         let family_probes = helper.as_ref().map_or([false; 3], |helper| {
@@ -359,6 +374,7 @@ impl MagiskHost {
             cleanup_watch: cleanup_watch.clone(),
             capabilities: capabilities.clone(),
             frontend_package: identity.frontend_package,
+            stop_controls: StopControls::new(canonical_base),
             recovery_proof: if recovery.guards_are_clean() {
                 RecoveryProof::Clean
             } else {
@@ -431,7 +447,8 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
-        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()));
+        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()))
+        .with_notification_events(notification_events);
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -639,7 +656,8 @@ impl MagiskHost {
             if retry_failed {
                 self.family_probed_at = Instant::now();
             }
-            if let Some(helper) = self.helper.as_ref() {
+            if let Some(helper) = self.helper.as_mut() {
+                helper.watch_notifications(self.submitter.core.notification_events().wanted());
                 let probes = reprobe_families(
                     self.family_probes,
                     |family| self.helper_port.take_denial(family),
@@ -664,7 +682,14 @@ impl MagiskHost {
             return Ok(());
         }
         let helper_generation = self.helper_generation.advance()?;
-        if let Ok(helper) = FrameworkHelper::start(module_root, sdk_int, helper_generation) {
+        let notification_events = self.submitter.core.notification_events();
+        if let Ok(mut helper) = FrameworkHelper::start(
+            module_root,
+            sdk_int,
+            helper_generation,
+            notification_events.clone(),
+        ) {
+            helper.watch_notifications(notification_events.wanted());
             self.helper_port
                 .publish(Arc::clone(&helper.connection), helper.jar.clone());
             name_device(&self.vertical);
@@ -917,6 +942,7 @@ struct FrameworkHelper {
     connection: Arc<HelperConnection>,
     jar: PathBuf,
     socket_path: PathBuf,
+    watching_notifications: bool,
 }
 
 struct FrameworkHelperLaunch {
@@ -946,7 +972,12 @@ impl Drop for FrameworkHelperLaunch {
 }
 
 impl FrameworkHelper {
-    fn start(module_root: &Path, sdk_int: u32, generation: u64) -> Result<Self, DomainError> {
+    fn start(
+        module_root: &Path,
+        sdk_int: u32,
+        generation: u64,
+        notification_events: NotificationEvents,
+    ) -> Result<Self, DomainError> {
         let mut registry = HelperRegistry::new(sdk_int, generation)?;
         let run_directory = module_root.join("run");
         fs::create_dir_all(&run_directory)
@@ -1038,13 +1069,40 @@ impl FrameworkHelper {
             peer_uid(&stream).map_err(|_| io_error("cannot authenticate framework helper"))?;
         let hello: HelperHello = receive_json(&mut stream)?;
         registry.accept_hello(uid, hello)?;
+        let mut notifications = launch
+            .socket_path
+            .as_ref()
+            .and_then(|path| UnixStream::connect(path).ok())
+            .ok_or_else(|| io_error("framework helper connection failed"))?;
+        let connection = Arc::new(HelperConnection::new(stream));
+        let owner = Arc::clone(&connection);
+        thread::spawn(move || {
+            while let Ok(posted) = receive_json(&mut notifications) {
+                notification_events.publish(posted);
+            }
+            owner.give_up();
+        });
         let (child, socket_path) = launch.finish();
         Ok(Self {
             child,
-            connection: Arc::new(HelperConnection::new(stream)),
+            connection,
             jar,
             socket_path,
+            watching_notifications: false,
         })
+    }
+
+    /// The helper listens only while an Automation waits for a notification; a request that failed
+    /// is repeated by the host's next refresh.
+    fn watch_notifications(&mut self, wanted: bool) {
+        if wanted != self.watching_notifications
+            && self
+                .connection
+                .request(&serde_json::json!({"operation": "notification_watch", "enabled": wanted}))
+                .is_ok()
+        {
+            self.watching_notifications = wanted;
+        }
     }
 
     fn is_alive(&mut self) -> bool {
@@ -1094,6 +1152,7 @@ struct MagiskHostControl {
     cleanup_watch: CleanupWatch,
     capabilities: ApkCapabilityPort,
     frontend_package: &'static str,
+    stop_controls: StopControls,
 }
 
 impl HostControlPort for MagiskHostControl {
@@ -1159,8 +1218,23 @@ impl HostControlPort for MagiskHostControl {
         }
     }
 
-    fn agent_on_main_screen(&self, notice: runtime::MainScreenNotice) {
-        crate::frontend::show_main_screen_notice(self.frontend_package, notice);
+    fn agent_on_main_screen(&self, notice: Option<runtime::MainScreenNotice>) {
+        let Some(notice) = notice else {
+            VOLUME_STOP.end();
+            crate::frontend::MAIN_SCREEN_WINDOW.close();
+            return;
+        };
+        let choice = self.stop_controls.choice();
+        if choice.volume_keys {
+            VOLUME_STOP.watch(Duration::from_millis(notice.lifetime_ms));
+        } else {
+            VOLUME_STOP.end();
+        }
+        if choice.button {
+            crate::frontend::show_main_screen_notice(self.frontend_package, notice);
+        } else {
+            crate::frontend::MAIN_SCREEN_WINDOW.close();
+        }
     }
 }
 

@@ -1,5 +1,15 @@
 param([string]$CacheRoot = "build/i0-cache")
 $ErrorActionPreference = "Stop"
+if (!$IsWindows) {
+    # The same two programs come from the system's packages there.
+    $flex = (Get-Command flex -CommandType Application | Select-Object -First 1).Source
+    $bison = (Get-Command bison -CommandType Application | Select-Object -First 1).Source
+    $flexVersion = (& $flex --version | Select-Object -First 1)
+    $bisonVersion = (& $bison --version | Select-Object -First 1)
+    if ($flexVersion -notmatch "2\.6\.4") { throw "Unexpected Flex version: $flexVersion" }
+    if ($bisonVersion -notmatch "3\.8\.2") { throw "Unexpected Bison version: $bisonVersion" }
+    return [pscustomobject]@{ Flex=$flex; Bison=$bison; FlexVersion=$flexVersion; BisonVersion=$bisonVersion }
+}
 $version = "2.5.25"
 $expected = "8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135"
 $url = "https://github.com/lexxmark/winflexbison/releases/download/v$version/win_flex_bison-$version.zip"

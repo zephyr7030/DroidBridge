@@ -1,5 +1,11 @@
 package com.droidbridge.ui.mcp
 
+import com.droidbridge.ui.common.GroupCard
+import com.droidbridge.ui.common.GroupItem
+import com.droidbridge.ui.common.RowTone
+import com.droidbridge.ui.common.RowChevron
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.dp
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
@@ -8,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -51,15 +56,16 @@ fun AgentConnectionRoute(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.agent_connection_title)) },
-                navigationIcon = { BackButton("route:AgentConnections", R.string.agent_connection_title, back) },
+                navigationIcon = { BackButton("route:AgentConnections", back) },
             )
         },
     ) { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (state.unread || state.tunnelFailed || state.remoteFailed) {
-                item {
-                    ListItem(
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
+            item { GroupCard {
+                if (state.unread || state.tunnelFailed || state.remoteFailed) {
+                    GroupItem(
                         headlineContent = { Text(stringResource(R.string.state_error)) },
+                        leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
                         trailingContent = {
                             Button(onClick = viewModel::refresh, modifier = Modifier.testTag("agent:retry")) {
                                 Text(stringResource(R.string.action_retry))
@@ -68,12 +74,12 @@ fun AgentConnectionRoute(
                         modifier = Modifier.testTag("agent:state"),
                     )
                 }
-            }
-            if (openRemote != null) {
-                item { WayRow(R.string.agent_remote_access, R.drawable.ic_language, remoteLabel, "agent:remote", openRemote) }
-            }
-            item { WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel) }
-            item { WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp) }
+                if (openRemote != null) {
+                    WayRow(R.string.agent_remote_access, R.drawable.ic_language, remoteLabel, "agent:remote", openRemote)
+                }
+                WayRow(R.string.mcp_chatgpt_connection, R.drawable.ic_cloud, tunnelLabel, "agent:chatgpt", openTunnel)
+                WayRow(R.string.home_mcp, R.drawable.ic_lan, mcpLabel, "agent:local_mcp", openMcp)
+            } }
         }
     }
     KeepCurrent { viewModel.poll() }
@@ -83,10 +89,11 @@ fun AgentConnectionRoute(
 @Composable
 private fun WayRow(@StringRes title: Int, @DrawableRes icon: Int, @StringRes state: Int?, tag: String, open: () -> Unit) {
     val label = state
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(title)) },
         supportingContent = if (label != null) ({ Text(stringResource(label)) }) else null,
         leadingContent = { RowIcon(icon) },
+        trailingContent = { RowChevron() },
         modifier = Modifier.clickable(onClick = open).testTag(tag),
     )
 }
@@ -111,11 +118,22 @@ private fun agentNames(agents: List<ConnectedAgent>): String = android.icu.text.
     },
 )
 
-/** "本地 MCP和ChatGPT 已连接": every connected agent, joined the way the locale lists names. */
+/**
+ * "远程连接和ChatGPT 已连接": every connected agent, joined the way the locale lists names. What is
+ * blocked is always named; what only waits or starts gives way to an agent that is connected.
+ */
 @Composable
-internal fun agentConnectionLabel(summary: AgentConnectionSummary): String = when {
-    summary.connected.isNotEmpty() -> stringResource(R.string.agent_connected, agentNames(summary.connected))
-    summary.waiting.isNotEmpty() -> stringResource(R.string.agent_waiting, agentNames(summary.waiting))
-    summary.unreadable -> stringResource(R.string.state_error)
-    else -> stringResource(R.string.agent_connection_idle)
+internal fun agentConnectionLabel(summary: AgentConnectionSummary): String {
+    val idle = summary.connected.isEmpty()
+    val parts = listOf(
+        R.string.agent_connected to summary.connected,
+        R.string.agent_blocked to summary.blocked,
+        R.string.agent_waiting to summary.waiting.takeIf { idle }.orEmpty(),
+        R.string.agent_starting to summary.starting.takeIf { idle }.orEmpty(),
+    ).filter { it.second.isNotEmpty() }.map { (label, agents) -> stringResource(label, agentNames(agents)) }
+    return when {
+        parts.isNotEmpty() -> parts.joinToString(" · ")
+        summary.unreadable -> stringResource(R.string.state_error)
+        else -> stringResource(R.string.agent_connection_idle)
+    }
 }

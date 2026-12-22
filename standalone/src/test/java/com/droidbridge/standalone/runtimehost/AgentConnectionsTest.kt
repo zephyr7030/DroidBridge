@@ -21,11 +21,12 @@ class AgentConnectionsTest {
         /** What another thread does while the call runs, before it has committed anything. */
         var meanwhile: () -> Unit = {}
 
-        override fun call(operation: String, payload: String): String {
+        override fun call(operation: String, payload: String): String? {
             events += operation
             meanwhile.also { meanwhile = {} }()
             if (refuses) return """{"error":"IO_ERROR"}"""
-            val connection = AgentConnection.entries.first { operation.startsWith(it.prefix) }
+            if (operation == "submit") return null
+            val connection = AgentConnection.entries.firstOrNull { operation.startsWith(it.prefix) } ?: return "{}"
             when {
                 operation.endsWith("_set_enabled") ->
                     if ("true" in payload) enabled += connection else enabled -= connection
@@ -161,5 +162,6 @@ class AgentConnectionsTest {
         assertEquals(listOf("foreground:Remote:false"), taken { connections.detach() })
         assertTrue(AgentConnection.Remote in native.enabled)
         assertTrue("UNKNOWN_OPERATION" in connections.call("submit", nothing))
+        assertEquals(listOf("stop_controls"), taken { assertEquals("{}", connections.call("stop_controls", nothing)) })
     }
 }

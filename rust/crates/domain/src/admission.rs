@@ -358,10 +358,12 @@ pub fn resolve_executor(
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::FocusedText)) => {
             vec![(facts.accessibility, Provider::Accessibility)]
         }
-        (
-            RuntimeHost::ApkRuntime,
-            ExecutorRequest::Visual(VisualRoute::KeyInput | VisualRoute::SecondScreen),
-        ) => {
+        // Accessibility presses only the keys Android offers a service as global actions.
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::KeyInput)) => vec![
+            (facts.shizuku, Provider::Shizuku),
+            (facts.accessibility, Provider::Accessibility),
+        ],
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::SecondScreen)) => {
             vec![(facts.shizuku, Provider::Shizuku)]
         }
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::AccessibilityNode)) => {

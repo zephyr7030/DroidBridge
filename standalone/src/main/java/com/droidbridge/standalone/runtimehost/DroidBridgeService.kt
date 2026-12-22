@@ -245,6 +245,7 @@ class DroidBridgeService : Service() {
             keepAliveSettings,
         )
         graph.setShizukuPrimitiveBridge(shizukuController.primitiveBridge())
+        graph.setShizukuVolumeDown(shizukuController::watchVolumeDown)
         shizukuController.start()
         connections.attach(::setConnectionForeground) { enabled ->
             connectionEnabled = enabled
@@ -294,11 +295,18 @@ class DroidBridgeService : Service() {
 
     /**
      * An enabled connection needs a started Service, since a bound-only one ends with its last
-     * client even while foreground. A rejected start is the connection's FGS_START_REJECTED.
+     * client even while foreground. The reason comes first, or [onStartCommand] could find none and
+     * stop that Service again. A rejected start is the connection's FGS_START_REJECTED.
      */
     private fun setConnectionForeground(connection: AgentConnection, active: Boolean) {
-        if (active) startService(Intent(this, DroidBridgeService::class.java))
         foregroundReasons.set(ForegroundReason.SpecialUse, active, connection.name)
+        if (!active) return
+        try {
+            startService(Intent(this, DroidBridgeService::class.java))
+        } catch (error: RuntimeException) {
+            foregroundReasons.set(ForegroundReason.SpecialUse, false, connection.name)
+            throw error
+        }
     }
 
     /**
@@ -342,6 +350,11 @@ class DroidBridgeService : Service() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             private var current: Network? = null
 
+            /** Android reports a network, and never that there is none to begin with. */
+            fun begin() {
+                synchronized(this) { if (current == null) NativeRuntime.nativeConnectionsNetwork(0) }
+            }
+
             override fun onAvailable(network: Network) {
                 synchronized(this) {
                     current = network
@@ -365,7 +378,10 @@ class DroidBridgeService : Service() {
         }
         // Without it a connection is tried whatever the network does and recovers on its own time.
         runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onSuccess { networkMonitor = callback }
+            .onSuccess {
+                networkMonitor = callback
+                callback.begin()
+            }
             .onFailure {
                 scope.launch {
                     // Only a started Runtime records faults.
@@ -479,6 +495,7 @@ class DroidBridgeService : Service() {
         (application as DroidBridgeApplication).requireRuntimeGraph().let { graph ->
             graph.setNetworkDefaultForegroundSink(null)
             graph.setTaskActivitySink(null)
+            graph.setShizukuVolumeDown(null)
         }
         scope.cancel()
         foregroundReasons.clear()

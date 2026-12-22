@@ -56,14 +56,14 @@ class I8_AndroidCoreTest {
 
     private class FakePlatform : NotificationPlatform<String> {
         val cancelled = mutableListOf<String>()
-        val sent = mutableListOf<Pair<String, Int>>()
+        val sent = mutableListOf<Triple<String, Int, String?>>()
 
         override fun cancel(key: String) {
             cancelled += key
         }
 
-        override fun sendAction(handle: String, index: Int) {
-            sent += handle to index
+        override fun sendAction(handle: String, index: Int, reply: String?) {
+            sent += Triple(handle, index, reply)
         }
     }
 
@@ -81,17 +81,22 @@ class I8_AndroidCoreTest {
         remote: Boolean = true,
         key: String = "0|chat|1",
         postedAtMillis: Long = 1_000,
+        text: String = "See you",
+        quiet: Boolean = false,
+        summary: Boolean = false,
     ) = ObservedNotification(
         key = key,
         packageName = "com.example.chat",
         postedAtMillis = postedAtMillis,
         title = "Alice",
-        text = "See you",
+        text = text,
         actionCount = 2,
         actions = listOf(
             NotificationActionFact("Reply", requiresRemoteInput = remote),
             NotificationActionFact("Mark read", requiresRemoteInput = false),
         ),
+        quiet = quiet,
+        summary = summary,
         handle = handle,
     )
 
@@ -156,7 +161,7 @@ class I8_AndroidCoreTest {
     @Test
     fun I8_ANDROID_G07_notificationReplacementInvalidatesOldGenerationsAndActions() = runBlocking {
         val platform = FakePlatform()
-        val surface = NotificationOperationSurface(platform) { _, _, _ -> true }
+        val surface = NotificationOperationSurface(platform, { _, _, _ -> true }) {}
         surface.connected(listOf(notification("first")))
         val snapshot = surface.execute(request(AndroidPrimitive.NotificationSnapshot, "{}"))
         assertTrue(snapshot.payload.decodeToString().contains("\"generation\":1"))
@@ -168,7 +173,7 @@ class I8_AndroidCoreTest {
                 surface.execute(
                     request(
                         AndroidPrimitive.NotificationAction,
-                        """{"key":"0|chat|1","generation":1,"action_index":1}""",
+                        """{"key":"0|chat|1","generation":1,"action_index":1,"text":null}""",
                     ),
                 )
             },
@@ -182,23 +187,24 @@ class I8_AndroidCoreTest {
             },
         )
         assertEquals(
-            "UNSUPPORTED",
-            code {
-                surface.execute(
-                    request(
-                        AndroidPrimitive.NotificationAction,
-                        """{"key":"0|chat|1","generation":2,"action_index":0}""",
-                    ),
-                )
+            listOf("INVALID_ARGUMENT", "INVALID_ARGUMENT"),
+            listOf("\"action_index\":0,\"text\":null", "\"action_index\":1,\"text\":\"hi\"").map { action ->
+                code {
+                    surface.execute(
+                        request(AndroidPrimitive.NotificationAction, """{"key":"0|chat|1","generation":2,$action}"""),
+                    )
+                }
             },
         )
-        surface.execute(
-            request(
-                AndroidPrimitive.NotificationAction,
-                """{"key":"0|chat|1","generation":2,"action_index":1}""",
-            ),
+        for (action in listOf("\"action_index\":1,\"text\":null", "\"action_index\":0,\"text\":\"好的\"")) {
+            surface.execute(
+                request(AndroidPrimitive.NotificationAction, """{"key":"0|chat|1","generation":2,$action}"""),
+            )
+        }
+        assertEquals(
+            listOf(Triple("replacement", 1, null), Triple("replacement", 0, "好的")),
+            platform.sent,
         )
-        assertEquals(listOf("replacement" to 1), platform.sent)
         assertEquals(emptyList<String>(), platform.cancelled)
 
         surface.removed("0|chat|1")
@@ -213,9 +219,24 @@ class I8_AndroidCoreTest {
     }
 
     @Test
+    fun onlyNewsIsAnnounced() {
+        val news = mutableListOf<String>()
+        val surface = NotificationOperationSurface(FakePlatform(), { _, _, _ -> true }) { news += it.handle }
+        surface.connected(listOf(notification("already there")))
+        surface.posted(notification("same again"))
+        surface.posted(notification("new words", text = "Hello"))
+        surface.posted(notification("progress", text = "50%", quiet = true))
+        surface.posted(notification("group", key = "0|chat|group", summary = true))
+        surface.posted(notification("another", key = "0|chat|2", quiet = true))
+        surface.removed("0|chat|2")
+        surface.posted(notification("shown again", key = "0|chat|2", quiet = true))
+        assertEquals(listOf("new words", "another", "shown again"), news)
+    }
+
+    @Test
     fun notificationStateIsBoundedAndReconnectNeverReusesAGeneration() = runBlocking {
         val platform = FakePlatform()
-        val surface = NotificationOperationSurface(platform) { _, _, _ -> true }
+        val surface = NotificationOperationSurface(platform, { _, _, _ -> true }) {}
         surface.connected(
             (0..300).map { index ->
                 notification("handle-$index", key = "key-$index", postedAtMillis = index.toLong())

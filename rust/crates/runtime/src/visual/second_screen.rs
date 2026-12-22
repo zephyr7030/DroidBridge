@@ -348,6 +348,7 @@ pub(super) fn addressed_by(
         },
         VisualCall::View(_) | VisualCall::Lease(_) => false,
         VisualCall::Interact(input) => interaction(input),
+        VisualCall::ReadList(input) => observation(&input.observation_id),
         VisualCall::Sequence(input) => {
             // Labels alone name no screen, so they mean the one an observation would show.
             let mut named = input.steps.iter().filter_map(|step| match step {
@@ -453,9 +454,10 @@ pub(super) async fn execute_second_screen<A: ArtifactPort, P: VisualPrimitivePor
         VisualCall::Interact(input) => {
             interact(primitives, observations, execution, claim, envelope, input)
         }
-        VisualCall::View(_) | VisualCall::Lease(_) | VisualCall::Sequence(_) => {
-            Err(verified_failure(stale_reference()))
-        }
+        VisualCall::View(_)
+        | VisualCall::Lease(_)
+        | VisualCall::Sequence(_)
+        | VisualCall::ReadList(_) => Err(verified_failure(stale_reference())),
     };
     let works_there = match &envelope.call {
         VisualCall::SecondScreen(input) => matches!(input, VisualSecondScreenInput::Open { .. }),
@@ -761,7 +763,7 @@ fn publish<A: ArtifactPort>(
 }
 
 /// What the second screen shows now, read without waiting for it to come to rest.
-fn scene<P: VisualPrimitivePort>(
+pub(super) fn scene<P: VisualPrimitivePort>(
     primitives: &P,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
@@ -788,6 +790,26 @@ fn scene<P: VisualPrimitivePort>(
         truncated: facts.truncated,
     };
     Ok((scene, task_id))
+}
+
+/// Swipes up or down in the task and on the screen that `place` names.
+pub(super) fn swipe<P: VisualPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    place: SecondScreenPlace,
+    (x, from_y, to_y): (u32, u32, u32),
+    duration_ms: u64,
+) -> Result<(), ExecutionFailure> {
+    let request = SecondScreenRequest::Swipe {
+        place,
+        from_x: x,
+        from_y,
+        to_x: x,
+        to_y,
+        duration_ms,
+    };
+    ask(primitives, execution, claim, &request).map(|_| ())
 }
 
 pub(super) fn press_label<P: VisualPrimitivePort>(

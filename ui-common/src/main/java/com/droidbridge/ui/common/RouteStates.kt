@@ -1,9 +1,11 @@
 package com.droidbridge.ui.common
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Card
+import androidx.compose.ui.text.style.TextAlign
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,9 +64,9 @@ fun RefreshIndicator(tag: String) {
 /** S-UI-014: a query failure with no projection; Retry exists exactly when the same read can repeat. */
 @Composable
 fun RouteError(tag: String, retry: (() -> Unit)?) {
-    ListItem(
+    GroupItem(
         headlineContent = { Text(stringResource(R.string.state_error)) },
-        leadingContent = { Icon(painterResource(R.drawable.ic_status_error), contentDescription = null) },
+        leadingContent = { RowIcon(R.drawable.ic_status_error, RowTone.Error) },
         trailingContent = retry?.let { action ->
             {
                 TextButton(onClick = action, modifier = Modifier.testTag("$tag:retry")) {
@@ -77,14 +78,27 @@ fun RouteError(tag: String, retry: (() -> Unit)?) {
     )
 }
 
-/** S-UI-014: one non-clickable empty item using the route's own empty resource. */
+/** S-UI-014: one non-clickable empty item using the route's own icon and empty resource. */
 @Composable
-fun RouteEmpty(tag: String, @StringRes text: Int) {
-    ListItem(
-        headlineContent = { Text(stringResource(text)) },
-        leadingContent = { Icon(painterResource(R.drawable.ic_status_unknown), contentDescription = null) },
-        modifier = Modifier.testTag("$tag:empty"),
-    )
+fun RouteEmpty(tag: String, @DrawableRes icon: Int, @StringRes text: Int) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 64.dp).testTag("$tag:empty"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.size(48.dp),
+        )
+        Text(
+            stringResource(text),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 /**
@@ -106,19 +120,4 @@ object ReasonText {
         "BACKEND_NOT_CONNECTED" -> R.string.reason_backend_not_connected
         else -> R.string.state_error
     }
-}
-
-/** The leading icon of a list row; the row's text already names it. */
-@Composable
-fun RowIcon(@DrawableRes icon: Int, modifier: Modifier = Modifier) {
-    Icon(painterResource(icon), contentDescription = null, modifier = modifier)
-}
-
-/** One group of rows on a surface-container card, the grouping Home and Settings share. */
-@Composable
-fun GroupCard(content: @Composable () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.fillMaxWidth(),
-    ) { content() }
 }
