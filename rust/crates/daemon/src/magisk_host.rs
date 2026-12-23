@@ -16,6 +16,7 @@ use crate::{
     },
     recycle::CleanupWatch,
     reprobe_families,
+    screen_process::ScreenProcess,
     unix_transport::{peer_uid, receive_json},
     visual::MagiskVisualPort,
     volume_stop::VOLUME_STOP,
@@ -434,9 +435,15 @@ impl MagiskHost {
                     content,
                     helper_port.clone(),
                     crate::framework_jar(module_root, sdk_int),
-                    crate::second_screen::SecondScreenProcess::new(
+                    ScreenProcess::new(
                         module_root.join("frontend.apk"),
-                        identity.frontend_package,
+                        "com.droidbridge.root.SecondScreenServer",
+                        vec![identity.frontend_package],
+                    ),
+                    ScreenProcess::new(
+                        module_root.join("frontend.apk"),
+                        "com.droidbridge.root.MainScreenInputServer",
+                        Vec::new(),
                     ),
                 )),
         );

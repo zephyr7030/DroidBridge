@@ -9,6 +9,10 @@ use crate::{
     command::{execution_failure, execution_fence, new_uuid},
     resolve_filesystem_executor,
 };
+use crate::{
+    ScreenInput,
+    visual_input::{TouchPlace, touch_place},
+};
 use contract::{
     CapabilityState, DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall,
     FilesystemInspectInput, ForegroundFact, HandOverLease, HandOverState, ImageFormat,
@@ -77,7 +81,11 @@ impl VisualSourceAdmission {
             },
             Err(error) => Self {
                 executor: None,
-                unavailable_reason: Some(error_code_token(error.code)),
+                unavailable_reason: Some(if accessibility_suspended(capability) {
+                    SCREEN_READER_BUSY_TOKEN.to_owned()
+                } else {
+                    error_code_token(error.code)
+                }),
             },
         }
     }
@@ -191,6 +199,66 @@ pub const STALE_EXPIRED: &str = "visual reference expired";
 pub const STALE_NO_WINDOW: &str = "visual observation has no foreground app";
 pub const STALE_LEASE: &str = "visual lease ended or was not issued";
 const LEASED: &str = "screen input is leased to another caller";
+const SCREEN_READER_BUSY: &str = "another program uses Android's only screen reader";
+const CONTROLS_UNREAD: &str = "the controls of the screen could not be read";
+
+const SCREEN_READER_BUSY_TOKEN: &str = "SCREEN_READER_BUSY";
+/// The App registers this reason for an accessibility service that Android keeps disconnected
+/// while another program reads the screen.
+const ACCESSIBILITY_SUSPENDED: &str = "SERVICE_SUSPENDED";
+const READER_PATIENCE: Duration = Duration::from_secs(2);
+const READER_RETRY: Duration = Duration::from_millis(200);
+
+fn accessibility_suspended(capability: &CapabilitySnapshot) -> bool {
+    capability.grants.visual_accessibility.reason.as_deref() == Some(ACCESSIBILITY_SUSPENDED)
+}
+
+/// Whether the call finds no backend only because the accessibility service is suspended.
+fn waits_for_reader(capability: &CapabilitySnapshot, call: &VisualCall) -> bool {
+    let route = match call {
+        VisualCall::Observe(_) => VisualRoute::Hierarchy,
+        _ => visual_executor_request(call, false),
+    };
+    accessibility_suspended(capability)
+        && crate::resolve_execution(capability, ExecutorRequest::Visual(route)).is_err()
+}
+
+/// Android lets one program at a time read the screen this way, and another one kept it.
+pub fn screen_reader_busy() -> DomainError {
+    DomainError::new(ErrorCode::CapabilityUnavailable, SCREEN_READER_BUSY)
+}
+
+/// Refuses input before any is sent, so its code is not one that leaves the outcome unknown.
+fn controls_unread() -> ExecutionFailure {
+    verified_failure(DomainError::new(
+        ErrorCode::CapabilityUnavailable,
+        CONTROLS_UNREAD,
+    ))
+}
+
+/// What the agent should do when the controls were not read, found by the reason of the error.
+pub(crate) fn unread_guidance(reason: &str) -> Option<&'static str> {
+    match reason {
+        SCREEN_READER_BUSY => Some(concat!(
+            "Another program on the phone, such as a UI automation or remote control tool, is using ",
+            "Android's only screen reader, so controls cannot be read and taps, swipes and other ",
+            "gestures are refused. Ask the user to close that program, then observe again."
+        )),
+        CONTROLS_UNREAD => Some(concat!(
+            "The controls of this screen could not be read, so taps, swipes and other gestures on it ",
+            "are refused; a screenshot still shows it. Observe again. If it stays so, tell the user."
+        )),
+        _ => None,
+    }
+}
+
+fn unread_token(error: &DomainError) -> String {
+    match error.reason {
+        SCREEN_READER_BUSY => SCREEN_READER_BUSY_TOKEN.to_owned(),
+        CONTROLS_UNREAD => error_code_token(ErrorCode::IoError),
+        _ => error_code_token(error.code),
+    }
+}
 
 pub fn visual_stale(reason: &'static str) -> DomainError {
     DomainError::new(ErrorCode::StaleReference, reason)
@@ -234,9 +302,7 @@ pub fn target_at(nodes: &[VisualNode], x: u32, y: u32) -> Option<VisualTargetIde
 pub fn verify_coordinate_scene(
     fresh: &VisualHierarchySnapshot,
     observed: &VisualSceneProof,
-    operation: &str,
-    x: u32,
-    y: u32,
+    aim: Option<(u32, u32)>,
     target: Option<&VisualTarget>,
 ) -> Result<(), DomainError> {
     let Some(target) = target else {
@@ -253,7 +319,7 @@ pub fn verify_coordinate_scene(
     if package != target.package {
         return Err(visual_stale(STALE_WINDOW));
     }
-    if operation != "swipe" && target_at(&fresh.nodes, x, y) != target.node {
+    if aim.is_some_and(|(x, y)| target_at(&fresh.nodes, x, y) != target.node) {
         return Err(visual_stale(STALE_TARGET));
     }
     Ok(())
@@ -301,12 +367,7 @@ pub enum VisualInteractionRequest {
     /// the provider immediately before it dispatches input.
     Coordinate {
         observation_id: UuidV4,
-        operation: String,
-        from_x: u32,
-        from_y: u32,
-        to_x: Option<u32>,
-        to_y: Option<u32>,
-        duration_ms: Option<u64>,
+        input: ScreenInput,
         display: VisualDisplaySnapshot,
         proof: VisualSceneProof,
         target: Option<VisualTarget>,
@@ -532,16 +593,28 @@ where
         let primitives = self.primitives.clone();
         let observations = Arc::clone(&self.observations);
         let claims = self.claims.clone();
+        let on_main_screen = matches!(
+            &execution.payload,
+            ExecutionPayload::VisualCall(envelope) if !envelope.second_screen
+        );
+        if on_main_screen && let Ok(mut cache) = self.observations.lock() {
+            cache.on_main_screen.push(claim.clone());
+        }
         Box::pin(async move {
             let result = execute_visual(
                 artifacts,
                 capabilities,
                 primitives,
-                observations,
+                Arc::clone(&observations),
                 &execution,
                 &claim,
             )
             .await;
+            if on_main_screen && let Ok(mut cache) = observations.lock() {
+                cache
+                    .on_main_screen
+                    .retain(|other| other.execution_id() != claim.execution_id());
+            }
             let cleanup_verified = match &result {
                 Ok(completion) => completion.cleanup_verified,
                 Err(failure) => failure.cleanup_verified,
@@ -565,8 +638,11 @@ where
     }
 
     fn stop_main_screen(&self) {
-        if let Ok(mut cache) = self.observations.lock() {
-            cache.main_screen_stops += 1;
+        if let Ok(cache) = self.observations.lock() {
+            cache
+                .on_main_screen
+                .iter()
+                .for_each(LocalExecutionClaim::stop_by_user);
         }
     }
 }
@@ -593,6 +669,16 @@ struct ObservedNodes {
     max_nodes: u32,
     package: Option<String>,
     nodes: Vec<VisualNode>,
+}
+
+impl VisualObservationRecord {
+    fn node(&self, node_ref: &str) -> Option<&VisualNode> {
+        self.observed
+            .as_ref()?
+            .nodes
+            .iter()
+            .find(|node| node.node_ref.as_deref() == Some(node_ref))
+    }
 }
 
 impl ObservedNodes {
@@ -647,8 +733,8 @@ struct VisualObservationCache {
     second_screen_unsupported: bool,
     /// The second screen, by generation, whose agent was told that the user cannot see the window.
     told_unwatched: Option<u64>,
-    /// How often the user has stopped an agent on the main screen.
-    main_screen_stops: u64,
+    /// The calls that are at work on the main screen, which the user can stop.
+    on_main_screen: Vec<LocalExecutionClaim>,
     /// How many steps need the main screen without this host's own window.
     clear_main_screen: Arc<Mutex<usize>>,
 }
@@ -1144,6 +1230,7 @@ where
         .reserve(observation_id.clone(), envelope.admitted_at_ms)
         .map_err(verified_failure)?;
     let mut published_image_ref = None;
+    let mut unread = None;
     let result = (|| {
         let display = main_display(primitives, current, execution, claim)?;
         let mut record = VisualObservationRecord {
@@ -1260,6 +1347,9 @@ where
             })?;
             source.validate().map_err(verified_failure)?;
             if let Some(reason) = &source.unavailable_reason {
+                if reason == SCREEN_READER_BUSY_TOKEN {
+                    unread = unread_guidance(SCREEN_READER_BUSY);
+                }
                 if input.include_nodes {
                     result.nodes_unavailable_reason = Some(reason.clone());
                 }
@@ -1311,9 +1401,11 @@ where
                             }
                         }
                         Err(failure) if failure.cleanup_verified => {
+                            unread = unread_guidance(failure.error.reason)
+                                .or_else(|| unread_guidance(CONTROLS_UNREAD));
                             if input.include_nodes {
                                 result.nodes_unavailable_reason =
-                                    Some(error_code_token(failure.error.code));
+                                    Some(unread_token(&failure.error));
                             }
                         }
                         Err(failure) => return Err(failure),
@@ -1328,6 +1420,9 @@ where
             && !cache.second_screen_unsupported
         {
             result.notice = Some(second_screen::MISSING.to_owned());
+        }
+        if let Some(unread) = unread {
+            result.notice = Some(unread.to_owned());
         }
         cache.complete(record);
         drop(cache);
@@ -1485,7 +1580,6 @@ where
     P: VisualPrimitivePort,
 {
     let current = capabilities.current().map_err(verified_failure)?;
-    let stops_before = main_screen_stops(observations)?;
     let mut steps = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
         let expected = match step {
@@ -1532,12 +1626,6 @@ where
         };
         let outcome = loop {
             claim.checkpoint().map_err(verified_failure)?;
-            if !envelope.second_screen && main_screen_stops(observations)? != stops_before {
-                return Err(verified_failure(DomainError::new(
-                    ErrorCode::PermissionDenied,
-                    crate::user_stop::STOPPED,
-                )));
-            }
             let outcome = if started.elapsed() > SEQUENCE_BUDGET {
                 Err(verified_failure(DomainError::new(
                     ErrorCode::Timeout,
@@ -1655,16 +1743,6 @@ where
     })
 }
 
-/// How often the user has stopped an agent on the main screen.
-fn main_screen_stops(
-    observations: &Arc<Mutex<VisualObservationCache>>,
-) -> Result<u64, ExecutionFailure> {
-    observations
-        .lock()
-        .map(|cache| cache.main_screen_stops)
-        .map_err(|_| internal_visual_lock())
-}
-
 const SEQUENCE_OVER: &str =
     "the sequence took longer than 40 seconds; send the remaining steps in another call";
 const STEP_TARGET_GONE: &str = "what this step was aimed at is not on the screen as it was observed, so neither it nor any later step was sent. Go on from how the screen is now; a control that comes and goes by itself is best named by its label";
@@ -1693,6 +1771,13 @@ fn label_operation(step: &VisualLabelStep) -> &'static str {
     match step.operation {
         VisualLabelOperation::Tap => "tap",
         VisualLabelOperation::LongPress => "long_press",
+    }
+}
+
+fn label_input(step: &VisualLabelStep, x: u32, y: u32) -> ScreenInput {
+    match step.operation {
+        VisualLabelOperation::Tap => ScreenInput::Tap { x, y },
+        VisualLabelOperation::LongPress => ScreenInput::LongPress { x, y },
     }
 }
 
@@ -1788,12 +1873,7 @@ fn press_label<P: VisualPrimitivePort>(
         execution,
         VisualInteractionRequest::Coordinate {
             observation_id,
-            operation: label_operation(step).to_owned(),
-            from_x: x,
-            from_y: y,
-            to_x: None,
-            to_y: None,
-            duration_ms: None,
+            input: label_input(step, x, y),
             display: scene.display,
             proof: scene.proof,
             target: Some(target),
@@ -1887,105 +1967,42 @@ where
     P: VisualPrimitivePort,
 {
     let (request, target, pinned) = match input {
-        VisualInteractInput::Tap { target, .. } => interaction_target(
-            observations,
-            execution,
-            envelope.admitted_at_ms,
-            target,
-            "tap",
-        )?,
-        VisualInteractInput::LongPress { target, .. } => interaction_target(
-            observations,
-            execution,
-            envelope.admitted_at_ms,
-            target,
-            "long_press",
-        )?,
-        VisualInteractInput::Swipe {
-            observation_id,
-            from_x,
-            from_y,
-            to_x,
-            to_y,
-            duration_ms,
+        VisualInteractInput::Tap {
+            target: PointTarget::Node { node_ref },
             ..
-        } => {
-            let record = pin_observation(observations, observation_id, envelope.admitted_at_ms)?;
-            let built = (|| {
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                require_observation_executor(&record, execution)?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                validate_point(&display.display, *from_x, *from_y).map_err(verified_failure)?;
-                validate_point(&display.display, *to_x, *to_y).map_err(verified_failure)?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
-                    observation_id: record.observation_id.clone(),
-                    operation: "swipe".to_owned(),
-                    from_x: *from_x,
-                    from_y: *from_y,
-                    to_x: Some(*to_x),
-                    to_y: Some(*to_y),
-                    duration_ms: Some(*duration_ms),
-                    display,
-                    proof,
-                    target: record
-                        .observed
-                        .as_ref()
-                        .map(|observed| observed.target(None)),
-                })
-            })();
-            let request = match built {
-                Ok(request) => request,
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    return Err(error);
-                }
-            };
-            (request, InteractionTarget::Coordinate, Some(record))
+        }
+        | VisualInteractInput::LongPress {
+            target: PointTarget::Node { node_ref },
+            ..
+        } => node_request(
+            observations,
+            execution,
+            envelope.admitted_at_ms,
+            node_ref,
+            visual_interaction_operation(input),
+            None,
+        )?,
+        VisualInteractInput::Tap { .. }
+        | VisualInteractInput::LongPress { .. }
+        | VisualInteractInput::MultiTap { .. }
+        | VisualInteractInput::Swipe { .. }
+        | VisualInteractInput::Drag { .. }
+        | VisualInteractInput::Pinch { .. }
+        | VisualInteractInput::Rotate { .. } => {
+            touch_request(observations, execution, envelope.admitted_at_ms, input)?
         }
         VisualInteractInput::Text {
             text,
             node_ref: Some(node_ref),
             ..
-        } => {
-            let record = observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .pin_node(node_ref, envelope.admitted_at_ms)
-                .map_err(verified_failure)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
-                    observation_id: record.observation_id.clone(),
-                    node_ref: node_ref.clone(),
-                    operation: "text".to_owned(),
-                    text: Some(text.clone()),
-                    display,
-                    proof,
-                })
-            })();
-            let request = match built {
-                Ok(request) => request,
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    return Err(error);
-                }
-            };
-            (request, InteractionTarget::Node, Some(record))
-        }
+        } => node_request(
+            observations,
+            execution,
+            envelope.admitted_at_ms,
+            node_ref,
+            "text",
+            Some(text.clone()),
+        )?,
         VisualInteractInput::Text {
             text,
             node_ref: None,
@@ -2040,96 +2057,114 @@ where
     )
 }
 
-fn interaction_target(
+type PinnedRequest = (
+    VisualInteractionRequest,
+    InteractionTarget,
+    Option<VisualObservationRecord>,
+);
+
+fn node_request(
     observations: &Arc<Mutex<VisualObservationCache>>,
     execution: &AdmittedExecution,
     now_ms: u64,
-    target: &PointTarget,
+    node_ref: &str,
     operation: &str,
-) -> Result<
-    (
-        VisualInteractionRequest,
-        InteractionTarget,
-        Option<VisualObservationRecord>,
-    ),
-    ExecutionFailure,
-> {
-    match target {
-        PointTarget::Node { node_ref } => {
-            let record = observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .pin_node(node_ref, now_ms)
-                .map_err(verified_failure)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
-                    observation_id: record.observation_id.clone(),
-                    node_ref: node_ref.clone(),
-                    operation: operation.to_owned(),
-                    text: None,
-                    display,
-                    proof,
-                })
-            })();
-            match built {
-                Ok(request) => Ok((request, InteractionTarget::Node, Some(record))),
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    Err(error)
-                }
-            }
-        }
-        PointTarget::Coordinate {
-            observation_id,
-            x,
-            y,
-        } => {
-            let record = pin_observation(observations, observation_id, now_ms)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                validate_point(&display.display, *x, *y).map_err(verified_failure)?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
-                    observation_id: record.observation_id.clone(),
-                    operation: operation.to_owned(),
-                    from_x: *x,
-                    from_y: *y,
-                    to_x: None,
-                    to_y: None,
-                    duration_ms: None,
-                    display,
-                    proof,
-                    target: record
-                        .observed
-                        .as_ref()
-                        .map(|observed| observed.target(target_at(&observed.nodes, *x, *y))),
-                })
-            })();
-            match built {
-                Ok(request) => Ok((request, InteractionTarget::Coordinate, Some(record))),
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    Err(error)
-                }
-            }
+    text: Option<String>,
+) -> Result<PinnedRequest, ExecutionFailure> {
+    let record = pin_node(observations, node_ref, now_ms)?;
+    match observed_scene(&record, execution) {
+        Ok((display, proof)) => Ok((
+            VisualInteractionRequest::Node {
+                observation_id: record.observation_id.clone(),
+                node_ref: node_ref.to_owned(),
+                operation: operation.to_owned(),
+                text,
+                display,
+                proof,
+            },
+            InteractionTarget::Node,
+            Some(record),
+        )),
+        Err(error) => {
+            unpin_record(observations, &record)?;
+            Err(error)
         }
     }
+}
+
+/// A touch at a place of the observed screen, which a node stands for by its middle.
+fn touch_request(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    now_ms: u64,
+    input: &VisualInteractInput,
+) -> Result<PinnedRequest, ExecutionFailure> {
+    let (record, node_ref) =
+        match touch_place(input).ok_or_else(|| verified_failure(stale_reference()))? {
+            TouchPlace::Node(node_ref) => (
+                pin_node(observations, node_ref, now_ms)?,
+                Some(node_ref.to_owned()),
+            ),
+            TouchPlace::Observation(id) => (pin_observation(observations, id, now_ms)?, None),
+        };
+    let built = observed_scene(&record, execution).and_then(|(display, proof)| {
+        let middle = node_ref.as_deref().and_then(|node_ref| {
+            second_screen::centre(&record.node(node_ref)?.bounds, &display.display)
+        });
+        let input =
+            ScreenInput::touch(input, &display.display, middle).map_err(verified_failure)?;
+        let target = record.observed.as_ref().map(|observed| {
+            observed.target(
+                input
+                    .aim()
+                    .and_then(|(x, y)| target_at(&observed.nodes, x, y)),
+            )
+        });
+        Ok(VisualInteractionRequest::Coordinate {
+            observation_id: record.observation_id.clone(),
+            input,
+            display,
+            proof,
+            target,
+        })
+    });
+    match built {
+        Ok(request) => {
+            let target = match node_ref {
+                Some(_) => InteractionTarget::Node,
+                None => InteractionTarget::Coordinate,
+            };
+            Ok((request, target, Some(record)))
+        }
+        Err(error) => {
+            unpin_record(observations, &record)?;
+            Err(error)
+        }
+    }
+}
+
+fn observed_scene(
+    record: &VisualObservationRecord,
+    execution: &AdmittedExecution,
+) -> Result<(VisualDisplaySnapshot, VisualSceneProof), ExecutionFailure> {
+    require_observation_executor(record, execution)?;
+    record
+        .display
+        .clone()
+        .zip(record.proof.clone())
+        .ok_or_else(|| verified_failure(stale_reference()))
+}
+
+fn pin_node(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    node_ref: &str,
+    now_ms: u64,
+) -> Result<VisualObservationRecord, ExecutionFailure> {
+    observations
+        .lock()
+        .map_err(|_| internal_visual_lock())?
+        .pin_node(node_ref, now_ms)
+        .map_err(verified_failure)
 }
 
 fn pin_observation(
@@ -2236,6 +2271,9 @@ fn expected_package(
     if record.second_screen != second_screen {
         return Err(verified_failure(DomainError::invalid(OTHER_SCREEN)));
     }
+    if record.foreground_package.is_none() && record.hierarchy_executor.is_none() {
+        return Err(controls_unread());
+    }
     record
         .foreground_package
         .map(Some)
@@ -2246,6 +2284,9 @@ fn require_observation_executor(
     record: &VisualObservationRecord,
     execution: &AdmittedExecution,
 ) -> Result<(), ExecutionFailure> {
+    if record.hierarchy_executor.is_none() {
+        return Err(controls_unread());
+    }
     if record.hierarchy_executor.as_ref() != Some(&execution.executor) {
         return Err(verified_failure(stale_reference()));
     }
@@ -2322,8 +2363,20 @@ where
     H: HostControlPort + 'static,
 {
     validate_visual_input(&call)?;
-    let capability = core.capability_snapshot()?;
-    let second_screen = is_for_second_screen(core, &capability, &call);
+    let mut capability = core.capability_snapshot()?;
+    let mut second_screen = is_for_second_screen(core, &capability, &call);
+    let asked = Instant::now();
+    while !second_screen && waits_for_reader(&capability, &call) {
+        if asked.elapsed() >= READER_PATIENCE {
+            if matches!(call, VisualCall::Observe(_)) {
+                break;
+            }
+            return Err(screen_reader_busy().into());
+        }
+        tokio::time::sleep(READER_RETRY).await;
+        capability = core.capability_snapshot()?;
+        second_screen = is_for_second_screen(core, &capability, &call);
+    }
     let (image_source, hierarchy_source) = match &call {
         VisualCall::Observe(input) if !second_screen => (
             input
@@ -2429,29 +2482,17 @@ fn interaction_route(input: &VisualInteractInput, second_screen: bool) -> Visual
     if second_screen {
         return VisualRoute::SecondScreen;
     }
-    match input {
-        VisualInteractInput::Tap {
-            target: PointTarget::Node { .. },
-            ..
-        }
-        | VisualInteractInput::LongPress {
-            target: PointTarget::Node { .. },
-            ..
-        }
-        | VisualInteractInput::Text {
-            node_ref: Some(_), ..
-        } => VisualRoute::AccessibilityNode,
-        VisualInteractInput::Tap {
-            target: PointTarget::Coordinate { .. },
-            ..
-        }
-        | VisualInteractInput::LongPress {
-            target: PointTarget::Coordinate { .. },
-            ..
-        }
-        | VisualInteractInput::Swipe { .. } => VisualRoute::CoordinateInput,
-        VisualInteractInput::Text { node_ref: None, .. } => VisualRoute::FocusedText,
-        VisualInteractInput::Key { .. } => VisualRoute::KeyInput,
+    match (touch_place(input), input) {
+        (Some(TouchPlace::Node(_)), _)
+        | (
+            None,
+            VisualInteractInput::Text {
+                node_ref: Some(_), ..
+            },
+        ) => VisualRoute::AccessibilityNode,
+        (Some(TouchPlace::Observation(_)), _) => VisualRoute::CoordinateInput,
+        (None, VisualInteractInput::Key { .. }) => VisualRoute::KeyInput,
+        (None, _) => VisualRoute::FocusedText,
     }
 }
 
@@ -2495,7 +2536,11 @@ fn visual_interaction_operation(input: &VisualInteractInput) -> &'static str {
     match input {
         VisualInteractInput::Tap { .. } => "tap",
         VisualInteractInput::LongPress { .. } => "long_press",
+        VisualInteractInput::MultiTap { .. } => "multi_tap",
         VisualInteractInput::Swipe { .. } => "swipe",
+        VisualInteractInput::Drag { .. } => "drag",
+        VisualInteractInput::Pinch { .. } => "pinch",
+        VisualInteractInput::Rotate { .. } => "rotate",
         VisualInteractInput::Text { .. } => "text",
         VisualInteractInput::Key { .. } => "key",
     }
@@ -2568,15 +2613,10 @@ fn validate_visual_input(call: &VisualCall) -> Result<(), DomainError> {
 
 fn validate_interaction(input: &VisualInteractInput) -> Result<(), DomainError> {
     match input {
-        VisualInteractInput::Swipe { duration_ms, .. } if !(1..=10_000).contains(duration_ms) => {
-            Err(DomainError::invalid(
-                "visual swipe duration is out of bounds",
-            ))
-        }
         VisualInteractInput::Text { text, .. } if text.len() > VISUAL_MAX_TEXT_BYTES => {
             Err(DomainError::invalid("visual text is out of bounds"))
         }
-        _ => Ok(()),
+        _ => domain::validate_gesture(input),
     }
 }
 
@@ -2743,7 +2783,7 @@ fn validate_encoded_image(image: &VisualEncodedImage) -> Result<(), DomainError>
     Ok(())
 }
 
-fn validate_point(display: &DisplayGeometry, x: u32, y: u32) -> Result<(), DomainError> {
+pub(crate) fn validate_point(display: &DisplayGeometry, x: u32, y: u32) -> Result<(), DomainError> {
     if x >= display.width || y >= display.height {
         return Err(DomainError::invalid(
             "visual coordinate lies outside the observation",

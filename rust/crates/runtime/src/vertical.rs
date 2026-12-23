@@ -533,14 +533,14 @@ impl crate::CapabilityPort for ApkCapabilityPort {
     }
 }
 
-/// A grant the host's edition never provides is unavailable from the start; one it does provide
+/// A grant the host's edition works without is unavailable from the start; one it does provide
 /// is unknown until its adapter reports.
 fn initial_availability(host: RuntimeHost, key: &str) -> Availability {
     let root_grant = key.starts_with("magisk.") || key == "execution.root_guard";
     if root_grant != (host == RuntimeHost::MagiskBackend) {
         Availability {
             state: CapabilityState::Unavailable,
-            reason: Some("NOT_PROVIDED_BY_HOST".to_owned()),
+            reason: Some("NOT_NEEDED_BY_THIS_EDITION".to_owned()),
         }
     } else if key == "visual.media_projection_session" {
         Availability {
@@ -654,6 +654,19 @@ mod tests {
             Some("COMPANION_UNAVAILABLE")
         );
         assert_eq!(grants.magisk_root.state, CapabilityState::Available);
+    }
+
+    #[test]
+    fn a_grant_the_edition_works_without_says_so() {
+        for (host, key) in [
+            (RuntimeHost::MagiskBackend, "visual.accessibility"),
+            (RuntimeHost::ApkRuntime, "magisk.root"),
+        ] {
+            assert_eq!(
+                initial_availability(host, key).reason.as_deref(),
+                Some("NOT_NEEDED_BY_THIS_EDITION")
+            );
+        }
     }
 
     #[test]

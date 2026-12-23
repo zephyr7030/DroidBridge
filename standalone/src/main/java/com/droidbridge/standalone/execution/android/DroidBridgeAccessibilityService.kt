@@ -10,6 +10,7 @@ import android.content.Context
 import android.provider.Settings
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -18,7 +19,10 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import com.droidbridge.secondscreen.ScreenInput
+import com.droidbridge.secondscreen.TwoFingerPath
 import com.droidbridge.secondscreen.CollectedHierarchy
 import com.droidbridge.secondscreen.HierarchyTimeout
 import com.droidbridge.secondscreen.IDENTITY_KEYS
@@ -32,6 +36,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -57,19 +62,34 @@ import kotlinx.serialization.json.put
  */
 internal object AccessibilityServiceStartupFact {
     const val DISABLED_REASON = "SERVICE_DISABLED"
+
+    /** The Runtime knows this reason. */
+    const val SUSPENDED_REASON = "SERVICE_SUSPENDED"
     const val GENERATION = 1L
 
-    fun registration(enabled: Boolean): CapabilityRegistration? =
-        if (enabled) {
-            null
-        } else {
-            CapabilityRegistration(
-                key = "visual.accessibility",
-                state = RegisteredCapabilityState.Unavailable,
-                reason = DISABLED_REASON,
-                sourceGeneration = GENERATION,
-            )
+    fun registration(enabled: Boolean, suspended: Boolean): CapabilityRegistration? {
+        val reason = when {
+            !enabled -> DISABLED_REASON
+            suspended -> SUSPENDED_REASON
+            else -> return null
         }
+        return CapabilityRegistration(
+            key = "visual.accessibility",
+            state = RegisteredCapabilityState.Unavailable,
+            reason = reason,
+            sourceGeneration = GENERATION,
+        )
+    }
+
+    /**
+     * Whether another program's UiAutomation keeps every accessibility service disconnected.
+     * Accessibility is then on for that program alone, with no service bound.
+     */
+    fun isSuspended(context: Context): Boolean {
+        val manager = context.getSystemService(AccessibilityManager::class.java)
+        return isEnabled(context) && manager.isEnabled &&
+            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).isEmpty()
+    }
 
     /**
      * Whether the user enabled the service. The enabled-services setting is read directly because
@@ -163,12 +183,12 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        disconnect("SERVICE_DISCONNECTED")
+        disconnect()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        disconnect("SERVICE_DISCONNECTED")
+        disconnect()
         super.onDestroy()
     }
 
@@ -185,8 +205,9 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun disconnect(reason: String) {
+    private fun disconnect() {
         invalidateScenes()
+        val suspended = AccessibilityServiceStartupFact.isSuspended(this)
         graph().run { if (accessibilityService === this@DroidBridgeAccessibilityService) accessibilityService = null }
         val generation = componentGeneration.incrementAndGet()
         if (registered) {
@@ -194,7 +215,7 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
                 CapabilityRegistration(
                     key = ACCESSIBILITY_KEY,
                     state = RegisteredCapabilityState.Unavailable,
-                    reason = reason,
+                    reason = if (suspended) AccessibilityServiceStartupFact.SUSPENDED_REASON else "SERVICE_DISCONNECTED",
                     sourceGeneration = generation,
                 ),
             )
@@ -476,30 +497,10 @@ private class AccessibilityVisualAdapter(
         val observationId = input.requiredString("observation_id")
         val proof = input.sceneProof()
         val target = input["target"]?.takeUnless { it is JsonNull }?.let(::gestureTarget)
-        val operation = input.requiredString("operation")
-        val fromX = input.requiredInt("from_x")
-        val fromY = input.requiredInt("from_y")
-        val toX = input["to_x"]?.jsonPrimitive?.intOrNull
-        val toY = input["to_y"]?.jsonPrimitive?.intOrNull
-        val requestedDuration = input["duration_ms"]?.jsonPrimitive?.longOrNull
-        requirePoint(admitted, fromX, fromY)
-        val duration = when (operation) {
-            "tap" -> 1L
-            "long_press" -> 500L
-            "swipe" -> requestedDuration?.takeIf { it in 1..10_000 }
-                ?: throw AndroidExecutionException("INVALID_ARGUMENT")
-            else -> throw AndroidExecutionException("INVALID_ARGUMENT")
-        }
-        if (operation == "swipe") {
-            requirePoint(
-                admitted,
-                toX ?: throw AndroidExecutionException("INVALID_ARGUMENT"),
-                toY ?: throw AndroidExecutionException("INVALID_ARGUMENT"),
-            )
-        } else if (toX != null || toY != null || requestedDuration != null) {
-            throw AndroidExecutionException("INVALID_ARGUMENT")
-        }
-        val timeout = minOf(duration + 5_000, 15_000)
+        val touch = input["input"] as? JsonObject ?: throw AndroidExecutionException("INVALID_ARGUMENT")
+        val strokes = strokes(touch, admitted)
+        val aim = if (touch.requiredString("operation") in AREA_GESTURES) null else strokes.first().first().start
+        val timeout = strokes.sumOf { together -> together.maxOf { it.startMs + it.durationMs } } + ACTION_TIMEOUT_MS
         return withTimeout(timeout) {
             withContext(Dispatchers.Main.immediate) {
                 val deadline = SystemClock.elapsedRealtime() + ACTION_TIMEOUT_MS
@@ -508,18 +509,9 @@ private class AccessibilityVisualAdapter(
                 if (target == null) {
                     if (!validateScene(proof, deadline)) throw stale(STALE_SCENE)
                 } else {
-                    validateTarget(target, operation, fromX, fromY, proof, deadline)
+                    validateTarget(target, aim, proof, deadline)
                 }
-                val path = Path().apply {
-                    moveTo(fromX.toFloat(), fromY.toFloat())
-                    if (operation == "swipe") {
-                        lineTo(
-                            toX?.toFloat() ?: throw AndroidExecutionException("INVALID_ARGUMENT"),
-                            toY?.toFloat() ?: throw AndroidExecutionException("INVALID_ARGUMENT"),
-                        )
-                    }
-                }
-                dispatchGesture(path, duration)
+                dispatchGestures(strokes)
                 deliveredResult()
             }
         }
@@ -548,9 +540,7 @@ private class AccessibilityVisualAdapter(
      */
     private fun validateTarget(
         target: GestureTarget,
-        operation: String,
-        x: Int,
-        y: Int,
+        aim: PointF?,
         proof: AccessibilitySceneProof,
         deadline: Long,
     ) {
@@ -560,13 +550,13 @@ private class AccessibilityVisualAdapter(
         val root = activeRoot() ?: throw stale(STALE_WINDOW)
         try {
             if (root.packageName?.toString()?.boundedUtf8() != target.packageName) throw stale(STALE_WINDOW)
-            if (operation == "swipe") return
+            if (aim == null) return
             val fresh = readHierarchy(root, deadline)
             try {
                 val under = fresh.nodes.take(target.maxNodes).lastOrNull { node ->
                     val bounds = node.facts.getValue("bounds").jsonObject
-                    bounds.requiredInt("left") <= x && x < bounds.requiredInt("right") &&
-                        bounds.requiredInt("top") <= y && y < bounds.requiredInt("bottom")
+                    bounds.requiredInt("left") <= aim.x && aim.x < bounds.requiredInt("right") &&
+                        bounds.requiredInt("top") <= aim.y && aim.y < bounds.requiredInt("bottom")
                 }
                 if (under?.facts?.identity() != target.node) throw stale(STALE_TARGET)
             } finally {
@@ -593,11 +583,28 @@ private class AccessibilityVisualAdapter(
         }
     }
 
-    private suspend fun dispatchGesture(path: Path, duration: Long) {
+    /** Dispatches one group of strokes after the other; the one stroke of a group goes on in the next. */
+    private suspend fun dispatchGestures(groups: List<List<Stroke>>) {
+        var held: GestureDescription.StrokeDescription? = null
+        groups.forEachIndexed { index, group ->
+            val goesOn = index < groups.lastIndex
+            val strokes = group.map { stroke ->
+                held?.continueStroke(stroke.path, stroke.startMs, stroke.durationMs, goesOn)
+                    ?: GestureDescription.StrokeDescription(stroke.path, stroke.startMs, stroke.durationMs, goesOn)
+            }
+            val started = SystemClock.elapsedRealtime()
+            dispatchGesture(strokes)
+            if (goesOn) {
+                held = strokes.single()
+                // A finger that rests sends nothing, so Android reports its stroke as completed at once.
+                delay(started + held.duration - SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    private suspend fun dispatchGesture(strokes: List<GestureDescription.StrokeDescription>) {
         suspendCancellableCoroutine { continuation ->
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
-                .build()
+            val gesture = GestureDescription.Builder().apply { strokes.forEach(::addStroke) }.build()
             val accepted = service.dispatchGesture(
                 gesture,
                 object : AccessibilityService.GestureResultCallback() {
@@ -688,9 +695,9 @@ private class AccessibilityVisualAdapter(
         )
         const val KEY_NEEDS_SHELL =
             "without Shizuku only Back (4), Home (3), Recents (187) and the D-pad (19 to 23) can be pressed, without meta_state"
+        val AREA_GESTURES = setOf("swipe", "two_fingers")
         val GESTURE_KEYS = setOf(
-            "observation_id", "operation", "from_x", "from_y", "to_x", "to_y",
-            "duration_ms", "display", "display_generation", "proof", "target",
+            "observation_id", "input", "display", "display_generation", "proof", "target",
         )
     }
 }
@@ -700,6 +707,57 @@ internal data class ObservedNode(
     val handle: AccessibilityNodeInfo,
     val identity: JsonObject,
 )
+
+/** One finger along [points], from [startMs] after its group began. */
+private class Stroke(private val points: List<PointF>, val startMs: Long, val durationMs: Long) {
+    val start get() = points.first()
+    val path
+        get() = Path().apply {
+            moveTo(start.x, start.y)
+            points.drop(1).forEach { lineTo(it.x, it.y) }
+        }
+}
+
+/** What `ScreenInput` injects for the same input, as strokes; the groups follow one another. */
+private fun strokes(input: JsonObject, display: VisualDisplaySnapshot): List<List<Stroke>> {
+    fun point(x: String, y: String): PointF {
+        requirePoint(display, input.requiredInt(x), input.requiredInt(y))
+        return PointF(input.requiredInt(x).toFloat(), input.requiredInt(y).toFloat())
+    }
+    fun moveMs() = input.requiredInt("duration_ms").takeIf { it in 1..10_000 }?.toLong()
+        ?: throw AndroidExecutionException("INVALID_ARGUMENT")
+    return when (input.requiredString("operation")) {
+        "tap" -> listOf(listOf(Stroke(listOf(point("x", "y")), 0, ScreenInput.TAP_MS)))
+        "long_press" -> listOf(listOf(Stroke(listOf(point("x", "y")), 0, ScreenInput.LONG_PRESS_MS)))
+        "multi_tap" -> {
+            val count = input.requiredInt("count")
+            if (count !in 2..GestureDescription.getMaxStrokeCount()) throw AndroidExecutionException("INVALID_ARGUMENT")
+            listOf(
+                List(count) { tap ->
+                    Stroke(listOf(point("x", "y")), tap * (ScreenInput.TAP_MS + ScreenInput.TAP_GAP_MS), ScreenInput.TAP_MS)
+                },
+            )
+        }
+        "swipe" -> listOf(listOf(Stroke(listOf(point("from_x", "from_y"), point("to_x", "to_y")), 0, moveMs())))
+        "drag" -> {
+            val from = point("from_x", "from_y")
+            val to = point("to_x", "to_y")
+            listOf(
+                listOf(Stroke(listOf(from), 0, ScreenInput.LONG_PRESS_MS)),
+                listOf(Stroke(listOf(from, to), 0, moveMs())),
+                listOf(Stroke(listOf(to), 0, ScreenInput.DROP_HOLD_MS)),
+            )
+        }
+        "two_fingers" -> {
+            val path = TwoFingerPath(input)
+            val places = List(PATH_POINTS + 1) { path.at(it.toFloat() / PATH_POINTS) }
+            listOf(List(2) { finger -> Stroke(places.map { it[finger] }, 0, moveMs()) })
+        }
+        else -> throw AndroidExecutionException("INVALID_ARGUMENT")
+    }
+}
+
+private const val PATH_POINTS = 32
 
 /** The target the Runtime named for a gesture from the caller's observation. */
 private data class GestureTarget(

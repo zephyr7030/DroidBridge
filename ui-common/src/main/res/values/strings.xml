@@ -59,7 +59,7 @@
     <string name="agent_connection_title">Agent connection</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
     <string name="agent_name_remote">Remote connection</string>
-    <string name="agent_remote_access">Remote connection (incl. Claude, Gemini, Antigravity)</string>
+    <string name="agent_remote_access">Remote connection (incl. Gemini, Claude, Antigravity)</string>
     <string name="app_name" translatable="false">DroidBridge</string>
     <string name="automation_actions">Steps</string>
     <string name="automation_edit_title">Edit automation</string>
@@ -261,6 +261,7 @@
     <string name="state_confirmed">Confirmed</string>
     <string name="state_conflict">Conflict</string>
     <string name="state_error">Error</string>
+    <string name="state_in_use">In use by another program</string>
     <string name="state_keep_alive_waiting">Takes effect once an agent connection is on</string>
     <string name="state_kept_by_module">Kept alive by the root module</string>
     <string name="state_keep_alive_off">Off: Shizuku no longer wakes DroidBridge after it is stopped</string>

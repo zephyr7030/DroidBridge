@@ -35,6 +35,8 @@ enum class CapabilityRowState {
     Connected,
     IncompatibleIdentity,
     NotAllowed,
+    /** Allowed, but another program holds it. */
+    InUse,
     Active,
     Unknown,
     KeptByModule,

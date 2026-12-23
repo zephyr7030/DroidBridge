@@ -34,7 +34,7 @@ impl StopControls {
         }
     }
 
-    pub(crate) fn read(&self) -> Result<StopChoice, DomainError> {
+    fn read(&self) -> Result<StopChoice, DomainError> {
         Ok(read_bounded(&self.base.join(FILE), MAX_BYTES)?.unwrap_or(BOTH))
     }
 

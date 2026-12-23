@@ -176,10 +176,10 @@ impl HelperPort {
         &self,
         operation: &str,
         input: &Value,
-        claim: &LocalExecutionClaim,
+        claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
         let jar = self.published()?.jar;
-        let result = run_clipboard_child(&jar, operation, input, Some(claim));
+        let result = run_clipboard_child(&jar, operation, input, claim);
         self.observe_denial(HelperFamily::Clipboard, &result);
         result
     }
@@ -484,7 +484,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("read", &json!({}), claim)
+                .clipboard("read", &json!({}), Some(claim))
                 .and_then(|result| {
                     runtime::decode_clipboard_read(
                         &serde_json::to_vec(&result).map_err(|_| invalid_response())?,
@@ -505,7 +505,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("write", &json!({"text": text}), claim)
+                .clipboard("write", &json!({"text": text}), Some(claim))
                 .and_then(require_completed)
                 .map_err(clean),
             _ => Err(stale()),
@@ -521,7 +521,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("clear", &json!({}), claim)
+                .clipboard("clear", &json!({}), Some(claim))
                 .and_then(require_completed)
                 .map_err(clean),
             _ => Err(stale()),

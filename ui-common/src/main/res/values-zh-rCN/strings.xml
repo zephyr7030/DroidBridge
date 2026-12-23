@@ -57,7 +57,7 @@
     <string name="agent_connection_title">智能体连接</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
     <string name="agent_name_remote">远程连接</string>
-    <string name="agent_remote_access">远程连接（含 Claude、Gemini、Antigravity）</string>
+    <string name="agent_remote_access">远程连接（含 Gemini、Claude、Antigravity）</string>
     <string name="automation_actions">步骤</string>
     <string name="automation_edit_title">编辑自动化</string>
     <string name="automation_history">运行记录</string>
@@ -258,6 +258,7 @@
     <string name="state_confirmed">已确认</string>
     <string name="state_conflict">存在冲突</string>
     <string name="state_error">错误</string>
+    <string name="state_in_use">被其他程序占用</string>
     <string name="state_keep_alive_waiting">开启任一智能体连接后生效</string>
     <string name="state_kept_by_module">由 Root 模块保持</string>
     <string name="state_kept_by_shizuku">被停止后（包括手动停止）由 Shizuku 唤醒（重启手机后需重新激活 Shizuku）</string>

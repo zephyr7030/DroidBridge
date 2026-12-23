@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>An MCP server that runs on your Android phone, so Claude, Gemini, ChatGPT and other agents can use it.</b><br>
+  <b>An MCP server that runs on your Android phone, so ChatGPT, Gemini, Claude and other agents can use it.</b><br>
   No PC, no ADB. Free and open source.
 </p>
 
@@ -100,7 +100,7 @@ Open **Agent connection** in the app and choose by the agent you use:
 
 | Your agent | Choose | You need |
 |---|---|---|
-| Claude, Gemini, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
+| Gemini, Claude, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
 | ChatGPT on the web | [ChatGPT official tunnel](#chatgpt-official-tunnel) | A plan with developer mode (Plus or higher) and an OpenAI API key |
 | An agent on the same phone, or on a computer connected to it by USB | [Local MCP](#local-mcp) | Nothing else |
 
@@ -244,7 +244,7 @@ This is what an agent saves with `automation` → `save`. You don't have to writ
 
 | Tool | What an agent does with it |
 |---|---|
-| `visual` | See the screen, tap, swipe, type and press keys, up to 30 steps at once; read a long list in one go; work on the second screen and hand an app to you |
+| `visual` | See the screen, tap, multi-tap, swipe, drag, pinch, rotate, type and press keys, up to 30 steps at once; read a long list in one go; work on the second screen and hand an app to you |
 | `android` | Open apps (by name on the second screen); read installed apps and the clipboard; read and reply to notifications |
 | `filesystem` | Find, read, write, move, delete, zip and download files |
 | `command` | Run commands |

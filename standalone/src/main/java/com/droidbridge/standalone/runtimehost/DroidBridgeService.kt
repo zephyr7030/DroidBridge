@@ -235,8 +235,10 @@ class DroidBridgeService : Service() {
             },
         )
         mediaProjection.publishInitialUnavailable()
-        AccessibilityServiceStartupFact.registration(AccessibilityServiceStartupFact.isEnabled(this))
-            ?.let(graph.androidExecutionRegistry::register)
+        AccessibilityServiceStartupFact.registration(
+            enabled = AccessibilityServiceStartupFact.isEnabled(this),
+            suspended = AccessibilityServiceStartupFact.isSuspended(this),
+        )?.let(graph.androidExecutionRegistry::register)
         shizukuController = ShizukuController(
             this@DroidBridgeService.application,
             graph.androidExecutionRegistry,

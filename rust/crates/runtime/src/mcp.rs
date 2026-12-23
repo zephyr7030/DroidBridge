@@ -115,6 +115,7 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
                 "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
                 "- Text: focus the editor first. Verify the UI after interactions: with observe=true an interaction returns the new screen itself, so call observe only for a screenshot.\n",
+                "- swipe scrolls; drag picks an item up and moves it. pinch zooms and rotate turns a map or picture with two fingers around x and y. A double tap is multi_tap with count=2.\n",
                 "- When you know the next few inputs, send them together with action sequence instead of one call each. A step can name a control by its label, even one that only appears after an earlier step.\n",
                 "- To read a list, chat or article that goes on below or above the screen, use read_list: it scrolls by itself and returns the whole text in one call.\n",
                 "- To check only which app is in front, observe with include_image=false and include_nodes=false and read `foreground`.\n",
@@ -1585,6 +1586,7 @@ fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
         .and_then(|reason| {
             crate::visual::second_screen_guidance(reason)
                 .or_else(|| crate::visual::lease_guidance(reason))
+                .or_else(|| crate::visual::unread_guidance(reason))
                 .or_else(|| (reason == crate::filesystem::NO_EXCHANGE).then_some(KEEP_OR_REPLACE))
         })
         .or_else(|| second_screen_step(code, arguments))
@@ -2522,5 +2524,19 @@ mod next_step_tests {
         };
         assert!(message("notification").contains("List the notifications again"));
         assert!(message("interact").contains("Call visual observe again"));
+    }
+
+    #[test]
+    fn a_screen_that_could_not_be_read_is_not_called_changed() {
+        let arguments = json!({"action": "interact", "input": {"operation": "tap"}});
+        let error = with_next_step(
+            json!({
+                "code": "CAPABILITY_UNAVAILABLE",
+                "details": {"reason": crate::screen_reader_busy().reason}
+            }),
+            arguments.as_object().unwrap(),
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("close that program"), "{message}");
     }
 }

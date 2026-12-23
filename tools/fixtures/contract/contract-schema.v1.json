@@ -1180,7 +1180,118 @@
             {
               "type": "object",
               "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "duration_ms": {
+                  "description": "How long the finger moves. A drag first holds still until the item is picked up, which is not counted.",
                   "type": "integer",
                   "format": "uint64",
                   "default": 300,
@@ -1211,7 +1322,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "description": "Identifier from the observation used to choose the coordinates.",
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observe": {
@@ -1220,7 +1331,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "swipe"
+                  "enum": [
+                    "swipe",
+                    "drag"
+                  ]
                 },
                 "to_x": {
                   "description": "Horizontal coordinate in native display pixels.",
@@ -1243,6 +1357,136 @@
                 "from_y",
                 "to_x",
                 "to_y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "pinch"
+                  ]
+                },
+                "scale": {
+                  "description": "Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.",
+                  "type": "number",
+                  "format": "double",
+                  "maximum": 5.0,
+                  "minimum": 0.2
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "degrees": {
+                  "description": "How far two fingers turn around the centre: positive is clockwise.",
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 360,
+                  "minimum": -360
+                },
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "rotate"
+                  ]
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees"
               ]
             },
             {
@@ -1283,7 +1527,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "text"
+                  "enum": [
+                    "text"
+                  ]
                 },
                 "text": {
                   "description": "Text to enter. On the second screen it replaces what the editor holds.",
@@ -1337,7 +1583,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "key"
+                  "enum": [
+                    "key"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -4627,7 +4875,104 @@
             {
               "type": "object",
               "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "duration_ms": {
+                  "description": "How long the finger moves. A drag first holds still until the item is picked up, which is not counted.",
                   "type": "integer",
                   "format": "uint64",
                   "default": 300,
@@ -4651,7 +4996,7 @@
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observation_id": {
-                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "description": "Identifier from the observation used to choose the coordinates.",
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observe": {
@@ -4660,7 +5005,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "swipe"
+                  "enum": [
+                    "swipe",
+                    "drag"
+                  ]
                 },
                 "to_x": {
                   "description": "Horizontal coordinate in native display pixels.",
@@ -4688,6 +5036,122 @@
             {
               "type": "object",
               "properties": {
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "pinch"
+                  ]
+                },
+                "scale": {
+                  "description": "Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.",
+                  "type": "number",
+                  "format": "double",
+                  "maximum": 5.0,
+                  "minimum": 0.2
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "degrees": {
+                  "description": "How far two fingers turn around the centre: positive is clockwise.",
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 360,
+                  "minimum": -360
+                },
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "rotate"
+                  ]
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "lease_id": {
                   "description": "Lease taken with `visual.lease`; required while a lease is held.",
                   "$ref": "#/$defs/UuidV4"
@@ -4706,7 +5170,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "text"
+                  "enum": [
+                    "text"
+                  ]
                 },
                 "text": {
                   "description": "Text to enter. On the second screen it replaces what the editor holds.",
@@ -4746,7 +5212,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "key"
+                  "enum": [
+                    "key"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -4994,11 +5462,25 @@
           ]
         },
         "VisualSequenceStep": {
-          "description": "One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; swipe needs `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.",
+          "description": "One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; multi_tap needs `count` and one of the last two; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.",
           "type": "object",
           "properties": {
+            "count": {
+              "description": "multi_tap only: 2 is a double tap.",
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 20,
+              "minimum": 2
+            },
+            "degrees": {
+              "description": "rotate only: positive is clockwise.",
+              "type": "integer",
+              "format": "int32",
+              "maximum": 360,
+              "minimum": -360
+            },
             "duration_ms": {
-              "description": "Swipe only; 300 when left out.",
+              "description": "How long the fingers move: 300 for swipe and drag, 500 for pinch and rotate when left out.",
               "type": "integer",
               "format": "uint64",
               "maximum": 10000,
@@ -5040,6 +5522,13 @@
             "operation": {
               "$ref": "#/$defs/VisualStepOperation"
             },
+            "scale": {
+              "description": "pinch only: above 1 zooms in, below 1 out.",
+              "type": "number",
+              "format": "double",
+              "maximum": 5.0,
+              "minimum": 0.2
+            },
             "text": {
               "description": "Text to enter. On the second screen it replaces what the editor holds.",
               "type": "string"
@@ -5075,7 +5564,11 @@
           "enum": [
             "tap",
             "long_press",
+            "multi_tap",
             "swipe",
+            "drag",
+            "pinch",
+            "rotate",
             "text",
             "key"
           ]
@@ -7134,7 +7627,118 @@
             {
               "type": "object",
               "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "duration_ms": {
+                  "description": "How long the finger moves. A drag first holds still until the item is picked up, which is not counted.",
                   "type": "integer",
                   "format": "uint64",
                   "default": 300,
@@ -7165,7 +7769,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "description": "Identifier from the observation used to choose the coordinates.",
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observe": {
@@ -7174,7 +7778,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "swipe"
+                  "enum": [
+                    "swipe",
+                    "drag"
+                  ]
                 },
                 "to_x": {
                   "description": "Horizontal coordinate in native display pixels.",
@@ -7197,6 +7804,136 @@
                 "from_y",
                 "to_x",
                 "to_y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "pinch"
+                  ]
+                },
+                "scale": {
+                  "description": "Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.",
+                  "type": "number",
+                  "format": "double",
+                  "maximum": 5.0,
+                  "minimum": 0.2
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "degrees": {
+                  "description": "How far two fingers turn around the centre: positive is clockwise.",
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 360,
+                  "minimum": -360
+                },
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "rotate"
+                  ]
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees"
               ]
             },
             {
@@ -7237,7 +7974,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "text"
+                  "enum": [
+                    "text"
+                  ]
                 },
                 "text": {
                   "description": "Text to enter. On the second screen it replaces what the editor holds.",
@@ -7291,7 +8030,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "key"
+                  "enum": [
+                    "key"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -8635,7 +9376,118 @@
             {
               "type": "object",
               "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "duration_ms": {
+                  "description": "How long the finger moves. A drag first holds still until the item is picked up, which is not counted.",
                   "type": "integer",
                   "format": "uint64",
                   "default": 300,
@@ -8666,7 +9518,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "description": "Identifier from the observation used to choose the coordinates.",
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observe": {
@@ -8675,7 +9527,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "swipe"
+                  "enum": [
+                    "swipe",
+                    "drag"
+                  ]
                 },
                 "to_x": {
                   "description": "Horizontal coordinate in native display pixels.",
@@ -8698,6 +9553,136 @@
                 "from_y",
                 "to_x",
                 "to_y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "pinch"
+                  ]
+                },
+                "scale": {
+                  "description": "Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.",
+                  "type": "number",
+                  "format": "double",
+                  "maximum": 5.0,
+                  "minimum": 0.2
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "degrees": {
+                  "description": "How far two fingers turn around the centre: positive is clockwise.",
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 360,
+                  "minimum": -360
+                },
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "rotate"
+                  ]
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees"
               ]
             },
             {
@@ -8738,7 +9723,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "text"
+                  "enum": [
+                    "text"
+                  ]
                 },
                 "text": {
                   "description": "Text to enter. On the second screen it replaces what the editor holds.",
@@ -8792,7 +9779,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "key"
+                  "enum": [
+                    "key"
+                  ]
                 }
               },
               "additionalProperties": false,
@@ -9991,7 +10980,118 @@
             {
               "type": "object",
               "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "description": "How many taps follow each other quickly: 2 is a double tap.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 20,
+                  "minimum": 2
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "multi_tap"
+                  ]
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "count",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "duration_ms": {
+                  "description": "How long the finger moves. A drag first holds still until the item is picked up, which is not counted.",
                   "type": "integer",
                   "format": "uint64",
                   "default": 300,
@@ -10022,7 +11122,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "description": "Identifier from the observation used to choose the coordinates.",
                   "$ref": "#/$defs/UuidV4"
                 },
                 "observe": {
@@ -10031,7 +11131,10 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "swipe"
+                  "enum": [
+                    "swipe",
+                    "drag"
+                  ]
                 },
                 "to_x": {
                   "description": "Horizontal coordinate in native display pixels.",
@@ -10054,6 +11157,136 @@
                 "from_y",
                 "to_x",
                 "to_y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "pinch"
+                  ]
+                },
+                "scale": {
+                  "description": "Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.",
+                  "type": "number",
+                  "format": "double",
+                  "maximum": 5.0,
+                  "minimum": 0.2
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "degrees": {
+                  "description": "How far two fingers turn around the centre: positive is clockwise.",
+                  "type": "integer",
+                  "format": "int32",
+                  "maximum": 360,
+                  "minimum": -360
+                },
+                "duration_ms": {
+                  "description": "How long the fingers move.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 500,
+                  "maximum": 10000,
+                  "minimum": 100
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "observe": {
+                  "description": "Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.",
+                  "type": "boolean"
+                },
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "rotate"
+                  ]
+                },
+                "x": {
+                  "description": "Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical centre between the two fingers.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees"
               ]
             },
             {
@@ -10094,7 +11327,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "text"
+                  "enum": [
+                    "text"
+                  ]
                 },
                 "text": {
                   "description": "Text to enter. On the second screen it replaces what the editor holds.",
@@ -10148,7 +11383,9 @@
                 },
                 "operation": {
                   "type": "string",
-                  "const": "key"
+                  "enum": [
+                    "key"
+                  ]
                 }
               },
               "additionalProperties": false,

@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.9.1
+
+### English
+- New gestures for agents: pinch, rotate, multi-tap and drag, on the main screen and in the small window.
+- End now also stops a gesture that is already under way.
+- When another automation or remote control program keeps the screen from being read, the agent says so and asks you to close it. Home shows it too when accessibility is affected.
+- Fix input in the small window on Android 13, pages skipped while reading a long list, and stop switches that did not tell when a change was not saved.
+
+### 中文
+- 智能体新增手势：双指缩放、旋转、连点、拖动，主屏和小窗均可使用。
+- 点击“终止对话”后，进行中的手势也会立即停止。
+- 其他自动化或远程控制程序占用屏幕读取时，智能体会说明原因并提示关闭该程序；影响无障碍服务时，首页同步显示。
+- 修复 Android 13 无法在小窗内操作、读取长列表漏页，以及停止开关保存失败时没有提示的问题。
+
 ## 0.9.0
 
 ### English

@@ -161,6 +161,23 @@ class I15_SetupGuideTest {
     }
 
     @Test
+    fun an_accessibility_service_another_program_displaces_is_in_use_and_not_missing() {
+        fun rows(shizuku: AvailabilityState) = CapabilityRows.project(
+            snapshot(
+                mapOf(
+                    "shizuku.shell" to AvailabilityFact(shizuku, "MANAGER_NOT_INSTALLED"),
+                    "visual.accessibility" to AvailabilityFact(AvailabilityState.Unavailable, "SERVICE_SUSPENDED"),
+                ),
+            ),
+            notificationListenerGranted = true,
+            overlayGranted = true,
+        )
+        val inUse = CapabilityRow(CapabilityRowKey.Accessibility, CapabilityRowState.InUse)
+        assertEquals(listOf(inUse), CapabilityRows.faults(rows(AvailabilityState.Unavailable)))
+        assertEquals(emptyList<CapabilityRow>(), rows(AvailabilityState.Available).filter { it.key == CapabilityRowKey.Accessibility })
+    }
+
+    @Test
     fun a_permission_that_was_not_granted_is_offered_but_is_not_a_fault() {
         val rows = listOf(
             CapabilityRow(CapabilityRowKey.Runtime, CapabilityRowState.Ready),

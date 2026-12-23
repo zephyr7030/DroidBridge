@@ -75,12 +75,6 @@ internal object ShizukuGuardedPlanCodec {
                 requireKeys(objectValue)
                 ShizukuGuardedPlan("/system/bin/screencap", listOf("-p"), "/", 5_000, MAX_OUTPUT_BYTES)
             }
-            "input_tap" -> inputTap(objectValue)
-            "input_long_press" -> inputLongPress(objectValue)
-            "input_swipe" -> inputSwipe(objectValue)
-            "input_key" -> inputKey(objectValue)
-            "input_key_combination" -> inputKeyCombination(objectValue)
-            "input_text" -> inputText(objectValue)
             "uiautomator_dump" -> uiAutomatorDump(objectValue)
             "package_list_third_party" -> packageList(objectValue, system = false)
             "package_list_system" -> packageList(objectValue, system = true)
@@ -147,85 +141,6 @@ internal object ShizukuGuardedPlanCodec {
         val outputBytes = value.requiredInt("max_output_bytes")
         require(outputBytes in COMMAND_MIN_OUTPUT_BYTES..COMMAND_MAX_OUTPUT_BYTES)
         return ShizukuGuardedPlan(program, decoded, cwd, timeout.toLong(), outputBytes, targetUid)
-    }
-
-    private fun inputTap(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "x", "y")
-        val x = value.requiredCoordinate("x")
-        val y = value.requiredCoordinate("y")
-        return ShizukuGuardedPlan("/system/bin/input", listOf("tap", x, y), "/", 5_000, 8_192)
-    }
-
-    private fun inputLongPress(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "x", "y")
-        val x = value.requiredCoordinate("x")
-        val y = value.requiredCoordinate("y")
-        return ShizukuGuardedPlan(
-            "/system/bin/input",
-            listOf("swipe", x, y, x, y, "500"),
-            "/",
-            5_000,
-            8_192,
-        )
-    }
-
-    private fun inputSwipe(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "x1", "y1", "x2", "y2", "duration_ms")
-        val duration = value.requiredInt("duration_ms")
-        require(duration in 1..10_000)
-        return ShizukuGuardedPlan(
-            "/system/bin/input",
-            listOf(
-                "swipe",
-                value.requiredCoordinate("x1"),
-                value.requiredCoordinate("y1"),
-                value.requiredCoordinate("x2"),
-                value.requiredCoordinate("y2"),
-                duration.toString(),
-            ),
-            "/",
-            (duration + 5_000).coerceAtMost(15_000).toLong(),
-            8_192,
-        )
-    }
-
-    private fun inputKey(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "key_code")
-        val keyCode = value.requiredInt("key_code")
-        require(keyCode >= 0)
-        return ShizukuGuardedPlan(
-            "/system/bin/input",
-            listOf("keyevent", keyCode.toString()),
-            "/",
-            5_000,
-            8_192,
-        )
-    }
-
-    /** Modifier keys held while the last key is pressed; at most the four modifier pairs plus the key. */
-    private fun inputKeyCombination(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "key_codes")
-        val keyCodes = (value["key_codes"] as? JsonArray)
-            ?.map { element ->
-                (element as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-                    ?: throw IllegalArgumentException("key code must be an integer")
-            }
-            ?: throw IllegalArgumentException("key_codes must be an array")
-        require(keyCodes.size in 2..9 && keyCodes.all { it >= 0 })
-        return ShizukuGuardedPlan(
-            "/system/bin/input",
-            listOf("keycombination") + keyCodes.map(Int::toString),
-            "/",
-            5_000,
-            8_192,
-        )
-    }
-
-    private fun inputText(value: JsonObject): ShizukuGuardedPlan {
-        requireKeys(value, "text")
-        val text = value.requiredString("text")
-        require('\u0000' !in text && text.toByteArray(Charsets.UTF_8).size <= 8_192)
-        return ShizukuGuardedPlan("/system/bin/input", listOf("text", text), "/", 5_000, 8_192)
     }
 
     private fun uiAutomatorDump(value: JsonObject): ShizukuGuardedPlan {
@@ -362,10 +277,6 @@ internal object ShizukuGuardedPlanCodec {
             ?.takeIf { !it.isString }
             ?.intOrNull
             ?: throw IllegalArgumentException("missing integer")
-
-    private fun JsonObject.requiredCoordinate(key: String): String = requiredInt(key).also {
-        require(it >= 0)
-    }.toString()
 
     private fun requireAbsoluteValue(value: String, maxBytes: Int) {
         require(value.startsWith('/') && '\u0000' !in value)

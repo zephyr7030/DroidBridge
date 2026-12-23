@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
 import com.droidbridge.standalone.BuildConfig
@@ -23,7 +24,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
@@ -491,6 +494,7 @@ internal class ShizukuController(
                 AndroidPrimitive.ShizukuProcessCancel -> processExecutor.cancel(candidate, request)
                 AndroidPrimitive.ShizukuPackagePrimitive -> packageExecutor.execute(candidate, request)
                 AndroidPrimitive.ShizukuFsPrimitive -> fsExecutor.execute(candidate, request)
+                AndroidPrimitive.ShizukuMainScreenInput -> mainScreenInput(candidate, request)
                 AndroidPrimitive.ShizukuSecondScreen -> secondScreenExecutor.execute(candidate, request)
                 else -> throw ShizukuExecutionException("UNSUPPORTED")
             }
@@ -498,6 +502,24 @@ internal class ShizukuController(
             request.descriptors.forEach { descriptor ->
                 runCatching { descriptor.descriptor.close() }
             }
+        }
+    }
+
+    private suspend fun mainScreenInput(
+        candidate: ShizukuSessionLease,
+        request: AndroidExecutionRequest,
+    ): AndroidExecutionResult = withContext(Dispatchers.IO) {
+        require(request.descriptors.isEmpty())
+        try {
+            AndroidExecutionResult(
+                candidate.remote
+                    .mainScreenInput(candidate.token, request.executionId, request.payload.decodeToString())
+                    .encodeToByteArray(),
+            )
+        } catch (_: RemoteException) {
+            throw ShizukuExecutionException("STALE_AUTHORITY")
+        } catch (_: SecurityException) {
+            throw ShizukuExecutionException("STALE_AUTHORITY")
         }
     }
 

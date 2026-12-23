@@ -127,33 +127,6 @@ class I8_VisualAndroidCoreTest {
         assertEquals(listOf("-p"), capture.arguments)
         assertEquals(5_000L, capture.deadlineMs)
         assertEquals(8 * 1_024 * 1_024, capture.stdoutLimit)
-
-        val longPress = ShizukuGuardedPlanCodec.decode(
-            "input_long_press",
-            "{\"x\":12,\"y\":34}".encodeToByteArray(),
-            "/data/user/0/com.droidbridge.standalone/files/guard",
-        )
-        assertEquals("/system/bin/input", longPress.program)
-        assertEquals(listOf("swipe", "12", "34", "12", "34", "500"), longPress.arguments)
-        assertEquals(5_000L, longPress.deadlineMs)
-
-        // Ctrl+A: the modifier keycodes held while the final key is pressed.
-        val combination = ShizukuGuardedPlanCodec.decode(
-            "input_key_combination",
-            "{\"key_codes\":[113,29]}".encodeToByteArray(),
-            "/data/user/0/com.droidbridge.standalone/files/guard",
-        )
-        assertEquals("/system/bin/input", combination.program)
-        assertEquals(listOf("keycombination", "113", "29"), combination.arguments)
-        for (payload in listOf("{\"key_codes\":[29]}", "{\"key_codes\":[113,-1]}", "{\"key_codes\":\"113\"}")) {
-            assertThrows(IllegalArgumentException::class.java) {
-                ShizukuGuardedPlanCodec.decode(
-                    "input_key_combination",
-                    payload.encodeToByteArray(),
-                    "/data/user/0/com.droidbridge.standalone/files/guard",
-                )
-            }
-        }
     }
 
     @Test
@@ -215,8 +188,12 @@ class I8_VisualAndroidCoreTest {
             sunk += Triple(state, reason, generation)
             true
         }
-        assertNull(AccessibilityServiceStartupFact.registration(enabled = true))
-        val disabled = requireNotNull(AccessibilityServiceStartupFact.registration(enabled = false))
+        assertNull(AccessibilityServiceStartupFact.registration(enabled = true, suspended = false))
+        assertEquals(
+            AccessibilityServiceStartupFact.SUSPENDED_REASON,
+            AccessibilityServiceStartupFact.registration(enabled = true, suspended = true)?.reason,
+        )
+        val disabled = requireNotNull(AccessibilityServiceStartupFact.registration(enabled = false, suspended = false))
         assertTrue(registry.register(disabled))
 
         val service = AndroidExecutionBridge { AndroidExecutionResult(byteArrayOf(1)) }

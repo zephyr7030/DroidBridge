@@ -294,7 +294,7 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint_without_constant
             );
         }
     }
-    assert_eq!(operations.len(), 7);
+    assert_eq!(operations.len(), 12);
 
     let fields = |alternative: &Value| -> BTreeSet<String> {
         alternative["properties"]
@@ -397,6 +397,34 @@ fn i1_g05_settlement_bounds_cover_escaped_terminal_shapes() {
         },
     );
     assert!((serde_json::to_vec(&error).unwrap().len() as u64) < MAX_FRAME_BYTES);
+}
+
+#[test]
+fn a_gesture_at_coordinates_may_name_that_target() {
+    let pinch = |target: &str| {
+        serde_json::from_value::<contract::VisualInteractInput>(serde_json::json!({
+            "operation": "pinch",
+            "target": target,
+            "observation_id": "11111111-1111-4111-8111-111111111111",
+            "x": 500, "y": 900, "scale": 2.0,
+        }))
+    };
+    pinch("coordinate").unwrap();
+    pinch("node").unwrap_err();
+}
+
+#[test]
+fn a_tap_need_not_say_which_kind_of_target_it_is_given() {
+    let tap = |input| serde_json::from_value::<contract::VisualInteractInput>(input);
+    tap(json!({"operation": "multi_tap", "count": 2, "node_ref": "n"})).unwrap();
+    let observation = "11111111-1111-4111-8111-111111111111";
+    tap(json!({"operation": "tap", "observation_id": observation, "x": 1, "y": 2})).unwrap();
+    assert_eq!(
+        tap(json!({"operation": "tap", "x": 1, "y": 2}))
+            .unwrap_err()
+            .to_string(),
+        "give node_ref, or observation_id with x and y"
+    );
 }
 
 #[test]

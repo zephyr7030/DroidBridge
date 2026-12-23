@@ -44,6 +44,7 @@ enum class AndroidPrimitive {
     ShizukuFsPrimitive,
     ShizukuPackagePrimitive,
     ShizukuSecondScreen,
+    ShizukuMainScreenInput,
 }
 
 data class AndroidExecutionRequest(

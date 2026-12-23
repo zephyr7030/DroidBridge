@@ -72,9 +72,10 @@ fn shizuku_command(
         ))
     })?;
     let stdin = guard::StdinFeed::open(request.stdin.clone())?;
-    let result = run_shizuku_guarded(
+    let result = run_shizuku_cancellable(
         execution,
         claim,
+        "ShizukuProcessStart",
         &payload,
         stdin.descriptor().map(|fd| ("stdin", fd)),
     );
@@ -111,14 +112,15 @@ fn shizuku_capability_key(execution: &AdmittedExecution) -> &'static str {
     }
 }
 
-/// Runs the Shizuku process primitive for this execution while this thread stays able
+/// Runs a Shizuku primitive that acts for a while for this execution while this thread stays able
 /// to deliver the typed cancel the APK surface owns for that identity. The primitive
 /// carries the command's own deadline, so a cancelled run settles through the same
 /// proof and this port never has to guess at cleanup.
 #[cfg(target_os = "android")]
-pub(crate) fn run_shizuku_guarded(
+pub(crate) fn run_shizuku_cancellable(
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
+    primitive: &'static str,
     payload: &[u8],
     descriptor: Option<(&str, std::os::fd::RawFd)>,
 ) -> Result<runtime::AndroidPrimitiveResult, DomainError> {
@@ -131,23 +133,26 @@ pub(crate) fn run_shizuku_guarded(
     let worker = std::thread::spawn(move || match owned_descriptor {
         Some((role, fd)) => crate::dispatch_android_execution_for_with_descriptor(
             capability_key,
-            "ShizukuProcessStart",
+            primitive,
             &owned_payload,
             &owned_execution,
             Some((&role, fd)),
         ),
         None => crate::dispatch_android_execution_for(
             capability_key,
-            "ShizukuProcessStart",
+            primitive,
             &owned_payload,
             &owned_execution,
         ),
     });
     let mut cancelled = false;
     while !worker.is_finished() {
+        // Asked again until it is told of a run it found: this one may not have begun there yet.
         if !cancelled && claim.checkpoint().is_err() {
-            cancelled = true;
-            let _ = cancel_shell(execution);
+            cancelled = cancel_shell(execution)
+                .ok()
+                .and_then(|reply| serde_json::from_slice::<serde_json::Value>(&reply.payload).ok())
+                .is_some_and(|reply| reply["cancelled"] == true);
         }
         std::thread::sleep(Duration::from_millis(SHELL_CANCEL_POLL_MS));
     }
@@ -160,9 +165,10 @@ pub(crate) fn run_shizuku_guarded(
 }
 
 #[cfg(not(target_os = "android"))]
-pub(crate) fn run_shizuku_guarded(
+pub(crate) fn run_shizuku_cancellable(
     _execution: &AdmittedExecution,
     _claim: &LocalExecutionClaim,
+    _primitive: &'static str,
     _payload: &[u8],
     _descriptor: Option<(&str, i32)>,
 ) -> Result<runtime::AndroidPrimitiveResult, DomainError> {

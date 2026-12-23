@@ -121,6 +121,7 @@ fun setupSummary(pending: Int, checking: Boolean): String = when {
         CapabilityRowKey.BackgroundRestriction -> R.string.state_background_restricted
         else -> R.string.state_not_allowed
     }
+    CapabilityRowState.InUse -> R.string.state_in_use
     CapabilityRowState.Active -> R.string.state_active
     CapabilityRowState.Unknown -> R.string.state_unknown
     CapabilityRowState.KeptByModule -> R.string.state_kept_by_module

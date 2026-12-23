@@ -26,38 +26,18 @@ pub enum SecondScreenRequest {
         /// for one thing, and a page that never rests would hold up every step.
         settle: bool,
     },
-    Tap {
-        #[serde(flatten)]
-        place: SecondScreenPlace,
-        x: u32,
-        y: u32,
-    },
-    LongPress {
-        #[serde(flatten)]
-        place: SecondScreenPlace,
-        x: u32,
-        y: u32,
-    },
-    Swipe {
-        #[serde(flatten)]
-        place: SecondScreenPlace,
-        from_x: u32,
-        from_y: u32,
-        to_x: u32,
-        to_y: u32,
-        duration_ms: u64,
-    },
-    Key {
-        #[serde(flatten)]
-        place: SecondScreenPlace,
-        key_code: i32,
-        meta_state: i32,
-    },
     Text {
         #[serde(flatten)]
         place: SecondScreenPlace,
         text: String,
         target: Option<VisualTargetIdentity>,
+    },
+    #[serde(untagged)]
+    Input {
+        #[serde(flatten)]
+        place: SecondScreenPlace,
+        #[serde(flatten)]
+        input: ScreenInput,
     },
 }
 
@@ -139,8 +119,20 @@ struct Facts {
     truncated: bool,
     #[serde(default)]
     hierarchy_sha256: Option<String>,
+    /// Why there is no `hierarchy_sha256`, when the phone can tell.
+    #[serde(default)]
+    nodes_refused: Option<String>,
     #[serde(default)]
     changed: Option<bool>,
+}
+
+impl Facts {
+    fn unread(&self) -> ExecutionFailure {
+        match self.nodes_refused.as_deref() {
+            Some(READER_BUSY) => refusal(READER_BUSY),
+            _ => controls_unread(),
+        }
+    }
 }
 
 struct Refusal {
@@ -153,6 +145,7 @@ struct Refusal {
 
 const STOPPED_BY_USER: &str = "STOPPED_BY_USER";
 const WAIT_OVER: &str = "WAIT_OVER";
+const READER_BUSY: &str = "READER_BUSY";
 pub(super) const TARGET_CHANGED: &str = "second screen target changed";
 const NOT_SUPPORTED: &str = "this phone has no usable second screen";
 
@@ -310,7 +303,7 @@ pub(super) fn addressed_by(
     offered: bool,
     cache: &VisualObservationCache,
 ) -> bool {
-    let node = |node_ref: &String| {
+    let node = |node_ref: &str| {
         cache
             .node_owners
             .get(node_ref)
@@ -323,22 +316,20 @@ pub(super) fn addressed_by(
             .get(id.as_str())
             .is_some_and(|record| record.second_screen)
     };
-    let interaction = |input: &VisualInteractInput| match input {
-        VisualInteractInput::Tap { target, .. } | VisualInteractInput::LongPress { target, .. } => {
-            match target {
-                PointTarget::Node { node_ref } => node(node_ref),
-                PointTarget::Coordinate { observation_id, .. } => observation(observation_id),
+    let interaction = |input: &VisualInteractInput| match touch_place(input) {
+        Some(TouchPlace::Node(node_ref)) => node(node_ref),
+        Some(TouchPlace::Observation(id)) => observation(id),
+        None => match input {
+            VisualInteractInput::Text {
+                node_ref: Some(node_ref),
+                ..
+            } => node(node_ref),
+            VisualInteractInput::Text { observation_id, .. }
+            | VisualInteractInput::Key { observation_id, .. } => {
+                observation_id.as_ref().is_some_and(observation)
             }
-        }
-        VisualInteractInput::Swipe { observation_id, .. } => observation(observation_id),
-        VisualInteractInput::Text {
-            node_ref: Some(node_ref),
-            ..
-        } => node(node_ref),
-        VisualInteractInput::Text { observation_id, .. }
-        | VisualInteractInput::Key { observation_id, .. } => {
-            observation_id.as_ref().is_some_and(observation)
-        }
+            _ => false,
+        },
     };
     match call {
         VisualCall::SecondScreen(_) => true,
@@ -406,6 +397,9 @@ fn ask<P: VisualPrimitivePort>(
 }
 
 fn refusal(token: &str) -> ExecutionFailure {
+    if token == READER_BUSY {
+        return verified_failure(screen_reader_busy());
+    }
     verified_failure(
         REFUSALS
             .iter()
@@ -640,6 +634,10 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
         },
     )?;
     let display = snapshot(&facts)?;
+    let unread = facts
+        .hierarchy_sha256
+        .is_none()
+        .then(|| facts.unread().error);
     let mut nodes = facts.nodes.unwrap_or_default();
     for (index, node) in nodes.iter_mut().enumerate() {
         validate_node(node).map_err(verified_failure)?;
@@ -697,8 +695,11 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
         nodes_truncated: listed
             .as_ref()
             .map(|(_, left_out)| facts.truncated || *left_out),
-        nodes_unavailable_reason: (input.include_nodes && listed.is_none())
-            .then(|| "IO_ERROR".to_owned()),
+        nodes_unavailable_reason: (input.include_nodes && listed.is_none()).then(|| {
+            unread
+                .as_ref()
+                .map_or_else(|| "IO_ERROR".to_owned(), unread_token)
+        }),
         nodes: listed.map(|(nodes, _)| nodes),
     };
     if input.include_image {
@@ -725,6 +726,12 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
             UNWATCHED_WITHOUT_NOTICE
         };
         result.notice = Some(notice.to_owned());
+    }
+    if let Some(unread) = unread.and_then(|error| unread_guidance(error.reason)) {
+        result.notice = Some(match result.notice.take() {
+            Some(notice) => format!("{unread} {notice}"),
+            None => unread.to_owned(),
+        });
     }
     cache
         .reserve(observation_id, envelope.admitted_at_ms)
@@ -780,11 +787,13 @@ pub(super) fn scene<P: VisualPrimitivePort>(
         },
     )?;
     let task_id = facts.task_id.ok_or_else(invalid_reply)?;
+    let display = snapshot(&facts)?;
+    let Some(hierarchy_sha256) = facts.hierarchy_sha256 else {
+        return Err(facts.unread());
+    };
     let scene = VisualHierarchySnapshot {
-        display: snapshot(&facts)?,
-        proof: VisualSceneProof::Privileged {
-            hierarchy_sha256: facts.hierarchy_sha256.unwrap_or_default(),
-        },
+        display,
+        proof: VisualSceneProof::Privileged { hierarchy_sha256 },
         foreground: facts.foreground,
         nodes: facts.nodes.unwrap_or_default(),
         truncated: facts.truncated,
@@ -801,13 +810,15 @@ pub(super) fn swipe<P: VisualPrimitivePort>(
     (x, from_y, to_y): (u32, u32, u32),
     duration_ms: u64,
 ) -> Result<(), ExecutionFailure> {
-    let request = SecondScreenRequest::Swipe {
+    let request = SecondScreenRequest::Input {
         place,
-        from_x: x,
-        from_y,
-        to_x: x,
-        to_y,
-        duration_ms,
+        input: ScreenInput::Swipe {
+            from_x: x,
+            from_y,
+            to_x: x,
+            to_y,
+            duration_ms,
+        },
     };
     ask(primitives, execution, claim, &request).map(|_| ())
 }
@@ -826,10 +837,8 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
         generation: scene.display.display_generation,
         task_id,
     };
-    let request = match step.operation {
-        VisualLabelOperation::Tap => SecondScreenRequest::Tap { place, x, y },
-        VisualLabelOperation::LongPress => SecondScreenRequest::LongPress { place, x, y },
-    };
+    let input = label_input(step, x, y);
+    let request = SecondScreenRequest::Input { place, input };
     let (facts, _) = ask(primitives, execution, claim, &request)?;
     delivered(
         observations,
@@ -872,14 +881,7 @@ pub(super) fn interact<P: VisualPrimitivePort>(
     let by_node = |node_ref: &str| {
         let (record, display) = held(&|cache| cache.pin_node(node_ref, now_ms))?;
         let node = record
-            .observed
-            .as_ref()
-            .and_then(|observed| {
-                observed
-                    .nodes
-                    .iter()
-                    .find(|node| node.node_ref.as_deref() == Some(node_ref))
-            })
+            .node(node_ref)
             .map(VisualTargetIdentity::of)
             .ok_or_else(|| verified_failure(stale_reference()))?;
         let (fresh, task_id) = scene(VISUAL_MAX_NODES)?;
@@ -887,36 +889,39 @@ pub(super) fn interact<P: VisualPrimitivePort>(
             .ok_or_else(|| verified_failure(visual_stale(STALE_TARGET)))?;
         Ok::<_, ExecutionFailure>((display.clone(), place(&display, task_id), node))
     };
-    // The place a pointer input lands, after checking that what the agent aimed at is still there.
-    let aimed_at = |operation: &str, id: &UuidV4, x: u32, y: u32| {
-        let (record, display) = by_observation(id)?;
-        validate_point(&display.display, x, y).map_err(verified_failure)?;
-        let proof = record
-            .proof
-            .as_ref()
-            .ok_or_else(|| verified_failure(stale_reference()))?;
-        let target = record
-            .observed
-            .as_ref()
-            .map(|observed| observed.target(target_at(&observed.nodes, x, y)));
-        let (fresh, task_id) = scene(target.as_ref().map_or(0, |target| target.max_nodes))?;
-        verify_coordinate_scene(&fresh, proof, operation, x, y, target.as_ref())
-            .map_err(verified_failure)?;
-        Ok::<_, ExecutionFailure>((display.clone(), place(&display, task_id), x, y))
-    };
-    let point = |operation: &str, target: &PointTarget| match target {
-        PointTarget::Coordinate {
-            observation_id,
-            x,
-            y,
-        } => aimed_at(operation, observation_id, *x, *y)
-            .map(|(_, place, x, y)| (place, x, y, InteractionTarget::Coordinate)),
-        PointTarget::Node { node_ref } => {
-            let (display, place, node) = by_node(node_ref)?;
-            let (x, y) = centre(&node.bounds, &display.display)
-                .ok_or_else(|| verified_failure(visual_stale(STALE_TARGET)))?;
-            Ok((place, x, y, InteractionTarget::Node))
-        }
+    // A touch where the agent aimed it, after checking that what it aimed at is still there.
+    let touch = |place_of: TouchPlace<'_>| {
+        let (place, input, target) = match place_of {
+            TouchPlace::Node(node_ref) => {
+                let (display, place, node) = by_node(node_ref)?;
+                let middle = centre(&node.bounds, &display.display);
+                let input = ScreenInput::touch(input, &display.display, middle);
+                (
+                    place,
+                    input.map_err(verified_failure)?,
+                    InteractionTarget::Node,
+                )
+            }
+            TouchPlace::Observation(id) => {
+                let (record, display) = by_observation(id)?;
+                let input = ScreenInput::touch(input, &display.display, None);
+                let input = input.map_err(verified_failure)?;
+                let proof = record.proof.as_ref().ok_or_else(controls_unread)?;
+                let aim = input.aim();
+                let target = record.observed.as_ref().map(|observed| {
+                    observed.target(aim.and_then(|(x, y)| target_at(&observed.nodes, x, y)))
+                });
+                let (fresh, task_id) = scene(target.as_ref().map_or(0, |target| target.max_nodes))?;
+                verify_coordinate_scene(&fresh, proof, aim, target.as_ref())
+                    .map_err(verified_failure)?;
+                (
+                    place(&display, task_id),
+                    input,
+                    InteractionTarget::Coordinate,
+                )
+            }
+        };
+        Ok::<_, ExecutionFailure>((SecondScreenRequest::Input { place, input }, target))
     };
     // Focused input names no place, so the observed app must still be the one in front.
     let same_app = |id: &UuidV4| {
@@ -929,44 +934,16 @@ pub(super) fn interact<P: VisualPrimitivePort>(
         let task_id = facts.task_id.ok_or_else(invalid_reply)?;
         Ok::<_, ExecutionFailure>(place(&display, task_id))
     };
-    let (request, target) = match input {
-        VisualInteractInput::Tap { target, .. } => {
-            let (place, x, y, target) = point("tap", target)?;
-            (SecondScreenRequest::Tap { place, x, y }, target)
-        }
-        VisualInteractInput::LongPress { target, .. } => {
-            let (place, x, y, target) = point("long_press", target)?;
-            (SecondScreenRequest::LongPress { place, x, y }, target)
-        }
-        VisualInteractInput::Swipe {
-            observation_id,
-            from_x,
-            from_y,
-            to_x,
-            to_y,
-            duration_ms,
-            ..
-        } => {
-            let (display, place, from_x, from_y) =
-                aimed_at("swipe", observation_id, *from_x, *from_y)?;
-            validate_point(&display.display, *to_x, *to_y).map_err(verified_failure)?;
-            (
-                SecondScreenRequest::Swipe {
-                    place,
-                    from_x,
-                    from_y,
-                    to_x: *to_x,
-                    to_y: *to_y,
-                    duration_ms: *duration_ms,
-                },
-                InteractionTarget::Coordinate,
-            )
-        }
-        VisualInteractInput::Text {
-            text,
-            node_ref: Some(node_ref),
-            ..
-        } => {
+    let (request, target) = match (touch_place(input), input) {
+        (Some(place), _) => touch(place)?,
+        (
+            _,
+            VisualInteractInput::Text {
+                text,
+                node_ref: Some(node_ref),
+                ..
+            },
+        ) => {
             let (_, place, node) = by_node(node_ref)?;
             (
                 SecondScreenRequest::Text {
@@ -977,11 +954,14 @@ pub(super) fn interact<P: VisualPrimitivePort>(
                 InteractionTarget::Node,
             )
         }
-        VisualInteractInput::Text {
-            text,
-            observation_id: Some(observation_id),
-            ..
-        } => (
+        (
+            _,
+            VisualInteractInput::Text {
+                text,
+                observation_id: Some(observation_id),
+                ..
+            },
+        ) => (
             SecondScreenRequest::Text {
                 place: same_app(observation_id)?,
                 text: text.clone(),
@@ -989,20 +969,25 @@ pub(super) fn interact<P: VisualPrimitivePort>(
             },
             InteractionTarget::Focused,
         ),
-        VisualInteractInput::Key {
-            key_code,
-            meta_state,
-            observation_id: Some(observation_id),
-            ..
-        } => (
-            SecondScreenRequest::Key {
+        (
+            _,
+            VisualInteractInput::Key {
+                key_code,
+                meta_state,
+                observation_id: Some(observation_id),
+                ..
+            },
+        ) => (
+            SecondScreenRequest::Input {
                 place: same_app(observation_id)?,
-                key_code: *key_code,
-                meta_state: *meta_state,
+                input: ScreenInput::Key {
+                    key_code: *key_code,
+                    meta_state: *meta_state,
+                },
             },
             InteractionTarget::Focused,
         ),
-        VisualInteractInput::Text { .. } | VisualInteractInput::Key { .. } => {
+        _ => {
             return Err(verified_failure(stale_reference()));
         }
     };

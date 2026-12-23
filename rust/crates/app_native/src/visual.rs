@@ -11,7 +11,7 @@ use runtime::{
     AdmittedExecution, AndroidFrameworkFilesystemPort, CapabilityPort, CommandProcessCause,
     ExecutionFailure, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
     FilesystemPreflightPort, FilesystemPrimitivePort, LocalExecutionClaim, ProviderToken,
-    SecondScreenReply, SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage,
+    ScreenInput, SecondScreenReply, SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage,
     VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource,
     decode_android_command_settlement, parse_privileged_hierarchy, resolve_filesystem_executor,
     shizuku_filesystem_preflight,
@@ -20,7 +20,14 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
+
+const UIAUTOMATOR_DUMP: &str = "uiautomator_dump";
+/// `uiautomator` tells that another program has the screen reader only by killing itself.
+const KILLED_EXIT: i32 = 128 + 9;
+const READER_PATIENCE: Duration = Duration::from_secs(2);
+const READER_RETRY: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub(crate) struct ApkVisualPort<C> {
@@ -207,12 +214,7 @@ where
                 ProviderToken::Accessibility,
                 VisualInteractionRequest::Coordinate {
                     observation_id,
-                    operation,
-                    from_x,
-                    from_y,
-                    to_x,
-                    to_y,
-                    duration_ms,
+                    input,
                     display,
                     proof,
                     target,
@@ -225,9 +227,7 @@ where
                     "AccessibilityGesture",
                     &serde_json::json!({
                         "observation_id":observation_id,
-                        "operation":operation,
-                        "from_x":from_x,"from_y":from_y,"to_x":to_x,"to_y":to_y,
-                        "duration_ms":duration_ms,
+                        "input":input,
                         "display":display.display,
                         "display_generation":display.display_generation,
                         "proof":proof,
@@ -332,25 +332,6 @@ impl<C> ApkVisualPort<C>
 where
     C: CapabilityPort + Clone,
 {
-    fn verify_shizuku_foreground(
-        &self,
-        execution: &AdmittedExecution,
-        expected_package: Option<&str>,
-        claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
-        let Some(expected_package) = expected_package else {
-            return Ok(());
-        };
-        let display = self.display(
-            &self.codec_execution(execution).map_err(clean_failure)?,
-            claim,
-        )?;
-        let current_scene =
-            parse_privileged_hierarchy(&self.dump_shizuku_hierarchy(execution, claim)?, 1, display)
-                .map_err(clean_failure)?;
-        runtime::verify_foreground_package(&current_scene, expected_package).map_err(clean_failure)
-    }
-
     fn capture_shizuku(
         &self,
         execution: &AdmittedExecution,
@@ -423,13 +404,23 @@ where
             "/data/local/tmp/droidbridge-ui-{}.xml",
             execution.execution_id.as_str()
         ));
-        let run = self.run_shizuku(
-            execution,
-            claim,
-            "uiautomator_dump",
-            &serde_json::json!({"request_temp_path":path}),
-            None,
-        );
+        let started = Instant::now();
+        let run = loop {
+            let run = self.run_shizuku(
+                execution,
+                claim,
+                UIAUTOMATOR_DUMP,
+                &serde_json::json!({"request_temp_path":path}),
+                None,
+            );
+            let busy = run
+                .as_ref()
+                .is_err_and(|failure| failure.error == runtime::screen_reader_busy());
+            if !busy || started.elapsed() >= READER_PATIENCE {
+                break run;
+            }
+            std::thread::sleep(READER_RETRY);
+        };
         if let Err(error) = run {
             return match self.cleanup_shizuku_temp(execution, &path) {
                 Ok(()) => Err(error),
@@ -476,116 +467,41 @@ where
         request: VisualInteractionRequest,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
-        let (operation, payload) = match request {
-            VisualInteractionRequest::Coordinate {
-                observation_id: _,
-                operation,
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-                display,
-                proof,
-                target,
-            } => {
-                let current_display = self.display(
+        let input = runtime::checked_input(
+            request,
+            || {
+                self.display(
                     &self.codec_execution(execution).map_err(clean_failure)?,
                     claim,
-                )?;
-                if current_display != display {
-                    return Err(clean_failure(runtime::visual_stale(runtime::STALE_DISPLAY)));
-                }
-                let current_scene = parse_privileged_hierarchy(
-                    &self.dump_shizuku_hierarchy(execution, claim)?,
-                    target.as_ref().map_or(1, |target| target.max_nodes),
-                    display.clone(),
                 )
-                .map_err(clean_failure)?;
-                runtime::verify_coordinate_scene(
-                    &current_scene,
-                    &proof,
-                    &operation,
-                    from_x,
-                    from_y,
-                    target.as_ref(),
-                )
-                .map_err(clean_failure)?;
-                match operation.as_str() {
-                    "tap" => ("input_tap", serde_json::json!({"x":from_x,"y":from_y})),
-                    "long_press" => (
-                        "input_long_press",
-                        serde_json::json!({"x":from_x,"y":from_y}),
-                    ),
-                    "swipe" => (
-                        "input_swipe",
-                        serde_json::json!({
-                            "x1":from_x,"y1":from_y,
-                            "x2":to_x,"y2":to_y,
-                            "duration_ms":duration_ms,
-                        }),
-                    ),
-                    _ => {
-                        return Err(clean_failure(DomainError::new(
-                            ErrorCode::Unsupported,
-                            "visual coordinate operation is unsupported",
-                        )));
-                    }
-                }
-            }
-            VisualInteractionRequest::FocusedText {
-                text,
-                expected_package,
-            } => {
-                self.verify_shizuku_foreground(execution, expected_package.as_deref(), claim)?;
-                if text.len() > 8_192 {
-                    return Err(clean_failure(DomainError::new(
-                        ErrorCode::Unsupported,
-                        "Shizuku focused text exceeds the input command bound",
-                    )));
-                }
-                // `input text` fails on anything its key character map cannot type (every CJK
-                // character, emoji and full-width form). Refuse it before the call instead of
-                // letting the framework throw and surface as a misleading I/O failure.
-                if !runtime::input_text_delivers(&text) {
-                    return Err(clean_failure(DomainError::new(
-                        ErrorCode::Unsupported,
-                        "Shizuku text input covers printable ASCII only",
-                    )));
-                }
-                ("input_text", serde_json::json!({"text":text}))
-            }
-            VisualInteractionRequest::Key {
-                key_code,
-                meta_state,
-                expected_package,
-            } => {
-                self.verify_shizuku_foreground(execution, expected_package.as_deref(), claim)?;
-                match runtime::meta_modifier_keys(meta_state).filter(|_| key_code >= 0) {
-                    Some(keys) if keys.is_empty() => {
-                        ("input_key", serde_json::json!({"key_code":key_code}))
-                    }
-                    Some(mut keys) => {
-                        keys.push(key_code);
-                        (
-                            "input_key_combination",
-                            serde_json::json!({"key_codes":keys}),
-                        )
-                    }
-                    None => {
-                        return Err(clean_failure(DomainError::new(
-                            ErrorCode::Unsupported,
-                            "Shizuku key input cannot represent the requested meta state",
-                        )));
-                    }
-                }
-            }
-            VisualInteractionRequest::Node { .. } => {
-                return Err(stale("privileged XML does not own actionable nodes"));
-            }
-        };
-        self.run_shizuku(execution, claim, operation, &payload, None)
-            .map(|_| ())
+            },
+            |display, max_nodes| {
+                let xml = self.dump_shizuku_hierarchy(execution, claim)?;
+                parse_privileged_hierarchy(&xml, max_nodes, display).map_err(clean_failure)
+            },
+        )?;
+        if matches!(&input, ScreenInput::Type { text } if !runtime::keyboard_types(text)) {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::Unsupported,
+                "Shizuku text input covers printable ASCII only",
+            )));
+        }
+        claim.checkpoint().map_err(clean_failure)?;
+        let payload = serde_json::to_vec(&input).map_err(|_| {
+            clean_failure(DomainError::new(
+                ErrorCode::InternalError,
+                "input request encoding failed",
+            ))
+        })?;
+        let reply = crate::command::run_shizuku_cancellable(
+            &primitive_execution(execution).map_err(clean_failure)?,
+            claim,
+            "ShizukuMainScreenInput",
+            &payload,
+            None,
+        )
+        .map_err(clean_failure)?;
+        runtime::input_delivered(&reply.payload, claim)
     }
 
     fn run_shizuku_output(
@@ -632,8 +548,14 @@ where
         })?;
         let child = primitive_execution(execution).map_err(clean_failure)?;
         let descriptor = descriptor.map(|(role, file)| (role, raw_fd(file)));
-        let result = crate::command::run_shizuku_guarded(&child, claim, &payload, descriptor)
-            .map_err(clean_failure)?;
+        let result = crate::command::run_shizuku_cancellable(
+            &child,
+            claim,
+            "ShizukuProcessStart",
+            &payload,
+            descriptor,
+        )
+        .map_err(clean_failure)?;
         if !result.descriptors.is_empty() {
             return Err(clean_failure(DomainError::new(
                 ErrorCode::IoError,
@@ -646,10 +568,13 @@ where
             || settlement.outcome.stdout_truncated
             || settlement.outcome.stderr_truncated
         {
-            return Err(clean_failure(DomainError::new(
-                ErrorCode::IoError,
-                "Shizuku visual primitive failed",
-            )));
+            let busy =
+                operation == UIAUTOMATOR_DUMP && settlement.outcome.exit_code == Some(KILLED_EXIT);
+            return Err(clean_failure(if busy {
+                runtime::screen_reader_busy()
+            } else {
+                DomainError::new(ErrorCode::IoError, "Shizuku visual primitive failed")
+            }));
         }
         Ok(settlement)
     }

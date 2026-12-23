@@ -33,29 +33,21 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
-import android.view.InputDevice
-import android.view.InputEvent
-import android.view.KeyCharacterMap
-import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.droidbridge.secondscreen.ScreenInput.Companion.STOPPED_BY_USER
 import java.io.ByteArrayOutputStream
+import java.lang.reflect.InvocationTargetException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /** The step was not carried out; [reason] is the token the Runtime turns into guidance for the agent. */
-class SecondScreenRefusal(val reason: String) : Exception(reason)
-
 class SecondScreenReply(val facts: JsonObject, val image: ByteArray? = null)
 
 /** Whether an app may be shown on the second screen, given where its task is now. */
@@ -106,7 +98,7 @@ object SecondScreenPolicy {
 /**
  * The second screen: a virtual display apps run on while the user keeps the main screen. It lives in
  * a process with the shell's or root's identity, which creating it, starting apps on it and injecting
- * its input need. Every input names this display, so nothing here can reach the main screen.
+ * its input need. Every input here names this display, so none can reach the main screen.
  */
 class SecondScreenHost(base: Context) {
     private class ShellContext(base: Context) : ContextWrapper(base) {
@@ -229,7 +221,7 @@ class SecondScreenHost(base: Context) {
             if (operation == "stop") stopping = false
             if (displayFlags == null) return@synchronized facts { put("refused", "NOT_SUPPORTED") }
             if (operation !in UNSTOPPED_OPERATIONS && (stopping || stoppedByUser && session != null)) {
-                return@synchronized facts { put("refused", "STOPPED_BY_USER") }
+                return@synchronized facts { put("refused", STOPPED_BY_USER) }
             }
             if (operation != "status") {
                 lastUseAt = SystemClock.elapsedRealtime()
@@ -242,7 +234,7 @@ class SecondScreenHost(base: Context) {
             session?.let(::settle)
             try {
                 perform(operation, request)
-            } catch (error: SecondScreenRefusal) {
+            } catch (error: ScreenRefusal) {
                 facts { put("refused", error.reason) }
             } finally {
                 session?.let(::settle)
@@ -293,10 +285,9 @@ class SecondScreenHost(base: Context) {
         "observe" -> observe(
             request.boolean("include_image"), request.int("max_nodes"), request.boolean("settle"),
         )
-        "tap" -> input(request) { touch(it, request.int("x"), request.int("y"), TAP_MS) }
-        "long_press" -> input(request) { touch(it, request.int("x"), request.int("y"), LONG_PRESS_MS) }
-        "swipe" -> input(request) { swipe(it, request) }
-        "key" -> input(request) { key(it, request.int("key_code"), request.int("meta_state")) }
+        "tap", "long_press", "multi_tap", "swipe", "drag", "two_fingers", "key" -> input(request) {
+            ScreenInput(it.displayId) { stopping }.perform(request)
+        }
         "text" -> input(request) { text(it, request.string("text"), request["target"] as? JsonObject) }
         else -> throw IllegalArgumentException("unknown second screen operation")
     }
@@ -330,15 +321,15 @@ class SecondScreenHost(base: Context) {
 
     private fun open(asked: String, borrow: Boolean): SecondScreenReply {
         val launcher = (packageManager.getLaunchIntentForPackage(asked) ?: launcherNamed(asked))?.component
-            ?: throw SecondScreenRefusal("APP_NOT_FOUND")
+            ?: throw ScreenRefusal("APP_NOT_FOUND")
         val packageName = launcher.packageName
-        if (!powerManager.isInteractive) throw SecondScreenRefusal("PHONE_SCREEN_OFF")
+        if (!powerManager.isInteractive) throw ScreenRefusal("PHONE_SCREEN_OFF")
         val opening = SecondScreenPolicy.opening(
             packageName, borrow, tasks(), session?.displayId,
             handedOver = session?.let(::userTurn)?.let { packageName in it.packageNames } == true,
         )
         when (opening) {
-            is SecondScreenPolicy.Opening.Refuse -> throw SecondScreenRefusal(opening.reason)
+            is SecondScreenPolicy.Opening.Refuse -> throw ScreenRefusal(opening.reason)
             is SecondScreenPolicy.Opening.Allow -> start(packageName, launcher.flattenToString(), opening.borrowed)
         }
         stoppedByUser = false
@@ -355,7 +346,7 @@ class SecondScreenHost(base: Context) {
         val phone = context.getSystemService(LocaleManager::class.java).systemLocales
         for (locales in listOf(phone, LocaleList(Locale.ENGLISH))) {
             val packages = SecondScreenPolicy.packagesNamed(name, icons.map { it.packageName to label(it, locales) })
-            if (packages.size > 1) throw SecondScreenRefusal("APP_NAME_SHARED")
+            if (packages.size > 1) throw ScreenRefusal("APP_NAME_SHARED")
             packages.singleOrNull()?.let { return packageManager.getLaunchIntentForPackage(it) }
         }
         return null
@@ -404,7 +395,7 @@ class SecondScreenHost(base: Context) {
                 target.borrowed += taken
                 giveBack(target, taken, front)
                 target.borrowed.retainAll(kept)
-                throw SecondScreenRefusal(if (shown) "APP_RUNNING" else "LAUNCH_FAILED")
+                throw ScreenRefusal(if (shown) "APP_RUNNING" else "LAUNCH_FAILED")
             }
         } catch (error: Exception) {
             if (created) close()
@@ -413,7 +404,7 @@ class SecondScreenHost(base: Context) {
     }
 
     private fun create(): Session {
-        val flags = displayFlags ?: throw SecondScreenRefusal("NOT_SUPPORTED")
+        val flags = displayFlags ?: throw ScreenRefusal("NOT_SUPPORTED")
         val (width, height, densityDpi) = phoneGeometry()
         val reader = ImageReader.newInstance(
             width, height, PixelFormat.RGBA_8888, MAX_IMAGES,
@@ -430,12 +421,12 @@ class SecondScreenHost(base: Context) {
                 .apply { isAccessible = true }
                 .newInstance(context)
                 .createVirtualDisplay(DISPLAY_NAME, width, height, densityDpi, reader.surface, flags)
-                ?: throw SecondScreenRefusal("NOT_SUPPORTED")
+                ?: throw ScreenRefusal("NOT_SUPPORTED")
         } catch (error: Exception) {
             thread.quitSafely()
             reader.close()
             Log.w(LOG_TAG, "second screen refused", error)
-            throw SecondScreenRefusal("NOT_SUPPORTED")
+            throw ScreenRefusal("NOT_SUPPORTED")
         }
         // A landscape app stays inside the portrait picture, so its size and coordinates never change.
         run("wm", "set-ignore-orientation-request", "-d", next.displayId.toString(), "true")
@@ -465,7 +456,7 @@ class SecondScreenHost(base: Context) {
             return Lent(taken.taskId, taken.app, taken.packageNames, message ?: taken.message, closes)
                 .also { current.lent = it }
         }
-        val task = top(current) ?: throw SecondScreenRefusal("NO_APP")
+        val task = top(current) ?: throw ScreenRefusal("NO_APP")
         transfer(task.id, Display.DEFAULT_DISPLAY)
         current.borrowed -= task.id
         return Lent(task.id, task.app, task.packageNames, message, closes).also { current.lent = it }
@@ -511,7 +502,7 @@ class SecondScreenHost(base: Context) {
     private fun transfer(taskId: Int, displayId: Int) {
         move(taskId, displayId)
         if (!await(MOVE_TIMEOUT_MS) { tasks().any { it.id == taskId && it.displayId == displayId } }) {
-            throw SecondScreenRefusal("MOVE_FAILED")
+            throw ScreenRefusal("MOVE_FAILED")
         }
     }
 
@@ -547,16 +538,17 @@ class SecondScreenHost(base: Context) {
             runCatching { taskManagerCall("setFocusedTask", front) }
                 .onFailure { Log.w(LOG_TAG, "the user's app was not brought back to the front", it) }
         }
-        if (!returned) throw SecondScreenRefusal("MOVE_FAILED")
+        if (!returned) throw ScreenRefusal("MOVE_FAILED")
     }
 
     private fun observe(includeImage: Boolean, maxNodes: Int, settle: Boolean): SecondScreenReply {
         val current = requireReady()
         if (settle) await(STILL_TIMEOUT_MS) { current.quietFor() >= STILL_MS }
         requireApp(current)
-        val read = runCatching { readNodes(current) { it } }
+        val reading = runCatching { readNodes(current) { it } }
             .onFailure { Log.w(LOG_TAG, "second screen nodes were not read", it) }
-            .getOrNull()
+        val read = reading.getOrNull()
+        val refused = (reading.exceptionOrNull() as? ScreenRefusal)?.reason
         val image = if (includeImage) current.jpeg() else null
         val facts = buildJsonObject {
             common(current)
@@ -564,6 +556,8 @@ class SecondScreenHost(base: Context) {
                 put("nodes", JsonArray(read.nodes.take(maxNodes).map { it.facts }))
                 put("truncated", read.truncated || read.nodes.size > maxNodes)
                 put("hierarchy_sha256", read.sha256)
+            } else {
+                refused?.let { put("nodes_refused", it) }
             }
         }
         return SecondScreenReply(facts, image)
@@ -572,103 +566,20 @@ class SecondScreenHost(base: Context) {
     /** Runs one input on the live screen and reports whether the picture moved after it. */
     private fun input(request: JsonObject, deliver: (Session) -> Unit): SecondScreenReply {
         val current = requireReady()
-        if (request.long("generation") != current.generation) throw SecondScreenRefusal("SCREEN_REPLACED")
+        if (request.long("generation") != current.generation) throw ScreenRefusal("SCREEN_REPLACED")
         requireApp(current)
         // The Runtime checked the target in a call of its own; another task may have come up since.
-        if (top(current)?.id?.toLong() != request.long("task_id")) throw SecondScreenRefusal("TARGET_CHANGED")
+        if (top(current)?.id?.toLong() != request.long("task_id")) throw ScreenRefusal("TARGET_CHANGED")
         val before = current.frames()
         deliver(current)
         // An idle app may redraw once by itself; a control that reacts animates. The input is done
         // by now, so a stop only ends the wait and the next call is told of it.
         val changed = try {
             await(REACTION_MS) { current.frames() - before >= REACTION_FRAMES }
-        } catch (_: SecondScreenRefusal) {
+        } catch (_: ScreenRefusal) {
             null
         }
         return facts { changed?.let { put("changed", it) } }
-    }
-
-    private fun touch(current: Session, x: Int, y: Int, holdMs: Long) =
-        gesture(current, x.toFloat(), y.toFloat()) { pause(holdMs) }
-
-    /** One finger from down to up. The user's stop cancels it, which apps do not take as a press. */
-    private fun gesture(current: Session, x: Float, y: Float, hold: Finger.() -> Unit) {
-        val finger = Finger(current, SystemClock.uptimeMillis(), x, y)
-        finger.send(MotionEvent.ACTION_DOWN)
-        val stopped = runCatching { finger.hold() }.exceptionOrNull()
-        finger.send(if (stopped == null) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL)
-        stopped?.let { throw it }
-    }
-
-    private inner class Finger(val current: Session, val down: Long, var x: Float, var y: Float) {
-        fun send(action: Int) = motion(current, down, action, x, y)
-
-        fun move(x: Float, y: Float) {
-            this.x = x
-            this.y = y
-            send(MotionEvent.ACTION_MOVE)
-        }
-    }
-
-    private fun pause(ms: Long) {
-        val end = SystemClock.uptimeMillis() + ms
-        while (true) {
-            if (stopping) throw SecondScreenRefusal("STOPPED_BY_USER")
-            val left = end - SystemClock.uptimeMillis()
-            if (left <= 0) return
-            SystemClock.sleep(minOf(left, POLL_MS))
-        }
-    }
-
-    private fun swipe(current: Session, request: JsonObject) {
-        val fromX = request.int("from_x").toFloat()
-        val fromY = request.int("from_y").toFloat()
-        val toX = request.int("to_x").toFloat()
-        val toY = request.int("to_y").toFloat()
-        val duration = request.long("duration_ms").coerceIn(1, MAX_SWIPE_MS)
-        gesture(current, fromX, fromY) {
-            while (true) {
-                val elapsed = SystemClock.uptimeMillis() - down
-                if (elapsed >= duration) break
-                val part = elapsed.toFloat() / duration
-                move(fromX + (toX - fromX) * part, fromY + (toY - fromY) * part)
-                pause(SWIPE_STEP_MS)
-            }
-            move(toX, toY)
-        }
-    }
-
-    private fun motion(current: Session, down: Long, action: Int, x: Float, y: Float) {
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            inject(current, event)
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun key(current: Session, code: Int, metaState: Int) {
-        val down = SystemClock.uptimeMillis()
-        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            inject(
-                current,
-                KeyEvent(
-                    down, SystemClock.uptimeMillis(), action, code, 0, metaState,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD,
-                ),
-            )
-        }
-    }
-
-    private fun inject(current: Session, event: InputEvent) {
-        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            .invoke(event, current.displayId)
-        val manager = Class.forName("android.hardware.input.InputManagerGlobal")
-        val delivered = manager
-            .getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
-            .invoke(manager.getMethod("getInstance").invoke(null), event, INJECT_WAIT_FOR_FINISH)
-        if (delivered != true) throw SecondScreenRefusal("INPUT_REFUSED")
     }
 
     /** Replaces the content of the named editor, or of the one that has input focus. */
@@ -679,33 +590,31 @@ class SecondScreenHost(base: Context) {
         readNodes(current) { hierarchy ->
             val editor = if (target != null) {
                 hierarchy.nodes.firstOrNull { it.facts.identity() == target }?.handle
-                    ?: throw SecondScreenRefusal("TARGET_CHANGED")
+                    ?: throw ScreenRefusal("TARGET_CHANGED")
             } else {
                 hierarchy.nodes.firstOrNull { it.handle.isFocused && it.handle.isEditable }?.handle
-                    ?: throw SecondScreenRefusal("NO_EDITOR")
+                    ?: throw ScreenRefusal("NO_EDITOR")
             }
             if (!editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
-                throw SecondScreenRefusal("NOT_EDITABLE")
+                throw ScreenRefusal("NOT_EDITABLE")
             }
         }
     }
 
     /**
      * Reads the window in front. Only one such reader may be connected on the phone, and the main
-     * screen's `uiautomator` fallback is one, so it is held just for the read.
+     * screen's `uiautomator` fallback is one, so it is held just for the read, and one that another
+     * program holds is waited for.
      */
     private fun <T> readNodes(current: Session, use: (CollectedHierarchy) -> T): T {
         val thread = HandlerThread("second-screen-nodes").apply { start() }
-        val automation = UiAutomation::class.java
-            .getDeclaredConstructor(Looper::class.java, Class.forName("android.app.IUiAutomationConnection"))
-            .apply { isAccessible = true }
-            .newInstance(
-                thread.looper,
-                Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance(),
-            )
+        var connected: UiAutomation? = null
         try {
-            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
-                .invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            await(BUSY_TIMEOUT_MS, BUSY_POLL_MS) {
+                connected = connectReader(thread.looper)
+                connected != null
+            }
+            val automation = connected ?: throw ScreenRefusal("READER_BUSY")
             automation.serviceInfo = automation.serviceInfo.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -716,27 +625,55 @@ class SecondScreenHost(base: Context) {
                 root = windows.firstOrNull { it.isFocused }?.root ?: windows.firstOrNull()?.root
                 root != null
             }
-            val front = root ?: throw SecondScreenRefusal("NO_APP")
+            val front = root ?: throw ScreenRefusal("NO_APP")
             return use(collectHierarchy(front, SystemClock.elapsedRealtime() + NODES_TIMEOUT_MS))
         } finally {
-            runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(automation) }
+            connected?.let { runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(it) } }
             thread.quitSafely()
         }
     }
 
+    /** Null while another program is connected; Android tells that only by the message. */
+    @SuppressLint("SoonBlockedPrivateApi") // The block is for apps; this runs as the shell or root.
+    private fun connectReader(looper: Looper): UiAutomation? {
+        val automation = UiAutomation::class.java
+            .getDeclaredConstructor(Looper::class.java, Class.forName("android.app.IUiAutomationConnection"))
+            .apply { isAccessible = true }
+            .newInstance(
+                looper,
+                Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance(),
+            )
+        try {
+            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
+                .invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        } catch (error: InvocationTargetException) {
+            // A refused one cannot be disconnected and would keep its own thread for good.
+            runCatching {
+                val field = UiAutomation::class.java.getDeclaredField("mRemoteCallbackThread")
+                field.isAccessible = true
+                (field.get(automation) as? HandlerThread)?.quitSafely()
+            }
+            val busy = generateSequence(error as Throwable) { it.cause }
+                .any { it is IllegalStateException && it.message.orEmpty().contains("already registered") }
+            if (busy) return null
+            throw error
+        }
+        return automation
+    }
+
     private fun requireSession(): Session = session
-        ?: throw SecondScreenRefusal(if (stoppedByUser) "STOPPED_BY_USER" else "NOT_OPEN")
+        ?: throw ScreenRefusal(if (stoppedByUser) STOPPED_BY_USER else "NOT_OPEN")
 
     /** A dark second screen still answers "delivered" to input that went nowhere, so it is checked first. */
     private fun requireReady(): Session = requireSession().also {
-        if (it.dark) throw SecondScreenRefusal("WITH_USER")
+        if (it.dark) throw ScreenRefusal("WITH_USER")
         // Its display is in a group of its own, which need not sleep with the phone.
-        if (!powerManager.isInteractive || it.display.display.state != Display.STATE_ON) throw SecondScreenRefusal("PHONE_SCREEN_OFF")
+        if (!powerManager.isInteractive || it.display.display.state != Display.STATE_ON) throw ScreenRefusal("PHONE_SCREEN_OFF")
     }
 
     private fun requireApp(current: Session) {
-        if (userTurn(current) != null) throw SecondScreenRefusal("WITH_USER")
-        if (top(current) == null) throw SecondScreenRefusal("NO_APP")
+        if (userTurn(current) != null) throw ScreenRefusal("WITH_USER")
+        if (top(current) == null) throw ScreenRefusal("NO_APP")
     }
 
     /** [app] is the name the task opens by; the page in front may belong to another package. */
@@ -804,13 +741,13 @@ class SecondScreenHost(base: Context) {
             .invoke(service, *arguments.toTypedArray())
     }
 
-    private fun await(timeoutMs: Long, condition: () -> Boolean): Boolean {
+    private fun await(timeoutMs: Long, pollMs: Long = POLL_MS, condition: () -> Boolean): Boolean {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (true) {
-            if (stopping) throw SecondScreenRefusal("STOPPED_BY_USER")
+            if (stopping) throw ScreenRefusal(STOPPED_BY_USER)
             if (condition()) return true
             if (SystemClock.uptimeMillis() >= deadline) return false
-            SystemClock.sleep(POLL_MS)
+            SystemClock.sleep(pollMs)
         }
     }
 
@@ -865,13 +802,6 @@ class SecondScreenHost(base: Context) {
         }
     }
 
-    private fun JsonObject.string(key: String) =
-        requireNotNull(get(key)?.jsonPrimitive?.contentOrNull) { "missing $key" }
-    private fun JsonObject.boolean(key: String) =
-        requireNotNull(get(key)?.jsonPrimitive?.booleanOrNull) { "missing $key" }
-    private fun JsonObject.int(key: String) = requireNotNull(get(key)?.jsonPrimitive?.intOrNull) { "missing $key" }
-    private fun JsonObject.long(key: String) = requireNotNull(get(key)?.jsonPrimitive?.longOrNull) { "missing $key" }
-
     private companion object {
         const val LOG_TAG = "DroidBridgeSecondScreen"
 
@@ -889,14 +819,9 @@ class SecondScreenHost(base: Context) {
             "OWN_DISPLAY_GROUP", "ALWAYS_UNLOCKED", "OWN_FOCUS", "STEAL_TOP_FOCUS_DISABLED",
         )
         const val IME_POLICY_HIDE = 2
-        const val INJECT_WAIT_FOR_FINISH = 2
         const val MAX_IMAGES = 3
         const val MAX_TASKS = 100
         const val JPEG_QUALITY = 85
-        const val TAP_MS = 60L
-        const val LONG_PRESS_MS = 700L
-        const val SWIPE_STEP_MS = 12L
-        const val MAX_SWIPE_MS = 10_000L
         const val REACTION_MS = 600L
         const val REACTION_FRAMES = 3L
         const val STILL_MS = 300L
@@ -905,6 +830,8 @@ class SecondScreenHost(base: Context) {
         const val LAUNCH_TIMEOUT_MS = 8_000L
         const val MOVE_TIMEOUT_MS = 3_000L
         const val NODES_TIMEOUT_MS = 3_000L
+        const val BUSY_TIMEOUT_MS = 2_000L
+        const val BUSY_POLL_MS = 200L
         const val COMMAND_TIMEOUT_MS = 10_000L
         const val WAKE_TIMEOUT_MS = 1_000L
     }

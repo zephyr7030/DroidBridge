@@ -41,6 +41,8 @@ const GUARD_SETTLE_MS: u64 = 6_000;
 /// The bound on one `content` command, which starts its own runtime before it reaches the
 /// provider.
 const CONTENT_TIMEOUT_MS: u64 = 30_000;
+/// `DroidBridgeHierarchyChild` ends with it when another program kept the screen reader.
+const READER_BUSY_EXIT: i32 = 3;
 const CANCEL_SIGNAL: i32 = 15;
 const TIMEOUT_SIGNAL: i32 = 14;
 const KILL_SIGNAL: i32 = 9;
@@ -98,25 +100,6 @@ pub(crate) enum VisualRootPrimitive {
         output: PathBuf,
         jar: PathBuf,
     },
-    Tap {
-        x: u32,
-        y: u32,
-    },
-    LongPress {
-        x: u32,
-        y: u32,
-    },
-    Swipe {
-        from_x: u32,
-        from_y: u32,
-        to_x: u32,
-        to_y: u32,
-        duration_ms: u64,
-    },
-    Text(String),
-    /// `input keycombination`: the modifier keycodes held while the final key is pressed.
-    KeyCombination(Vec<i32>),
-    Key(i32),
 }
 
 impl RootCommandGuard {
@@ -452,6 +435,7 @@ impl RootCommandGuard {
         output: Option<&fs::File>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
+        let reads_controls = matches!(primitive, VisualRootPrimitive::HierarchyDump { .. });
         let (program, arguments, timeout_ms, max_output_bytes, requires_output) = match primitive {
             VisualRootPrimitive::ScreenshotPng => (
                 "/system/bin/screencap",
@@ -472,72 +456,7 @@ impl RootCommandGuard {
                 1_048_576,
                 false,
             ),
-            VisualRootPrimitive::Tap { x, y } => (
-                "/system/bin/input",
-                vec!["tap".to_owned(), x.to_string(), y.to_string()],
-                5_000,
-                1_048_576,
-                false,
-            ),
-            VisualRootPrimitive::LongPress { x, y } => (
-                "/system/bin/input",
-                vec![
-                    "swipe".to_owned(),
-                    x.to_string(),
-                    y.to_string(),
-                    x.to_string(),
-                    y.to_string(),
-                    "500".to_owned(),
-                ],
-                5_000,
-                1_048_576,
-                false,
-            ),
-            VisualRootPrimitive::Swipe {
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-            } => (
-                "/system/bin/input",
-                vec![
-                    "swipe".to_owned(),
-                    from_x.to_string(),
-                    from_y.to_string(),
-                    to_x.to_string(),
-                    to_y.to_string(),
-                    duration_ms.to_string(),
-                ],
-                duration_ms.saturating_add(5_000).min(15_000),
-                1_048_576,
-                false,
-            ),
-            VisualRootPrimitive::Text(text) => (
-                "/system/bin/input",
-                vec!["text".to_owned(), text],
-                5_000,
-                1_048_576,
-                false,
-            ),
-            VisualRootPrimitive::Key(key_code) => (
-                "/system/bin/input",
-                vec!["keyevent".to_owned(), key_code.to_string()],
-                5_000,
-                1_048_576,
-                false,
-            ),
-            VisualRootPrimitive::KeyCombination(ref key_codes) => (
-                "/system/bin/input",
-                std::iter::once("keycombination".to_owned())
-                    .chain(key_codes.iter().map(i32::to_string))
-                    .collect(),
-                5_000,
-                1_048_576,
-                false,
-            ),
         };
-        let input_program = program == "/system/bin/input";
         if requires_output != output.is_some() {
             return Err(pre_start(DomainError::new(
                 ErrorCode::InternalError,
@@ -587,16 +506,11 @@ impl RootCommandGuard {
                 Ok(())
             }
             CommandProcessCause::Exited => Err(ExecutionFailure {
-                // `input` exiting non-zero is the input program refusing the event (a framework
-                // exception, an unmappable character), not a transport or file failure.
-                error: DomainError::new(
-                    if input_program {
-                        ErrorCode::ExecutionFailed
-                    } else {
-                        ErrorCode::IoError
-                    },
-                    "visual root primitive failed",
-                ),
+                error: if reads_controls && settlement.outcome.exit_code == Some(READER_BUSY_EXIT) {
+                    runtime::screen_reader_busy()
+                } else {
+                    DomainError::new(ErrorCode::IoError, "visual root primitive failed")
+                },
                 cleanup_verified: settlement.cleanup_verified,
             }),
         }

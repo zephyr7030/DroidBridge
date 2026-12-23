@@ -166,6 +166,38 @@ fn validate_point(target: &PointTarget) -> Result<(), DomainError> {
     }
 }
 
+/// The bounds of what touches do, whoever asks for them.
+pub fn validate_gesture(input: &VisualInteractInput) -> Result<(), DomainError> {
+    let (valid, reason) = match input {
+        VisualInteractInput::MultiTap { count, .. } => {
+            ((2..=20).contains(count), "count must be 2 to 20")
+        }
+        VisualInteractInput::Swipe { duration_ms, .. }
+        | VisualInteractInput::Drag { duration_ms, .. } => (
+            (1..=10_000).contains(duration_ms),
+            "duration_ms must be 1 to 10000",
+        ),
+        VisualInteractInput::Pinch { duration_ms, .. }
+        | VisualInteractInput::Rotate { duration_ms, .. }
+            if !(100..=10_000).contains(duration_ms) =>
+        {
+            (false, "duration_ms must be 100 to 10000")
+        }
+        VisualInteractInput::Pinch { scale, .. } => (
+            (0.2..=5.0).contains(scale) && *scale != 1.0,
+            "scale must be 0.2 to 5 and not 1",
+        ),
+        VisualInteractInput::Rotate { degrees, .. } => (
+            (-360..=360).contains(degrees) && *degrees != 0,
+            "degrees must be -360 to 360 and not 0",
+        ),
+        _ => (true, ""),
+    };
+    valid
+        .then_some(())
+        .ok_or_else(|| DomainError::invalid(reason))
+}
+
 fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
     if input.observe() {
         return Err(DomainError::invalid(
@@ -173,15 +205,16 @@ fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
         ));
     }
     match input {
-        VisualInteractInput::Tap { target, .. } | VisualInteractInput::LongPress { target, .. } => {
-            validate_point(target)
+        VisualInteractInput::Tap { target, .. }
+        | VisualInteractInput::LongPress { target, .. }
+        | VisualInteractInput::MultiTap { target, .. } => {
+            validate_point(target)?;
+            validate_gesture(input)
         }
-        VisualInteractInput::Swipe { duration_ms, .. } => {
-            if !(1..=10_000).contains(duration_ms) {
-                return Err(DomainError::invalid("swipe duration is out of bounds"));
-            }
-            Ok(())
-        }
+        VisualInteractInput::Swipe { .. }
+        | VisualInteractInput::Drag { .. }
+        | VisualInteractInput::Pinch { .. }
+        | VisualInteractInput::Rotate { .. } => validate_gesture(input),
         VisualInteractInput::Text { text, node_ref, .. } => {
             bounded(text, 0, 65_536, "visual text is out of bounds")?;
             if let Some(node_ref) = node_ref {

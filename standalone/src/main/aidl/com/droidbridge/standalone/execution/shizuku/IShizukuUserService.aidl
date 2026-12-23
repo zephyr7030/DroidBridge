@@ -35,5 +35,6 @@ interface IShizukuUserService {
     void secondScreen(IBinder token, in byte[] request, in ParcelFileDescriptor reply) = 10;
     Bundle secondScreenFrame(IBinder token, long afterFrame) = 11;
     void watchVolumeDown(IBinder token, in ParcelFileDescriptor stops) = 12;
+    String mainScreenInput(IBinder token, String executionId, String request) = 13;
     void destroy() = 16777114;
 }

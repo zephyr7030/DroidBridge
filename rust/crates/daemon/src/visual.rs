@@ -2,7 +2,7 @@ use crate::{
     android::HelperPort,
     command::{RootCommandGuard, VisualRootPrimitive},
     content::RootContentPort,
-    second_screen::SecondScreenProcess,
+    screen_process::ScreenProcess,
 };
 use contract::{
     ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput, ImageFormat,
@@ -11,10 +11,10 @@ use contract::{
 use domain::{DomainError, Preflight};
 use runtime::{
     AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, FilesystemCandidate,
-    FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, SecondScreenReply,
+    FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, ScreenInput, SecondScreenReply,
     SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
-    VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, input_text_delivers,
-    meta_modifier_keys, parse_privileged_hierarchy, resolve_filesystem_executor,
+    VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, checked_input,
+    input_delivered, keyboard_types, parse_privileged_hierarchy, resolve_filesystem_executor,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -35,7 +35,8 @@ pub(crate) struct MagiskVisualPort<C> {
     helper: HelperPort,
     /// The jar whose hierarchy child reads the screen; it ships in the module for every API.
     framework_jar: PathBuf,
-    second_screen: Arc<SecondScreenProcess>,
+    second_screen: Arc<ScreenProcess>,
+    main_screen_input: Arc<ScreenProcess>,
 }
 
 /// `KEYCODE_PASTE`: the focused editor inserts the primary clip.
@@ -45,6 +46,7 @@ const KEYCODE_PASTE: i32 = 279;
 static CLIPBOARD_PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl<C> MagiskVisualPort<C> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         canonical_base: PathBuf,
         capabilities: C,
@@ -52,7 +54,8 @@ impl<C> MagiskVisualPort<C> {
         content: RootContentPort,
         helper: HelperPort,
         framework_jar: PathBuf,
-        second_screen: SecondScreenProcess,
+        second_screen: ScreenProcess,
+        main_screen_input: ScreenProcess,
     ) -> Self {
         cleanup_visual_temps(&canonical_base);
         Self {
@@ -63,6 +66,7 @@ impl<C> MagiskVisualPort<C> {
             content,
             framework_jar,
             second_screen: Arc::new(second_screen),
+            main_screen_input: Arc::new(main_screen_input),
         }
     }
 }
@@ -173,7 +177,9 @@ where
                 "Magisk second screen admission has a different provider",
             ));
         }
-        self.second_screen.call(request).map_err(clean_failure)
+        self.second_screen
+            .call(request, None)
+            .map_err(clean_failure)
     }
 }
 
@@ -268,137 +274,44 @@ where
         }
     }
 
-    fn verify_root_foreground(
-        &self,
-        execution: &AdmittedExecution,
-        expected_package: Option<&str>,
-        claim: &LocalExecutionClaim,
-    ) -> Result<(), ExecutionFailure> {
-        let Some(expected_package) = expected_package else {
-            return Ok(());
-        };
-        let display = self.display(execution, claim)?;
-        let current_scene =
-            parse_privileged_hierarchy(&self.dump_hierarchy(execution, claim)?, 1, display)
-                .map_err(clean_failure)?;
-        runtime::verify_foreground_package(&current_scene, expected_package).map_err(clean_failure)
-    }
-
     fn interact_root(
         &self,
         execution: &AdmittedExecution,
         request: VisualInteractionRequest,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
-        let primitive = match request {
-            VisualInteractionRequest::Coordinate {
-                observation_id: _,
-                operation,
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-                display,
-                proof,
-                target,
-            } => {
-                let current_display = self.display(execution, claim)?;
-                if current_display != display {
-                    return Err(clean_failure(runtime::visual_stale(runtime::STALE_DISPLAY)));
-                }
-                let current_scene = parse_privileged_hierarchy(
-                    &self.dump_hierarchy(execution, claim)?,
-                    target.as_ref().map_or(1, |target| target.max_nodes),
-                    display.clone(),
-                )
-                .map_err(clean_failure)?;
-                runtime::verify_coordinate_scene(
-                    &current_scene,
-                    &proof,
-                    &operation,
-                    from_x,
-                    from_y,
-                    target.as_ref(),
-                )
-                .map_err(clean_failure)?;
-                match operation.as_str() {
-                    "tap" => VisualRootPrimitive::Tap {
-                        x: from_x,
-                        y: from_y,
-                    },
-                    "long_press" => VisualRootPrimitive::LongPress {
-                        x: from_x,
-                        y: from_y,
-                    },
-                    "swipe" => VisualRootPrimitive::Swipe {
-                        from_x,
-                        from_y,
-                        to_x: to_x.ok_or_else(|| invalid_interaction("swipe x is missing"))?,
-                        to_y: to_y.ok_or_else(|| invalid_interaction("swipe y is missing"))?,
-                        duration_ms: duration_ms
-                            .ok_or_else(|| invalid_interaction("swipe duration is missing"))?,
-                    },
-                    _ => {
-                        return Err(clean_failure(DomainError::new(
-                            ErrorCode::Unsupported,
-                            "visual coordinate operation is unsupported",
-                        )));
-                    }
-                }
-            }
-            VisualInteractionRequest::FocusedText {
-                text,
-                expected_package,
-            } => {
-                self.verify_root_foreground(execution, expected_package.as_deref(), claim)?;
-                if text.len() > 8_192 || text.contains('\0') {
-                    return Err(clean_failure(DomainError::new(
-                        ErrorCode::Unsupported,
-                        "root focused text exceeds the input command representation",
-                    )));
-                }
-                if !input_text_delivers(&text) {
-                    return self.paste_text(execution, text, claim);
-                }
-                VisualRootPrimitive::Text(text)
-            }
-            VisualInteractionRequest::Key {
-                key_code,
-                meta_state,
-                expected_package,
-            } => {
-                self.verify_root_foreground(execution, expected_package.as_deref(), claim)?;
-                let modifiers = meta_modifier_keys(meta_state).filter(|_| key_code >= 0);
-                match modifiers {
-                    Some(keys) if keys.is_empty() => VisualRootPrimitive::Key(key_code),
-                    Some(mut keys) => {
-                        keys.push(key_code);
-                        VisualRootPrimitive::KeyCombination(keys)
-                    }
-                    None => {
-                        return Err(clean_failure(DomainError::new(
-                            ErrorCode::Unsupported,
-                            "root key input cannot represent the requested meta state",
-                        )));
-                    }
-                }
-            }
-            VisualInteractionRequest::Node { .. } => {
-                return Err(stale("privileged XML does not own actionable nodes"));
-            }
-        };
-        self.root
-            .run_visual(&execution.execution_id, primitive, None, claim)
+        let input = checked_input(
+            request,
+            || self.display(execution, claim),
+            |display, max_nodes| {
+                let xml = self.dump_hierarchy(execution, claim)?;
+                parse_privileged_hierarchy(&xml, max_nodes, display).map_err(clean_failure)
+            },
+        )?;
+        match input {
+            ScreenInput::Type { text } if !keyboard_types(&text) => self.paste_text(text, claim),
+            input => self.inject(&input, claim),
+        }
     }
 
-    /// Delivers text `input text` cannot type (anything beyond printable ASCII) by pasting it:
+    fn inject(
+        &self,
+        input: &ScreenInput,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        let reply = self
+            .main_screen_input
+            .call(input, Some(claim))
+            .map_err(clean_failure)?;
+        input_delivered(&reply.facts, claim)
+    }
+
+    /// Delivers text no key types (anything beyond printable ASCII) by pasting it:
     /// the previous text clip is saved, the text is written marked sensitive so keyboards keep it
     /// out of clipboard previews and history, `KEYCODE_PASTE` is injected and waited for, and
     /// the previous clip is put back (or the clipboard cleared when it held no text).
     fn paste_text(
         &self,
-        execution: &AdmittedExecution,
         text: String,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
@@ -410,34 +323,33 @@ where
         })?;
         let previous = self
             .helper
-            .clipboard("read", &serde_json::json!({}), claim)
+            .clipboard("read", &serde_json::json!({}), Some(claim))
             .and_then(|value| {
                 runtime::decode_clipboard_read(&serde_json::to_vec(&value).map_err(|_| {
                     DomainError::new(ErrorCode::InternalError, "clipboard read encoding failed")
                 })?)
             })
             .map_err(clean_failure)?;
-        self.helper
+        let paste = ScreenInput::Key {
+            key_code: KEYCODE_PASTE,
+            meta_state: 0,
+        };
+        let pasted = self
+            .helper
             .clipboard(
                 "write",
                 &serde_json::json!({"text": text, "sensitive": true}),
-                claim,
+                Some(claim),
             )
-            .map_err(clean_failure)?;
-        let pasted = self.root.run_visual(
-            &execution.execution_id,
-            VisualRootPrimitive::Key(KEYCODE_PASTE),
-            None,
-            claim,
-        );
+            .map_err(clean_failure)
+            .and_then(|_| self.inject(&paste, claim));
+        // Whatever ended the paste, a stop included, the text must not stay behind.
         let restored = match previous {
             Some(previous) => {
                 self.helper
-                    .clipboard("write", &serde_json::json!({"text": previous}), claim)
+                    .clipboard("write", &serde_json::json!({"text": previous}), None)
             }
-            None => self
-                .helper
-                .clipboard("clear", &serde_json::json!({}), claim),
+            None => self.helper.clipboard("clear", &serde_json::json!({}), None),
         };
         match (pasted, restored) {
             (Err(failure), _) => Err(failure),
@@ -748,10 +660,6 @@ fn cleanup_visual_temps(base: &Path) {
         }
         let _ = fs::remove_dir(path);
     }
-}
-
-fn invalid_interaction(reason: &'static str) -> ExecutionFailure {
-    clean_failure(DomainError::invalid(reason))
 }
 
 fn clean_failure(error: DomainError) -> ExecutionFailure {

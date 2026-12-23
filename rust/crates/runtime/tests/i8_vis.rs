@@ -146,6 +146,8 @@ struct PortState {
     transform_sources: Vec<&'static str>,
     window_aside: bool,
     stale_interaction: bool,
+    /// An interaction lasts until its claim ends it.
+    endless_interaction: bool,
     fatal_hierarchy: bool,
     node_text: Option<String>,
     second_screen: Vec<runtime::SecondScreenRequest>,
@@ -154,6 +156,8 @@ struct PortState {
     second_screen_truncated: bool,
     /// What the second screen shows after each input, until they run out.
     second_screen_pages: std::collections::VecDeque<Vec<VisualNode>>,
+    /// Reading the controls fails, because another program holds the reader or for another reason.
+    controls_unread: Option<bool>,
     second_screen_refusal: Option<&'static str>,
     second_screen_lent: bool,
     /// The user pressed Stop, and nobody has taken note yet.
@@ -175,6 +179,7 @@ impl Default for FixtureVisualPort {
                 transform_sources: Vec::new(),
                 window_aside: false,
                 stale_interaction: false,
+                endless_interaction: false,
                 fatal_hierarchy: false,
                 node_text: None,
                 second_screen: Vec::new(),
@@ -182,6 +187,7 @@ impl Default for FixtureVisualPort {
                 second_screen_nodes: None,
                 second_screen_truncated: false,
                 second_screen_pages: Default::default(),
+                controls_unread: None,
                 second_screen_refusal: None,
                 second_screen_lent: false,
                 second_screen_stopped: false,
@@ -321,6 +327,16 @@ impl VisualPrimitivePort for FixtureVisualPort {
                 cleanup_verified: false,
             });
         }
+        if let Some(busy) = state.controls_unread {
+            return Err(ExecutionFailure {
+                error: if busy {
+                    runtime::screen_reader_busy()
+                } else {
+                    DomainError::new(ErrorCode::IoError, "hierarchy was not read")
+                },
+                cleanup_verified: true,
+            });
+        }
         let accessibility = execution.executor.provider == runtime::ProviderToken::Accessibility;
         Ok(VisualHierarchySnapshot {
             display: display(state.part_display_generation),
@@ -379,8 +395,17 @@ impl VisualPrimitivePort for FixtureVisualPort {
         &self,
         _execution: &AdmittedExecution,
         request: VisualInteractionRequest,
-        _claim: &LocalExecutionClaim,
+        claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
+        if self.state.lock().unwrap().endless_interaction {
+            for _ in 0..200 {
+                claim.checkpoint().map_err(|error| ExecutionFailure {
+                    error,
+                    cleanup_verified: true,
+                })?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         let mut state = self.state.lock().unwrap();
         assert!(
             state.window_aside,
@@ -449,6 +474,13 @@ impl VisualPrimitivePort for FixtureVisualPort {
                     .unwrap_or_else(|| vec![placed(&text, 100, 200, 300, 260)]);
                 facts["nodes"] = serde_json::to_value(nodes).unwrap();
                 facts["hierarchy_sha256"] = "c".repeat(64).into();
+                if let Some(busy) = state.controls_unread {
+                    facts.as_object_mut().unwrap().remove("nodes");
+                    facts.as_object_mut().unwrap().remove("hierarchy_sha256");
+                    if busy {
+                        facts["nodes_refused"] = "READER_BUSY".into();
+                    }
+                }
                 facts["truncated"] = state.second_screen_truncated.into();
                 image = include_image.then(|| vec![0xff, 0xd8, 0xff, 0xd9]);
             }
@@ -504,8 +536,11 @@ fn core(shizuku: CapabilityState, accessibility: CapabilityState) -> (TestCore, 
 }
 
 fn core_with(snapshot: CapabilitySnapshot) -> (TestCore, FixtureVisualPort) {
+    core_on(FakeCapabilities::new(snapshot))
+}
+
+fn core_on(capabilities: FakeCapabilities) -> (TestCore, FixtureVisualPort) {
     let artifacts = FakeArtifacts::default();
-    let capabilities = FakeCapabilities::new(snapshot);
     let primitive = FixtureVisualPort::default();
     let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
         .with_primitives(primitive.clone());
@@ -877,6 +912,91 @@ async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces()
     );
 }
 
+/// The same gestures reach both screens as the same input, aimed at what was observed.
+#[tokio::test]
+async fn i8_vis_gestures_reach_either_screen_as_the_same_input() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let mut request = 770;
+    for observe in [observe_payload(), second_screen_observe()] {
+        let second = observe == second_screen_observe();
+        if second {
+            primitive.state.lock().unwrap().second_screen_nodes =
+                Some(vec![placed("Photo", 0, 0, 1000, 2000)]);
+        }
+        request += 1;
+        let observed = submit(&core, request, observe, NOW_MS).await;
+        let id = &observed["result"]["observation_id"];
+        let node = &observed["result"]["nodes"][0]["node_ref"];
+        let steps = serde_json::json!([
+            {"operation": "multi_tap", "observation_id": id, "x": 10, "y": 20, "count": 2},
+            {"operation": "multi_tap", "node_ref": node, "count": 3},
+            {"operation": "drag", "observation_id": id, "from_x": 10, "from_y": 20, "to_x": 30, "to_y": 40},
+            {"operation": "pinch", "observation_id": id, "x": 540, "y": 1000, "scale": 2.0},
+            {"operation": "rotate", "observation_id": id, "x": 540, "y": 1000, "degrees": -90},
+        ]);
+        request += 1;
+        let response = submit(&core, request, sequence(steps), NOW_MS + 1).await;
+        assert_eq!(response["result"]["delivered"], 5, "{response}");
+        let state = primitive.state.lock().unwrap();
+        let inputs: Vec<_> = if second {
+            state
+                .second_screen
+                .iter()
+                .filter_map(|request| match request {
+                    runtime::SecondScreenRequest::Input { input, .. } => Some(input.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            drop(state);
+            primitive
+                .interactions()
+                .iter()
+                .filter_map(|request| match request {
+                    VisualInteractionRequest::Coordinate { input, .. } => Some(input.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(
+            matches!(
+                inputs.as_slice(),
+                [
+                    runtime::ScreenInput::MultiTap { x: 10, y: 20, count: 2 },
+                    runtime::ScreenInput::MultiTap { count: 3, .. },
+                    runtime::ScreenInput::Drag { from_x: 10, to_y: 40, duration_ms: 300, .. },
+                    runtime::ScreenInput::TwoFingers { from_radius, to_radius, degrees: 0, duration_ms: 500, .. },
+                    runtime::ScreenInput::TwoFingers { degrees: -90, .. },
+                ] if to_radius == &(from_radius * 2)
+            ),
+            "{inputs:?}"
+        );
+    }
+
+    for refused in [
+        serde_json::json!({"count": 1, "operation": "multi_tap", "target": "coordinate", "x": 1, "y": 1}),
+        serde_json::json!({"operation": "pinch", "x": 540, "y": 1000, "scale": 1.0}),
+        serde_json::json!({"operation": "pinch", "x": 5, "y": 1000, "scale": 2.0}),
+        serde_json::json!({"operation": "rotate", "x": 540, "y": 1000, "degrees": 0}),
+    ] {
+        request += 1;
+        let observed = submit(&core, request, observe_payload(), NOW_MS + 2).await;
+        let mut input = refused;
+        input["observation_id"] = observed["result"]["observation_id"].clone();
+        request += 1;
+        let before = primitive.interactions().len();
+        let response = submit(
+            &core,
+            request,
+            serde_json::json!({"tool": "visual", "action": "interact", "input": input}),
+            NOW_MS + 3,
+        )
+        .await;
+        assert_eq!(response["error"]["code"], "INVALID_ARGUMENT", "{response}");
+        assert_eq!(primitive.interactions().len(), before);
+    }
+}
+
 #[tokio::test]
 async fn i8_vis_g10_view_resolves_exactly_one_source_and_publishes_truthful_image_format() {
     let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
@@ -1120,7 +1240,7 @@ fn i8_vis_coordinate_input_holds_its_target_not_the_whole_scene() {
         node: runtime::target_at(&observed.nodes, 1100, 300),
     };
     let tap = |fresh: &VisualHierarchySnapshot| {
-        runtime::verify_coordinate_scene(fresh, &observed.proof, "tap", 1100, 300, Some(&target))
+        runtime::verify_coordinate_scene(fresh, &observed.proof, Some((1100, 300)), Some(&target))
     };
 
     // A rotating banner elsewhere changes the scene but not what the tap reaches.
@@ -1174,24 +1294,17 @@ fn i8_vis_coordinate_input_holds_its_target_not_the_whole_scene() {
         ..target.clone()
     };
     assert_eq!(
-        runtime::verify_coordinate_scene(
-            &renamed,
-            &observed.proof,
-            "swipe",
-            1100,
-            300,
-            Some(&swipe)
-        ),
+        runtime::verify_coordinate_scene(&renamed, &observed.proof, None, Some(&swipe)),
         Ok(())
     );
 
     // An observation without nodes saw only the whole scene, so the whole scene is held.
     assert_eq!(
-        runtime::verify_coordinate_scene(&observed, &observed.proof, "tap", 1100, 300, None),
+        runtime::verify_coordinate_scene(&observed, &observed.proof, Some((1100, 300)), None),
         Ok(())
     );
     assert_eq!(
-        runtime::verify_coordinate_scene(&rotated, &observed.proof, "tap", 1100, 300, None)
+        runtime::verify_coordinate_scene(&rotated, &observed.proof, Some((1100, 300)), None)
             .unwrap_err()
             .reason,
         runtime::STALE_SCENE
@@ -1588,29 +1701,26 @@ async fn i8_vis_second_screen_references_are_only_used_on_the_second_screen() {
             sent.as_slice(),
             [
                 // The middle of the node's bounds.
-                runtime::SecondScreenRequest::Tap {
+                runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
                         task_id: 5
                     },
-                    x: 200,
-                    y: 230
+                    input: runtime::ScreenInput::Tap { x: 200, y: 230 }
                 },
-                runtime::SecondScreenRequest::LongPress {
+                runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
                         task_id: 5
                     },
-                    x: 110,
-                    y: 210
+                    input: runtime::ScreenInput::LongPress { x: 110, y: 210 }
                 },
-                runtime::SecondScreenRequest::Key {
+                runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
                         task_id: 5
                     },
-                    key_code: 4,
-                    ..
+                    input: runtime::ScreenInput::Key { key_code: 4, .. }
                 },
                 runtime::SecondScreenRequest::Text {
                     place: runtime::SecondScreenPlace {
@@ -1624,6 +1734,114 @@ async fn i8_vis_second_screen_references_are_only_used_on_the_second_screen() {
         ),
         "{sent:?}"
     );
+}
+
+#[tokio::test]
+async fn i8_vis_controls_that_cannot_be_read_are_not_taken_for_a_changed_screen() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Unavailable);
+    let mut id = 900;
+    for screen in ["main", "second"] {
+        let mut observe = second_screen_observe();
+        observe["input"]["screen"] = screen.into();
+        id += 1;
+        let readable = submit(&core, id, observe.clone(), NOW_MS + id).await;
+        for (busy, token, reason, advice) in [
+            (
+                true,
+                "SCREEN_READER_BUSY",
+                "another program uses Android's only screen reader",
+                "Ask the user to close that program",
+            ),
+            (
+                false,
+                "IO_ERROR",
+                "the controls of the screen could not be read",
+                "Observe again",
+            ),
+        ] {
+            primitive.state.lock().unwrap().controls_unread = Some(busy);
+            id += 1;
+            let unread = submit(&core, id, observe.clone(), NOW_MS + id).await;
+            let result = &unread["result"];
+            assert_eq!(result["nodes_unavailable_reason"], token, "{unread}");
+            assert_eq!(result["interact"]["coordinate"], false, "{unread}");
+            assert!(result["image_ref"].is_string(), "{unread}");
+            let notice = result["notice"].as_str().unwrap();
+            assert!(notice.contains(advice), "{notice}");
+
+            let tap = |observed: &serde_json::Value| {
+                interact(serde_json::json!({
+                    "operation": "tap", "target": "coordinate", "x": 110, "y": 210,
+                    "observation_id": observed["result"]["observation_id"]
+                }))
+            };
+            id += 1;
+            let refused = submit(&core, id, tap(&unread), NOW_MS + id).await;
+            assert_eq!(
+                refused["error"]["code"], "CAPABILITY_UNAVAILABLE",
+                "{refused}"
+            );
+            assert_eq!(
+                refused["error"]["details"]["reason"],
+                "the controls of the screen could not be read",
+                "{screen}: {refused}"
+            );
+            // The check before the tap cannot read the screen either.
+            if screen == "second" {
+                id += 1;
+                let refused = submit(&core, id, tap(&readable), NOW_MS + id).await;
+                assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
+            }
+            primitive.state.lock().unwrap().controls_unread = None;
+        }
+    }
+    assert!(primitive.interactions().is_empty());
+    assert_eq!(second_screen_inputs(&primitive), 0);
+}
+
+/// Another program's screen reader disconnects the App's accessibility service while it is held.
+#[tokio::test]
+async fn i8_vis_a_suspended_accessibility_service_is_waited_for_and_then_named() {
+    let mut suspended = capability(CapabilityState::Unavailable, CapabilityState::Unavailable);
+    suspended.grants.visual_accessibility.reason = Some("SERVICE_SUSPENDED".to_owned());
+    let capabilities = FakeCapabilities::new(suspended.clone());
+    let (core, primitive) = core_on(capabilities.clone());
+    let mut observe = second_screen_observe();
+    observe["input"]["screen"] = "main".into();
+    let busy = submit(&core, 950, observe.clone(), NOW_MS).await;
+    let result = &busy["result"];
+    assert_eq!(
+        result["nodes_unavailable_reason"], "SCREEN_READER_BUSY",
+        "{busy}"
+    );
+    assert_eq!(result["interact"]["coordinate"], false, "{busy}");
+    let notice = result["notice"].as_str().unwrap();
+    assert!(
+        notice.contains("Ask the user to close that program"),
+        "{notice}"
+    );
+
+    let tap = interact(serde_json::json!({
+        "operation": "tap", "target": "coordinate", "x": 110, "y": 210,
+        "observation_id": result["observation_id"]
+    }));
+    let refused = submit(&core, 951, tap, NOW_MS + 1).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "another program uses Android's only screen reader",
+        "{refused}"
+    );
+    assert!(primitive.interactions().is_empty());
+
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        capabilities.set(capability(
+            CapabilityState::Unavailable,
+            CapabilityState::Available,
+        ));
+    };
+    let (seen, ()) = tokio::join!(submit(&core, 952, observe, NOW_MS + 2), release);
+    assert!(seen["result"]["nodes"].is_array(), "{seen}");
+    assert_eq!(seen["result"]["interact"]["coordinate"], true, "{seen}");
 }
 
 #[tokio::test]
@@ -1935,6 +2153,33 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
     assert_eq!(host.main_screen_notices().len(), 2);
 }
 
+#[test]
+fn i8_vis_stop_ends_a_gesture_that_is_under_way() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let swipe = runtime.block_on(async {
+        let observed = submit_as(&core, Some("a"), 527, observe_payload(), NOW_MS).await;
+        interact(serde_json::json!({
+            "operation": "swipe", "observation_id": observed["result"]["observation_id"],
+            "from_x": 10, "from_y": 20, "to_x": 10, "to_y": 40, "duration_ms": 9000,
+        }))
+    });
+    primitive.state.lock().unwrap().endless_interaction = true;
+    let stopped = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            runtime::stop_main_screen_agent(&core).unwrap();
+        });
+        runtime.block_on(submit_as(&core, Some("a"), 528, swipe, NOW_MS + 1))
+    });
+    assert_eq!(stopped["error"]["code"], "PERMISSION_DENIED", "{stopped}");
+    assert_eq!(
+        stopped["error"]["details"]["reason"],
+        "stopped by the user on the phone"
+    );
+    assert!(primitive.interactions().is_empty());
+}
+
 #[tokio::test]
 async fn i8_vis_an_agent_nobody_can_watch_is_told_once_how_the_user_stops_it() {
     for (notice_shown, expected) in [(true, "终止对话"), (false, "notifications are off")] {
@@ -2107,7 +2352,10 @@ async fn i8_vis_second_screen_follows_a_node_that_moved_but_not_one_that_became_
     assert_eq!(moved["outcome"], "success", "{moved}");
     assert!(matches!(
         primitive.state.lock().unwrap().second_screen.last(),
-        Some(runtime::SecondScreenRequest::Tap { x: 200, y: 830, .. })
+        Some(runtime::SecondScreenRequest::Input {
+            input: runtime::ScreenInput::Tap { x: 200, y: 830 },
+            ..
+        })
     ));
 }
 
@@ -2232,11 +2480,22 @@ async fn i8_vis_a_list_is_read_to_its_end_in_one_call() {
             .second_screen
             .iter()
             .rev()
-            .find(|request| { matches!(request, runtime::SecondScreenRequest::Swipe { .. }) }),
-        Some(runtime::SecondScreenRequest::Swipe {
-            from_x: 540,
-            from_y: 850,
-            to_y: 350,
+            .find(|request| {
+                matches!(
+                    request,
+                    runtime::SecondScreenRequest::Input {
+                        input: runtime::ScreenInput::Swipe { .. },
+                        ..
+                    }
+                )
+            }),
+        Some(runtime::SecondScreenRequest::Input {
+            input: runtime::ScreenInput::Swipe {
+                from_x: 540,
+                from_y: 850,
+                to_y: 350,
+                ..
+            },
             ..
         })
     ));
@@ -2368,7 +2627,10 @@ async fn i8_vis_a_step_names_a_control_by_its_label_even_one_that_appears_later(
             .iter()
             .any(|request| matches!(
                 request,
-                runtime::SecondScreenRequest::LongPress { x: 450, y: 250, .. }
+                runtime::SecondScreenRequest::Input {
+                    input: runtime::ScreenInput::LongPress { x: 450, y: 250 },
+                    ..
+                }
             ))
     );
 

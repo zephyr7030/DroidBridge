@@ -53,7 +53,9 @@ object CapabilityRows {
         val shizuku = snapshot.grant("shizuku.shell")
         val accessibility = snapshot.grant("visual.accessibility")
         val visualProviders = sufficient(shizuku, accessibility)
-        if (visualProviders.state != AvailabilityState.Available) {
+        if (visualProviders.state != AvailabilityState.Available && accessibility.reason == "SERVICE_SUSPENDED") {
+            add(CapabilityRow(CapabilityRowKey.Accessibility, CapabilityRowState.InUse))
+        } else if (visualProviders.state != AvailabilityState.Available) {
             val row = accessRow(CapabilityRowKey.Accessibility, visualProviders, CapabilityAction.OpenSettings)
             // Shizuku may still settle whether this service is needed; that it is off is already known.
             add(if (accessibility.state == AvailabilityState.Unavailable) row.copy(action = CapabilityAction.OpenSettings) else row)

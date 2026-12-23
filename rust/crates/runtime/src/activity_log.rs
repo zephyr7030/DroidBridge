@@ -93,17 +93,19 @@ impl ActivityLog {
         }
     }
 
-    /// The newest first.
+    /// The newest first, by when they began: a call is recorded as it ends.
     pub(crate) fn recent(&self) -> Result<Vec<Activity>, DomainError> {
         let _lines = self.lines();
         let kept = self.read().map_err(|error| failed(&error))?;
         // A line cut short by a power loss is no call.
-        Ok(kept
+        let mut recent: Vec<Activity> = kept
             .iter()
             .rev()
             .filter_map(|line| serde_json::from_str(line).ok())
             .take(KEPT)
-            .collect())
+            .collect();
+        recent.sort_by_key(|activity| std::cmp::Reverse(activity.at_epoch_ms));
+        Ok(recent)
     }
 
     pub fn clear(&self) -> Result<(), DomainError> {
@@ -212,6 +214,11 @@ mod tests {
         assert_eq!(log.recent().unwrap(), []);
         drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.after"));
         assert_eq!(log.recent().unwrap().len(), 1);
+
+        let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
+        long.activity.at_epoch_ms = 1;
+        drop(long);
+        assert_eq!(log.recent().unwrap()[1].operation, "tool.long");
         fs::remove_dir_all(&base).unwrap();
     }
 }

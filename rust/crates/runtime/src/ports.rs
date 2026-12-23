@@ -231,9 +231,28 @@ struct LocalExecutionClaimInner {
 #[derive(Default)]
 struct LocalExecutionClaimState {
     cancel_requested: bool,
+    stopped_by_user: bool,
     publication_committed: bool,
     finished: bool,
     cleanup_verified: bool,
+}
+
+impl LocalExecutionClaimState {
+    fn may_go_on(&self) -> Result<(), DomainError> {
+        if self.stopped_by_user {
+            Err(DomainError::new(
+                contract::ErrorCode::PermissionDenied,
+                crate::user_stop::STOPPED,
+            ))
+        } else if self.cancel_requested {
+            Err(DomainError::new(
+                contract::ErrorCode::Cancelled,
+                "execution was cancelled",
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -385,13 +404,13 @@ impl LocalExecutionClaim {
                 "claim state lock failed",
             )
         })?;
-        if state.cancel_requested {
-            Err(DomainError::new(
-                contract::ErrorCode::Cancelled,
-                "execution was cancelled",
-            ))
-        } else {
-            Ok(())
+        state.may_go_on()
+    }
+
+    /// Ends the execution at its next checkpoint, as the user's Stop rather than a cancellation.
+    pub(crate) fn stop_by_user(&self) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.stopped_by_user = true;
         }
     }
 
@@ -405,12 +424,7 @@ impl LocalExecutionClaim {
                 "claim state lock failed",
             )
         })?;
-        if state.cancel_requested {
-            return Err(DomainError::new(
-                contract::ErrorCode::Cancelled,
-                "execution was cancelled",
-            ));
-        }
+        state.may_go_on()?;
         let result = publication()?;
         state.publication_committed = true;
         Ok(result)

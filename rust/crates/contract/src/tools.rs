@@ -12,6 +12,9 @@ fn d10() -> u32 {
 fn d50() -> u32 {
     50
 }
+fn d500ms() -> u64 {
+    500
+}
 fn d64() -> u8 {
     64
 }
@@ -1347,9 +1350,23 @@ pub enum VisualInteractInput {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         observe: bool,
     },
+    #[serde(rename = "multi_tap")]
+    MultiTap {
+        #[serde(flatten)]
+        target: PointTarget,
+        /// How many taps follow each other quickly: 2 is a double tap.
+        #[schemars(range(min = 2, max = 20))]
+        count: u32,
+        /// Lease taken with `visual.lease`; required while a lease is held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
+    },
     #[serde(rename = "swipe")]
     Swipe {
-        /// Identifier from the observation used to choose the swipe coordinates.
+        /// Identifier from the observation used to choose the coordinates.
         observation_id: UuidV4,
         /// Horizontal coordinate in native display pixels.
         from_x: u32,
@@ -1359,8 +1376,76 @@ pub enum VisualInteractInput {
         to_x: u32,
         /// Vertical coordinate in native display pixels.
         to_y: u32,
+        /// How long the finger moves. A drag first holds still until the item is picked up, which is not counted.
         #[serde(default = "d300")]
         #[schemars(range(min = 1, max = 10000))]
+        duration_ms: u64,
+        /// Lease taken with `visual.lease`; required while a lease is held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
+    },
+    #[serde(rename = "drag")]
+    Drag {
+        /// Identifier from the observation used to choose the coordinates.
+        observation_id: UuidV4,
+        /// Horizontal coordinate in native display pixels.
+        from_x: u32,
+        /// Vertical coordinate in native display pixels.
+        from_y: u32,
+        /// Horizontal coordinate in native display pixels.
+        to_x: u32,
+        /// Vertical coordinate in native display pixels.
+        to_y: u32,
+        /// How long the finger moves. A drag first holds still until the item is picked up, which is not counted.
+        #[serde(default = "d300")]
+        #[schemars(range(min = 1, max = 10000))]
+        duration_ms: u64,
+        /// Lease taken with `visual.lease`; required while a lease is held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
+    },
+    #[serde(rename = "pinch")]
+    Pinch {
+        /// Identifier from the observation used to choose the coordinates.
+        observation_id: UuidV4,
+        /// Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.
+        x: u32,
+        /// Vertical centre between the two fingers.
+        y: u32,
+        /// Above 1 spreads two fingers to zoom in, below 1 brings them together to zoom out. The app decides how far it follows, so look at the result and repeat if needed.
+        #[schemars(range(min = 0.2, max = 5.0))]
+        scale: f64,
+        /// How long the fingers move.
+        #[serde(default = "d500ms")]
+        #[schemars(range(min = 100, max = 10000))]
+        duration_ms: u64,
+        /// Lease taken with `visual.lease`; required while a lease is held.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lease_id: Option<UuidV4>,
+        /// Return the screen's controls as they are after this input, in `observation`, so no separate observe is needed. It brings no screenshot.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        observe: bool,
+    },
+    #[serde(rename = "rotate")]
+    Rotate {
+        /// Identifier from the observation used to choose the coordinates.
+        observation_id: UuidV4,
+        /// Horizontal centre between the two fingers, such as the middle of the map or picture; not near an edge of the screen.
+        x: u32,
+        /// Vertical centre between the two fingers.
+        y: u32,
+        /// How far two fingers turn around the centre: positive is clockwise.
+        #[schemars(range(min = -360, max = 360))]
+        degrees: i32,
+        /// How long the fingers move.
+        #[serde(default = "d500ms")]
+        #[schemars(range(min = 100, max = 10000))]
         duration_ms: u64,
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1438,10 +1523,34 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         .and_then(Value::as_array_mut)
         .expect("visual interaction schema is a oneOf");
     let mut flat: Vec<Value> = Vec::with_capacity(alternatives.len());
-    let mut by_target: Vec<(Value, usize)> = Vec::new();
+    let mut add = |candidate: Value, operation: Value| {
+        let shape = |alternative: &Value| {
+            let mut shape = alternative.clone();
+            shape["properties"]
+                .as_object_mut()
+                .expect("alternative properties")
+                .remove("operation");
+            shape
+        };
+        match flat
+            .iter_mut()
+            .find(|known| shape(known) == shape(&candidate))
+        {
+            Some(known) => known["properties"]["operation"]["enum"]
+                .as_array_mut()
+                .expect("operation enum")
+                .push(operation),
+            None => flat.push(candidate),
+        }
+    };
+    let only = |operation: &Value| json!({"type": "string", "enum": [operation]});
     for alternative in alternatives.drain(..) {
         if alternative.get("oneOf").is_none() {
-            flat.push(alternative);
+            let mut alternative = alternative;
+            let operation = alternative["properties"]["operation"]["const"].clone();
+            assert!(operation.is_string(), "operation has no constant");
+            alternative["properties"]["operation"] = only(&operation);
+            add(alternative, operation);
             continue;
         }
         let parent = object(
@@ -1464,9 +1573,8 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
             .expect("operation constant");
         for target in parent["oneOf"].as_array().expect("nested target union") {
             let child = object(target, &["type", "properties", "required"], "point target");
-            let target_value = child["properties"]["target"]["const"].clone();
             assert!(
-                target_value.is_string(),
+                child["properties"]["target"]["const"].is_string(),
                 "point target has no target constant"
             );
             let mut properties = parent_properties.clone();
@@ -1476,10 +1584,7 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
                     "target property {name} overlaps its operation's own property"
                 );
             }
-            properties.insert(
-                "operation".to_owned(),
-                json!({"type": "string", "enum": [operation.clone()]}),
-            );
+            properties.insert("operation".to_owned(), only(&operation));
             let mut required = names(parent, "operation");
             required.extend(names(child, "point target"));
             let candidate = json!({
@@ -1488,31 +1593,7 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
                 "additionalProperties": false,
                 "required": required,
             });
-            match by_target.iter().find(|(known, _)| *known == target_value) {
-                Some(&(_, index)) => {
-                    let shape = |alternative: &Value| {
-                        let mut shape = alternative.clone();
-                        shape["properties"]
-                            .as_object_mut()
-                            .expect("alternative properties")
-                            .remove("operation");
-                        shape
-                    };
-                    assert_eq!(
-                        shape(&flat[index]),
-                        shape(&candidate),
-                        "operations sharing target {target_value} differ beyond their operation"
-                    );
-                    flat[index]["properties"]["operation"]["enum"]
-                        .as_array_mut()
-                        .expect("operation enum")
-                        .push(operation.clone());
-                }
-                None => {
-                    by_target.push((target_value, flat.len()));
-                    flat.push(candidate);
-                }
-            }
+            add(candidate, operation.clone());
         }
     }
     *alternatives = flat;
@@ -1607,7 +1688,11 @@ impl VisualInteractInput {
         match self {
             Self::Tap { lease_id, .. }
             | Self::LongPress { lease_id, .. }
+            | Self::MultiTap { lease_id, .. }
             | Self::Swipe { lease_id, .. }
+            | Self::Drag { lease_id, .. }
+            | Self::Pinch { lease_id, .. }
+            | Self::Rotate { lease_id, .. }
             | Self::Text { lease_id, .. }
             | Self::Key { lease_id, .. } => lease_id.as_ref(),
         }
@@ -1618,7 +1703,11 @@ impl VisualInteractInput {
         match self {
             Self::Tap { observe, .. }
             | Self::LongPress { observe, .. }
+            | Self::MultiTap { observe, .. }
             | Self::Swipe { observe, .. }
+            | Self::Drag { observe, .. }
+            | Self::Pinch { observe, .. }
+            | Self::Rotate { observe, .. }
             | Self::Text { observe, .. }
             | Self::Key { observe, .. } => *observe,
         }
@@ -1644,6 +1733,15 @@ enum VisualInteractWire {
         #[serde(default)]
         observe: bool,
     },
+    #[serde(rename = "multi_tap")]
+    MultiTap {
+        #[serde(flatten)]
+        target: PointTarget,
+        count: u32,
+        lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
+    },
     #[serde(rename = "swipe")]
     Swipe {
         observation_id: UuidV4,
@@ -1652,6 +1750,43 @@ enum VisualInteractWire {
         to_x: u32,
         to_y: u32,
         #[serde(default = "d300")]
+        duration_ms: u64,
+        lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
+    },
+    #[serde(rename = "drag")]
+    Drag {
+        observation_id: UuidV4,
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        #[serde(default = "d300")]
+        duration_ms: u64,
+        lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
+    },
+    #[serde(rename = "pinch")]
+    Pinch {
+        observation_id: UuidV4,
+        x: u32,
+        y: u32,
+        scale: f64,
+        #[serde(default = "d500ms")]
+        duration_ms: u64,
+        lease_id: Option<UuidV4>,
+        #[serde(default)]
+        observe: bool,
+    },
+    #[serde(rename = "rotate")]
+    Rotate {
+        observation_id: UuidV4,
+        x: u32,
+        y: u32,
+        degrees: i32,
+        #[serde(default = "d500ms")]
         duration_ms: u64,
         lease_id: Option<UuidV4>,
         #[serde(default)]
@@ -1699,6 +1834,17 @@ impl From<VisualInteractWire> for VisualInteractInput {
                 lease_id,
                 observe,
             },
+            VisualInteractWire::MultiTap {
+                target,
+                count,
+                lease_id,
+                observe,
+            } => Self::MultiTap {
+                target,
+                count,
+                lease_id,
+                observe,
+            },
             VisualInteractWire::Swipe {
                 observation_id,
                 from_x,
@@ -1714,6 +1860,59 @@ impl From<VisualInteractWire> for VisualInteractInput {
                 from_y,
                 to_x,
                 to_y,
+                duration_ms,
+                lease_id,
+                observe,
+            },
+            VisualInteractWire::Drag {
+                observation_id,
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                duration_ms,
+                lease_id,
+                observe,
+            } => Self::Drag {
+                observation_id,
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                duration_ms,
+                lease_id,
+                observe,
+            },
+            VisualInteractWire::Pinch {
+                observation_id,
+                x,
+                y,
+                scale,
+                duration_ms,
+                lease_id,
+                observe,
+            } => Self::Pinch {
+                observation_id,
+                x,
+                y,
+                scale,
+                duration_ms,
+                lease_id,
+                observe,
+            },
+            VisualInteractWire::Rotate {
+                observation_id,
+                x,
+                y,
+                degrees,
+                duration_ms,
+                lease_id,
+                observe,
+            } => Self::Rotate {
+                observation_id,
+                x,
+                y,
+                degrees,
                 duration_ms,
                 lease_id,
                 observe,
@@ -1751,6 +1950,24 @@ impl From<VisualInteractWire> for VisualInteractInput {
 impl<'de> Deserialize<'de> for VisualInteractInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = serde_json::Value::deserialize(deserializer)?;
+        // What a tap is given to aim with says which kind of target it is.
+        if matches!(
+            value.get("operation").and_then(serde_json::Value::as_str),
+            Some("tap" | "long_press" | "multi_tap")
+        ) && let Some(object) = value.as_object_mut()
+            && !object.contains_key("target")
+        {
+            let target = if object.contains_key("node_ref") {
+                "node"
+            } else if object.contains_key("observation_id") {
+                "coordinate"
+            } else {
+                return Err(de::Error::custom(
+                    "give node_ref, or observation_id with x and y",
+                ));
+            };
+            object.insert("target".to_owned(), target.into());
+        }
         // A node reference carries its observation, so naming that one again says nothing else.
         if value.get("target").and_then(serde_json::Value::as_str) == Some("node")
             && let (Some(node), Some(observation)) = (
@@ -1763,6 +1980,15 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
             && let Some(object) = value.as_object_mut()
         {
             object.remove("observation_id");
+        }
+        // These are always aimed at coordinates, so saying it as a tap does says nothing else.
+        if matches!(
+            value.get("operation").and_then(serde_json::Value::as_str),
+            Some("swipe" | "drag" | "pinch" | "rotate")
+        ) && value.get("target").and_then(serde_json::Value::as_str) == Some("coordinate")
+            && let Some(object) = value.as_object_mut()
+        {
+            object.remove("target");
         }
         let object = value
             .as_object()
@@ -1787,7 +2013,48 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                     _ => return Err(de::Error::custom("unknown visual interaction target")),
                 }
             }
-            "swipe" => &[
+            "multi_tap" => match object.get("target").and_then(serde_json::Value::as_str) {
+                Some("node") => &[
+                    "operation",
+                    "target",
+                    "node_ref",
+                    "count",
+                    "lease_id",
+                    "observe",
+                ],
+                Some("coordinate") => &[
+                    "operation",
+                    "target",
+                    "observation_id",
+                    "x",
+                    "y",
+                    "count",
+                    "lease_id",
+                    "observe",
+                ],
+                _ => return Err(de::Error::custom("unknown visual interaction target")),
+            },
+            "pinch" => &[
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "scale",
+                "duration_ms",
+                "lease_id",
+                "observe",
+            ],
+            "rotate" => &[
+                "operation",
+                "observation_id",
+                "x",
+                "y",
+                "degrees",
+                "duration_ms",
+                "lease_id",
+                "observe",
+            ],
+            "swipe" | "drag" => &[
                 "operation",
                 "observation_id",
                 "from_x",
@@ -1855,8 +2122,8 @@ pub struct VisualInteractResult {
 }
 
 pub const VISUAL_SEQUENCE_STEPS: usize = 30;
-string_enum!(VisualStepOperation{Tap=>"tap",LongPress=>"long_press",Swipe=>"swipe",Text=>"text",Key=>"key"});
-/// One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; swipe needs `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.
+string_enum!(VisualStepOperation{Tap=>"tap",LongPress=>"long_press",MultiTap=>"multi_tap",Swipe=>"swipe",Drag=>"drag",Pinch=>"pinch",Rotate=>"rotate",Text=>"text",Key=>"key"});
+/// One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; multi_tap needs `count` and one of the last two; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields, rename = "VisualSequenceStep")]
 #[allow(dead_code)]
@@ -1883,9 +2150,18 @@ struct VisualSequenceStepSchema {
     to_x: Option<u32>,
     #[schemars(default)]
     to_y: Option<u32>,
-    /// Swipe only; 300 when left out.
+    /// How long the fingers move: 300 for swipe and drag, 500 for pinch and rotate when left out.
     #[schemars(default, range(min = 1, max = 10000))]
     duration_ms: Option<u64>,
+    /// multi_tap only: 2 is a double tap.
+    #[schemars(default, range(min = 2, max = 20))]
+    count: Option<u32>,
+    /// pinch only: above 1 zooms in, below 1 out.
+    #[schemars(default, range(min = 0.2, max = 5.0))]
+    scale: Option<f64>,
+    /// rotate only: positive is clockwise.
+    #[schemars(default, range(min = -360, max = 360))]
+    degrees: Option<i32>,
     /// Text to enter. On the second screen it replaces what the editor holds.
     #[schemars(default)]
     text: Option<String>,
@@ -1937,7 +2213,7 @@ fn sequence_steps<'de, D: Deserializer<'de>>(
     if !(1..=VISUAL_SEQUENCE_STEPS).contains(&steps.len()) {
         return Err(de::Error::custom("a sequence has 1 to 30 steps"));
     }
-    let decode = |mut step: Map<String, Value>| {
+    let decode = |step: Map<String, Value>| {
         if step.contains_key("lease_id") || step.contains_key("observe") {
             return Err("lease_id and observe belong to the sequence".to_owned());
         }
@@ -1951,18 +2227,6 @@ fn sequence_steps<'de, D: Deserializer<'de>>(
                 return Err("a label has 1 to 1024 bytes".to_owned());
             }
             return Ok(VisualSequenceStep::Label(step));
-        }
-        let points = matches!(
-            step.get("operation").and_then(Value::as_str),
-            Some("tap" | "long_press")
-        );
-        if points && !step.contains_key("target") {
-            let target = if step.contains_key("node_ref") {
-                "node"
-            } else {
-                "coordinate"
-            };
-            step.insert("target".to_owned(), target.into());
         }
         serde_json::from_value(Value::Object(step))
             .map(VisualSequenceStep::Interact)

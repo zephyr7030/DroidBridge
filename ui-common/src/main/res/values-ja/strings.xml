@@ -59,7 +59,7 @@
     <string name="agent_connection_title">エージェント接続</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
     <string name="agent_name_remote">リモート接続</string>
-    <string name="agent_remote_access">リモート接続（Claude、Gemini、Antigravity など）</string>
+    <string name="agent_remote_access">リモート接続（Gemini、Claude、Antigravity など）</string>
     <string name="automation_actions">ステップ</string>
     <string name="automation_edit_title">自動化を編集</string>
     <string name="automation_history">実行履歴</string>
@@ -260,6 +260,7 @@
     <string name="state_confirmed">確認済み</string>
     <string name="state_conflict">競合</string>
     <string name="state_error">エラー</string>
+    <string name="state_in_use">他のプログラムが使用中</string>
     <string name="state_keep_alive_waiting">エージェント接続をオンにすると有効になります</string>
     <string name="state_kept_by_module">Root モジュールによってバックグラウンドで維持されています</string>
     <string name="state_keep_alive_off">オフ：停止後に Shizuku が DroidBridge を再起動しません</string>

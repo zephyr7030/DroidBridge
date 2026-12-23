@@ -6,9 +6,10 @@ use super::{
     ClearMainScreen, INPUT_SETTLE, SEQUENCE_BUDGET, SecondScreenPlace, VISUAL_MAX_NODES,
     VisualExecutionEnvelope, VisualHierarchySnapshot, VisualInteractionRequest,
     VisualObservationCache, VisualPrimitivePort, VisualTarget, executor_is_current,
-    expected_package, internal_visual_lock, lease_guidance, main_scene, main_screen_stops,
-    second_screen, second_screen_guidance, verified_failure, verify_foreground_package, visible,
+    expected_package, internal_visual_lock, lease_guidance, main_scene, second_screen,
+    second_screen_guidance, verified_failure, verify_foreground_package, visible,
 };
+use crate::ScreenInput;
 use crate::{AdmittedExecution, CapabilityPort, ExecutionFailure, LocalExecutionClaim};
 use contract::{
     ErrorCode, NodeBounds, ReadDirection, ReadListEnd, VisualNode, VisualReadListInput,
@@ -162,13 +163,28 @@ impl ListText {
             .copied()
             .filter(|shift| shift.abs() > TOLERANCE)
             .max_by_key(|shift| supporters(*shift));
+        // A header that stays in place does not tell that the page stayed when most of what stood
+        // below it gave way to other texts.
+        let replaced = shown
+            .iter()
+            .filter(|now| {
+                self.last.iter().all(|last| last.text != now.text)
+                    && self
+                        .last
+                        .iter()
+                        .any(|last| overlap(&last.bounds, &now.bounds))
+            })
+            .count();
+        let stayed = supporters(0) > 0 && supporters(0) >= replaced;
         // Headers that stay in place may outnumber the few texts two screens share. On a page that
         // did not move, nothing but a single stray text has moved.
         match moved {
-            Some(shift) if supporters(shift) >= 2 || supporters(shift) >= supporters(0) => {
+            Some(shift)
+                if !stayed || supporters(shift) >= 2 || supporters(shift) >= supporters(0) =>
+            {
                 Some(shift)
             }
-            _ => (supporters(0) > 0).then_some(0),
+            _ => stayed.then_some(0),
         }
     }
 
@@ -302,7 +318,6 @@ struct Reading<'a, C, P> {
     envelope: &'a VisualExecutionEnvelope,
     input: &'a VisualReadListInput,
     package: String,
-    stops_before: u64,
     started: Instant,
     text: ListText,
     /// The last swipe brought nothing new.
@@ -335,7 +350,6 @@ pub(super) async fn execute<C: CapabilityPort, P: VisualPrimitivePort>(
         envelope,
         input,
         package: package.unwrap_or_default(),
-        stops_before: main_screen_stops(observations)?,
         started: Instant::now(),
         text: ListText::new(input.direction),
         at_end: false,
@@ -387,12 +401,6 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
     fn turn(&mut self) -> Result<Option<ReadListEnd>, ExecutionFailure> {
         self.claim.checkpoint().map_err(verified_failure)?;
         let second_screen = self.envelope.second_screen;
-        if !second_screen && main_screen_stops(self.observations)? != self.stops_before {
-            return Err(verified_failure(DomainError::new(
-                ErrorCode::PermissionDenied,
-                crate::user_stop::STOPPED,
-            )));
-        }
         let current = self.capabilities.current().map_err(verified_failure)?;
         if !executor_is_current(&current, self.execution, self.envelope.route()) {
             return Err(verified_failure(DomainError::new(
@@ -485,12 +493,13 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
                 self.execution,
                 VisualInteractionRequest::Coordinate {
                     observation_id: self.input.observation_id.clone(),
-                    operation: "swipe".to_owned(),
-                    from_x: x,
-                    from_y,
-                    to_x: Some(x),
-                    to_y: Some(to_y),
-                    duration_ms: Some(SWIPE_MS),
+                    input: ScreenInput::Swipe {
+                        from_x: x,
+                        from_y,
+                        to_x: x,
+                        to_y,
+                        duration_ms: SWIPE_MS,
+                    },
                     display: scene.display,
                     proof: scene.proof,
                     target: Some(VisualTarget {
@@ -587,6 +596,18 @@ mod tests {
         text.add(AREA, &without_header(20..30, 2000));
         assert_eq!(text.unjoined_pages, [2]);
         assert_eq!(rows(&text.lines).len(), 20);
+
+        // Neither does a header that stays hide that every row below it is another one.
+        for first in [10, 20] {
+            let mut text = ListText::new(ReadDirection::Down);
+            text.add(AREA, &screen(0..10, 0));
+            assert!(text.add(AREA, &screen(first..first + 10, first * 100)));
+            assert_eq!(text.unjoined_pages, [2]);
+            assert_eq!(rows(&text.lines).len(), 20);
+            let headers = text.lines.iter().filter(|line| line.text == "Header");
+            assert_eq!(headers.count(), 1);
+            assert!(!text.add(AREA, &screen(first..first + 10, first * 100)));
+        }
 
         let mut changed = without_header(20..30, 2000);
         changed[0].text = Some("Row 20, seen".to_owned());

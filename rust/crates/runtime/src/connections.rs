@@ -189,9 +189,7 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
     }
 
     fn stop_controls(&self) -> Value {
-        self.stop_controls
-            .read()
-            .map_or_else(|_| failure("IO_ERROR"), stop_reply)
+        stop_reply(self.stop_choice())
     }
 
     fn stop_controls_set(&self, choice: StopChoice) -> Value {
@@ -1338,12 +1336,15 @@ mod tests {
         );
 
         std::fs::write(base.join("stop_controls.json"), "{").unwrap();
+        assert_eq!(connections.run("stop_controls", json!({})), both);
+        let unwritten = base.join(".stop_controls.json.tmp");
+        std::fs::create_dir(&unwritten).unwrap();
+        let off = json!({"button": false, "volume_keys": false});
         assert_eq!(
-            connections.run("stop_controls", json!({}))["error"],
+            connections.run("stop_controls_set", off)["error"],
             "IO_ERROR"
         );
-        let choice = connections.stop_choice();
-        assert!(choice.button && choice.volume_keys);
+        assert_eq!(connections.run("stop_controls", json!({})), both);
     }
 
     #[test]

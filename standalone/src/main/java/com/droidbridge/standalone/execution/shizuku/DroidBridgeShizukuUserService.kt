@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import androidx.annotation.Keep
+import com.droidbridge.secondscreen.MainScreenInput
 import com.droidbridge.secondscreen.SecondScreenHost
 import com.droidbridge.secondscreen.SecondScreenReply
 import java.io.DataOutputStream
@@ -51,13 +52,14 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         val timeout: ScheduledFuture<*>,
     )
 
-    private data class FsKey(val token: IBinder, val executionId: String)
+    private data class CallKey(val token: IBinder, val executionId: String)
     private data class FsCall(val descriptor: ParcelFileDescriptor?)
 
     private val ownership = ExecutionOwnershipRegistry<IBinder, Long>(ShizukuLaunchPolicy.MAX_GUARDS)
     private val clients = linkedMapOf<IBinder, Client>()
     private val running = ConcurrentHashMap<Long, Running>()
-    private val fsCalls = ConcurrentHashMap<FsKey, FsCall>()
+    private val fsCalls = ConcurrentHashMap<CallKey, FsCall>()
+    private val mainScreenInputs = ConcurrentHashMap<CallKey, MainScreenInput>()
     private val waiters = ThreadPoolExecutor(
         0,
         ShizukuLaunchPolicy.MAX_GUARDS,
@@ -295,6 +297,10 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         val requiredExecutionId = requireNotNull(executionId)
         require(UUID.fromString(requiredExecutionId).toString() == requiredExecutionId)
         val client = synchronized(this) { requireClient(requiredToken, Binder.getCallingUid()) }
+        mainScreenInputs[CallKey(requiredToken, requiredExecutionId)]?.let { input ->
+            input.stop()
+            return true
+        }
         val handle = ownership.ownedHandle(requiredToken, requiredExecutionId) ?: return false
         return ShizukuNativeLauncher.nativeCancel(client.clientId, requiredExecutionId, handle)
     }
@@ -306,7 +312,7 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         descriptor: ParcelFileDescriptor?,
         callback: IShizukuFsCallback?,
     ) {
-        var fsKey: FsKey? = null
+        var fsKey: CallKey? = null
         try {
             val requiredToken = requireNotNull(token)
             val requiredExecutionId = requireNotNull(executionId)
@@ -315,7 +321,7 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
             synchronized(this) { requireClient(requiredToken, callerUid) }
             require(UUID.fromString(requiredExecutionId).toString() == requiredExecutionId)
             val operation = ShizukuFsCodec.decode(requireNotNull(payload))
-            val key = FsKey(requiredToken, requiredExecutionId)
+            val key = CallKey(requiredToken, requiredExecutionId)
             require(fsCalls.putIfAbsent(key, FsCall(descriptor)) == null)
             fsKey = key
             fsExecutor.execute {
@@ -361,6 +367,23 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
                 )
             }
             runCatching { descriptor?.close() }
+        }
+    }
+
+    override fun mainScreenInput(token: IBinder?, executionId: String?, request: String?): String {
+        val key = CallKey(requireNotNull(token), requireNotNull(executionId))
+        val input = MainScreenInput()
+        // Registered while the client is known to be there, so its end also ends the input.
+        synchronized(this) {
+            requireClient(key.token, Binder.getCallingUid())
+            require(mainScreenInputs.putIfAbsent(key, input) == null)
+        }
+        val caller = Binder.clearCallingIdentity()
+        try {
+            return input.execute(Json.parseToJsonElement(requireNotNull(request)).jsonObject).toString()
+        } finally {
+            Binder.restoreCallingIdentity(caller)
+            mainScreenInputs.remove(key)
         }
     }
 
@@ -475,6 +498,7 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
         clients.remove(token)
         runCatching { token.unlinkToDeath(client.deathRecipient, 0) }
         ownership.detach(token)
+        mainScreenInputs.forEach { (key, input) -> if (key.token == token) input.stop() }
         ShizukuNativeLauncher.nativeCloseClient(client.clientId)
         running.entries.removeIf { (_, execution) ->
             if (execution.clientId != client.clientId) return@removeIf false

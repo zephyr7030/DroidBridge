@@ -1,9 +1,10 @@
-//! The root edition's second screen: a process of its own, run from the frontend APK the module
-//! carries, which answers one request at a time (`SecondScreenServer` in `:root-frontend`).
+//! A process that works on a screen for the daemon, run from the frontend APK the module carries. It
+//! answers one request at a time: `SecondScreenServer` or `MainScreenInputServer` in `:root-frontend`.
 
 use contract::ErrorCode;
 use domain::DomainError;
-use runtime::{SecondScreenReply, SecondScreenStep};
+use runtime::{LocalExecutionClaim, SecondScreenReply};
+use serde::Serialize;
 use std::{
     io::{Read, Write},
     os::fd::AsRawFd,
@@ -16,13 +17,16 @@ use std::{
 
 /// Longer than the slowest step, which starts an app and waits for it to appear.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
-/// How long it may take to give borrowed apps back to the main screen.
+/// How often a request that can be cancelled looks whether it was.
+const CANCEL_POLL: Duration = Duration::from_millis(25);
+/// How long it may take to give borrowed apps back to the main screen, or to lift a finger.
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
 const PART_LIMIT: usize = 8 * 1_024 * 1_024;
 
-pub(crate) struct SecondScreenProcess {
+pub(crate) struct ScreenProcess {
     apk: PathBuf,
-    frontend_package: &'static str,
+    main_class: &'static str,
+    arguments: Vec<&'static str>,
     running: Mutex<Option<Running>>,
 }
 
@@ -32,37 +36,44 @@ struct Running {
     answers: ChildStdout,
 }
 
-impl SecondScreenProcess {
-    pub(crate) fn new(apk: PathBuf, frontend_package: &'static str) -> Self {
+impl ScreenProcess {
+    pub(crate) fn new(
+        apk: PathBuf,
+        main_class: &'static str,
+        arguments: Vec<&'static str>,
+    ) -> Self {
         Self {
             apk,
-            frontend_package,
+            main_class,
+            arguments,
             running: Mutex::new(None),
         }
     }
 
+    /// A cancelled `claim` ends the process, which then leaves nothing pressed.
     pub(crate) fn call(
         &self,
-        request: &SecondScreenStep,
+        request: &impl Serialize,
+        claim: Option<&LocalExecutionClaim>,
     ) -> Result<SecondScreenReply, DomainError> {
         let request = serde_json::to_vec(request).map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "second screen request encoding failed",
-            )
+            DomainError::new(ErrorCode::InternalError, "screen request encoding failed")
         })?;
-        let mut running = self
-            .running
-            .lock()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "second screen lock failed"))?;
+        let mut running = self.running.lock().map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "screen process lock failed")
+        })?;
         // It ends by itself once no second screen was used for a while.
         if !running.as_mut().is_some_and(Running::is_alive) {
             *running = Some(self.start()?);
         }
+        // It may have been cancelled while another request had the process.
+        if let Some(claim) = claim {
+            claim.checkpoint()?;
+        }
         let answered = running
             .as_mut()
             .ok_or_else(unanswered)
-            .and_then(|process| process.exchange(&request));
+            .and_then(|process| process.exchange(&request, claim));
         if answered.is_err() {
             // A late answer would be read as the one to the next request.
             *running = None;
@@ -74,8 +85,8 @@ impl SecondScreenProcess {
         let mut child = Command::new("/system/bin/app_process")
             .env("CLASSPATH", &self.apk)
             .arg("/system/bin")
-            .arg("com.droidbridge.root.SecondScreenServer")
-            .arg(self.frontend_package)
+            .arg(self.main_class)
+            .args(&self.arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -96,7 +107,11 @@ impl Running {
         self.child.try_wait().is_ok_and(|status| status.is_none())
     }
 
-    fn exchange(&mut self, request: &[u8]) -> Result<SecondScreenReply, DomainError> {
+    fn exchange(
+        &mut self,
+        request: &[u8],
+        claim: Option<&LocalExecutionClaim>,
+    ) -> Result<SecondScreenReply, DomainError> {
         let deadline = Instant::now() + ANSWER_TIMEOUT;
         let requests = self.requests.as_mut().ok_or_else(unanswered)?;
         let length = u32::try_from(request.len()).map_err(|_| unanswered())?;
@@ -105,44 +120,63 @@ impl Running {
             .and_then(|()| requests.write_all(request))
             .and_then(|()| requests.flush())
             .map_err(|_| unanswered())?;
-        let facts = self.part(deadline)?;
-        let image = self.part(deadline)?;
+        let facts = self.part(deadline, claim)?;
+        let image = self.part(deadline, claim)?;
         Ok(SecondScreenReply {
             facts,
             image: (!image.is_empty()).then_some(image),
         })
     }
 
-    fn part(&mut self, deadline: Instant) -> Result<Vec<u8>, DomainError> {
+    fn part(
+        &mut self,
+        deadline: Instant,
+        claim: Option<&LocalExecutionClaim>,
+    ) -> Result<Vec<u8>, DomainError> {
         let mut length = [0; 4];
-        self.fill(&mut length, deadline)?;
+        self.fill(&mut length, deadline, claim)?;
         let length = u32::from_be_bytes(length) as usize;
         if length > PART_LIMIT {
             return Err(unanswered());
         }
         let mut part = vec![0; length];
-        self.fill(&mut part, deadline)?;
+        self.fill(&mut part, deadline, claim)?;
         Ok(part)
     }
 
-    fn fill(&mut self, mut target: &mut [u8], deadline: Instant) -> Result<(), DomainError> {
+    fn fill(
+        &mut self,
+        mut target: &mut [u8],
+        deadline: Instant,
+        claim: Option<&LocalExecutionClaim>,
+    ) -> Result<(), DomainError> {
         while !target.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
+            let wait = match claim {
+                Some(claim) => {
+                    claim.checkpoint()?;
+                    left.min(CANCEL_POLL)
+                }
+                None => left,
+            };
             let mut ready = libc::pollfd {
                 fd: self.answers.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
-            let count = unsafe { libc::poll(&mut ready, 1, left.as_millis() as libc::c_int) };
+            let count = unsafe { libc::poll(&mut ready, 1, wait.as_millis() as libc::c_int) };
             if count < 0
                 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
             {
                 continue;
             }
+            if count == 0 && wait < left {
+                continue;
+            }
             if count == 0 {
                 return Err(DomainError::new(
                     ErrorCode::Timeout,
-                    "second screen did not answer in time",
+                    "screen process did not answer in time",
                 ));
             }
             match self.answers.read(target) {
@@ -171,8 +205,5 @@ impl Drop for Running {
 }
 
 fn unanswered() -> DomainError {
-    DomainError::new(
-        ErrorCode::IoError,
-        "second screen process ended without an answer",
-    )
+    DomainError::new(ErrorCode::IoError, "screen process ended without an answer")
 }

@@ -61,6 +61,13 @@ impl StagedModule {
     /// deleted there. After an error the live version is back in its place and the staged one still
     /// waits for the next boot.
     pub fn apply(&self, replaced: &Path) -> io::Result<()> {
+        // The daemon that asked for this has taken a while to end.
+        if self.identity().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the staged module is not wanted any more",
+            ));
+        }
         for file in REQUIRED {
             if !self.staged.join(file).is_file() {
                 return Err(io::Error::new(
@@ -129,6 +136,8 @@ mod tests {
         let (root, live, staged) = module("kept");
         fs::write(live.join("disable"), "").unwrap();
         assert_eq!(staged.identity(), None);
+        assert!(staged.apply(&root.join("replaced")).is_err());
+        assert!(live.join("disable").exists());
         fs::remove_file(live.join("disable")).unwrap();
 
         fs::remove_file(root.join("modules_update/droidbridge/bin/droidbridged")).unwrap();

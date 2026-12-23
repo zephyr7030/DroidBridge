@@ -24,6 +24,11 @@ public final class DroidBridgeHierarchyChild {
     private static final long IDLE_QUIET_MS = 300;
     private static final long IDLE_LIMIT_MS = 1_500;
     private static final long ROOT_LIMIT_MS = 2_000;
+    /** How long another program may keep the screen reader before this one gives up. */
+    private static final long BUSY_LIMIT_MS = 2_000;
+    private static final long BUSY_RETRY_MS = 200;
+    /** The daemon knows this exit code. */
+    private static final int BUSY_EXIT = 3;
     private static final int MAX_NODES = 10_000;
     private static final int MAX_DEPTH = 256;
 
@@ -35,7 +40,7 @@ public final class DroidBridgeHierarchyChild {
             dump(arguments[0]);
         } catch (Throwable error) {
             System.err.println("ERROR: " + error.getClass().getSimpleName());
-            System.exit(1);
+            System.exit(isBusy(error) ? BUSY_EXIT : 1);
         }
         System.exit(0);
     }
@@ -45,7 +50,7 @@ public final class DroidBridgeHierarchyChild {
         Looper.prepareMainLooper();
         HandlerThread thread = new HandlerThread("droidbridge-hierarchy");
         thread.start();
-        UiAutomation automation = connect(thread.getLooper());
+        UiAutomation automation = connectWhenFree(thread.getLooper());
         try {
             try {
                 automation.waitForIdle(IDLE_QUIET_MS, IDLE_LIMIT_MS);
@@ -71,6 +76,28 @@ public final class DroidBridgeHierarchyChild {
             disconnect(automation);
             thread.quitSafely();
         }
+    }
+
+    private static UiAutomation connectWhenFree(Looper looper) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + BUSY_LIMIT_MS;
+        while (true) {
+            try {
+                return connect(looper);
+            } catch (Exception error) {
+                if (!isBusy(error) || SystemClock.uptimeMillis() >= deadline) throw error;
+                Thread.sleep(BUSY_RETRY_MS);
+            }
+        }
+    }
+
+    /** Android refuses a second UiAutomation with only this message to tell it by. */
+    private static boolean isBusy(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (cause instanceof IllegalStateException && message != null
+                && message.contains("already registered")) return true;
+        }
+        return false;
     }
 
     private static UiAutomation connect(Looper looper) throws Exception {

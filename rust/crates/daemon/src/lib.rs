@@ -135,7 +135,6 @@ pub enum MagiskPrimitiveFamily {
     NetworkCapture,
     NetworkInjection,
     VisualCapture,
-    Input,
     Package,
     PrivilegedAndroid,
 }
@@ -242,24 +241,6 @@ impl PrimitiveProcessPlan {
             fixed_timeout_ms: None,
             fixed_output_bytes: None,
         }
-    }
-
-    pub fn input(arguments: Vec<String>) -> Result<Self, DomainError> {
-        if arguments.is_empty()
-            || arguments.len() > 16
-            || arguments
-                .iter()
-                .any(|value| value.is_empty() || value.len() > 4_096 || value.contains('\0'))
-        {
-            return Err(DomainError::invalid("invalid input primitive arguments"));
-        }
-        Ok(Self {
-            program: "/system/bin/input",
-            arguments,
-            family: MagiskPrimitiveFamily::Input,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        })
     }
 
     pub fn package_list(kind: PackageListKind) -> Self {
@@ -554,7 +535,7 @@ mod recycle;
 mod cloudflared;
 
 #[cfg(unix)]
-mod second_screen;
+mod screen_process;
 
 #[cfg(unix)]
 mod automation_wake;
