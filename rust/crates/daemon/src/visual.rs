@@ -33,8 +33,8 @@ pub(crate) struct MagiskVisualPort<C> {
     root: Arc<RootCommandGuard>,
     content: RootContentPort,
     helper: HelperPort,
-    /// The jar whose hierarchy child reads the screen; it ships in the module for every API.
-    framework_jar: PathBuf,
+    /// The frontend APK the module carries, whose `DroidBridgeHierarchyChild` reads the screen.
+    frontend_apk: PathBuf,
     second_screen: Arc<ScreenProcess>,
     main_screen_input: Arc<ScreenProcess>,
 }
@@ -53,7 +53,7 @@ impl<C> MagiskVisualPort<C> {
         root: Arc<RootCommandGuard>,
         content: RootContentPort,
         helper: HelperPort,
-        framework_jar: PathBuf,
+        frontend_apk: PathBuf,
         second_screen: ScreenProcess,
         main_screen_input: ScreenProcess,
     ) -> Self {
@@ -64,7 +64,7 @@ impl<C> MagiskVisualPort<C> {
             helper,
             root,
             content,
-            framework_jar,
+            frontend_apk,
             second_screen: Arc::new(second_screen),
             main_screen_input: Arc::new(main_screen_input),
         }
@@ -252,7 +252,7 @@ where
             &execution.execution_id,
             VisualRootPrimitive::HierarchyDump {
                 output: path.clone(),
-                jar: self.framework_jar.clone(),
+                apk: self.frontend_apk.clone(),
             },
             None,
             claim,

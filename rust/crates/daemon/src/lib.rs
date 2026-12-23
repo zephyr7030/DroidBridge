@@ -438,13 +438,6 @@ pub struct HelperHello {
     pub helper_generation: u64,
 }
 
-/// The module's framework helper jar for this device's API level.
-pub fn framework_jar(module_root: &std::path::Path, sdk_int: u32) -> std::path::PathBuf {
-    module_root
-        .join("framework")
-        .join(format!("droidbridge-framework-api{sdk_int}.jar"))
-}
-
 pub struct HelperRegistry {
     sdk_int: u32,
     expected_generation: u64,
@@ -470,7 +463,9 @@ impl HelperRegistry {
     }
 
     pub fn jar(&self, module_root: &std::path::Path) -> std::path::PathBuf {
-        framework_jar(module_root, self.sdk_int)
+        module_root
+            .join("framework")
+            .join(format!("droidbridge-framework-api{}.jar", self.sdk_int))
     }
 
     pub fn accept_hello(&mut self, peer_uid: u32, hello: HelperHello) -> Result<(), DomainError> {

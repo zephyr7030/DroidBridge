@@ -20,14 +20,9 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
-const UIAUTOMATOR_DUMP: &str = "uiautomator_dump";
-/// `uiautomator` tells that another program has the screen reader only by killing itself.
-const KILLED_EXIT: i32 = 128 + 9;
-const READER_PATIENCE: Duration = Duration::from_secs(2);
-const READER_RETRY: Duration = Duration::from_millis(200);
+const HIERARCHY_READ: &str = "hierarchy_read";
 
 #[derive(Clone)]
 pub(crate) struct ApkVisualPort<C> {
@@ -404,23 +399,13 @@ where
             "/data/local/tmp/droidbridge-ui-{}.xml",
             execution.execution_id.as_str()
         ));
-        let started = Instant::now();
-        let run = loop {
-            let run = self.run_shizuku(
-                execution,
-                claim,
-                UIAUTOMATOR_DUMP,
-                &serde_json::json!({"request_temp_path":path}),
-                None,
-            );
-            let busy = run
-                .as_ref()
-                .is_err_and(|failure| failure.error == runtime::screen_reader_busy());
-            if !busy || started.elapsed() >= READER_PATIENCE {
-                break run;
-            }
-            std::thread::sleep(READER_RETRY);
-        };
+        let run = self.run_shizuku(
+            execution,
+            claim,
+            HIERARCHY_READ,
+            &serde_json::json!({"request_temp_path":path}),
+            None,
+        );
         if let Err(error) = run {
             return match self.cleanup_shizuku_temp(execution, &path) {
                 Ok(()) => Err(error),
@@ -568,8 +553,8 @@ where
             || settlement.outcome.stdout_truncated
             || settlement.outcome.stderr_truncated
         {
-            let busy =
-                operation == UIAUTOMATOR_DUMP && settlement.outcome.exit_code == Some(KILLED_EXIT);
+            let busy = operation == HIERARCHY_READ
+                && settlement.outcome.exit_code == Some(runtime::SCREEN_READER_BUSY_EXIT);
             return Err(clean_failure(if busy {
                 runtime::screen_reader_busy()
             } else {

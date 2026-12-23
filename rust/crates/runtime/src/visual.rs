@@ -223,6 +223,9 @@ fn waits_for_reader(capability: &CapabilitySnapshot, call: &VisualCall) -> bool 
         && crate::resolve_execution(capability, ExecutorRequest::Visual(route)).is_err()
 }
 
+/// `DroidBridgeHierarchyChild` ends with it when another program kept the screen reader.
+pub const SCREEN_READER_BUSY_EXIT: i32 = 3;
+
 /// Android lets one program at a time read the screen this way, and another one kept it.
 pub fn screen_reader_busy() -> DomainError {
     DomainError::new(ErrorCode::CapabilityUnavailable, SCREEN_READER_BUSY)

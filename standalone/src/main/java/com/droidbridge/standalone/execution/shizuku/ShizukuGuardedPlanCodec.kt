@@ -1,5 +1,6 @@
 package com.droidbridge.standalone.execution.shizuku
 
+import com.droidbridge.helper.DroidBridgeHierarchyChild
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -75,7 +76,7 @@ internal object ShizukuGuardedPlanCodec {
                 requireKeys(objectValue)
                 ShizukuGuardedPlan("/system/bin/screencap", listOf("-p"), "/", 5_000, MAX_OUTPUT_BYTES)
             }
-            "uiautomator_dump" -> uiAutomatorDump(objectValue)
+            "hierarchy_read" -> hierarchyRead(objectValue, guardPath)
             "package_list_third_party" -> packageList(objectValue, system = false)
             "package_list_system" -> packageList(objectValue, system = true)
             "package_force_stop" -> packageForceStop(objectValue, currentPackage)
@@ -143,13 +144,18 @@ internal object ShizukuGuardedPlanCodec {
         return ShizukuGuardedPlan(program, decoded, cwd, timeout.toLong(), outputBytes, targetUid)
     }
 
-    private fun uiAutomatorDump(value: JsonObject): ShizukuGuardedPlan {
+    private fun hierarchyRead(value: JsonObject, guardPath: String): ShizukuGuardedPlan {
         requireKeys(value, "request_temp_path")
         val path = value.requiredString("request_temp_path")
         requireAbsoluteValue(path, 4_096)
         return ShizukuGuardedPlan(
-            "/system/bin/uiautomator",
-            listOf("dump", path),
+            "/system/bin/app_process",
+            listOf(
+                "-Djava.class.path=${apkPath(guardPath)}",
+                "/",
+                DroidBridgeHierarchyChild::class.java.name,
+                path,
+            ),
             "/",
             15_000,
             MAX_OUTPUT_BYTES,

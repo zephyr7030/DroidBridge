@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## 0.9.2
+
+### English
+- Fix (App edition with Shizuku): reading the main screen no longer interrupts other accessibility services, such as ad skippers and TalkBack.
+- The App edition can now read pages that never stop moving through Shizuku.
+
+### 中文
+- 修复免 Root 版通过 Shizuku 读取主屏时，跳广告工具、TalkBack 等无障碍服务短暂中断的问题。
+- 免 Root 版现可通过 Shizuku 读取画面持续变化的页面。
+
 ## 0.9.1
 
 ### English

@@ -434,7 +434,7 @@ impl MagiskHost {
                     command_root,
                     content,
                     helper_port.clone(),
-                    crate::framework_jar(module_root, sdk_int),
+                    module_root.join("frontend.apk"),
                     ScreenProcess::new(
                         module_root.join("frontend.apk"),
                         "com.droidbridge.root.SecondScreenServer",

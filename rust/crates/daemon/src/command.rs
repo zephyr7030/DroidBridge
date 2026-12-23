@@ -41,8 +41,6 @@ const GUARD_SETTLE_MS: u64 = 6_000;
 /// The bound on one `content` command, which starts its own runtime before it reaches the
 /// provider.
 const CONTENT_TIMEOUT_MS: u64 = 30_000;
-/// `DroidBridgeHierarchyChild` ends with it when another program kept the screen reader.
-const READER_BUSY_EXIT: i32 = 3;
 const CANCEL_SIGNAL: i32 = 15;
 const TIMEOUT_SIGNAL: i32 = 14;
 const KILL_SIGNAL: i32 = 9;
@@ -95,11 +93,7 @@ pub(crate) enum PackageRootPrimitive {
 /// this boundary; no caller-supplied shell command reaches it.
 pub(crate) enum VisualRootPrimitive {
     ScreenshotPng,
-    /// The module's hierarchy child, which also reads a screen that never becomes idle.
-    HierarchyDump {
-        output: PathBuf,
-        jar: PathBuf,
-    },
+    HierarchyDump { output: PathBuf, apk: PathBuf },
 }
 
 impl RootCommandGuard {
@@ -444,10 +438,10 @@ impl RootCommandGuard {
                 8 * 1_024 * 1_024,
                 true,
             ),
-            VisualRootPrimitive::HierarchyDump { output, jar } => (
+            VisualRootPrimitive::HierarchyDump { output, apk } => (
                 "/system/bin/app_process",
                 vec![
-                    format!("-Djava.class.path={}", jar.to_string_lossy()),
+                    format!("-Djava.class.path={}", apk.to_string_lossy()),
                     "/system/bin".to_owned(),
                     "com.droidbridge.helper.DroidBridgeHierarchyChild".to_owned(),
                     output.to_string_lossy().into_owned(),
@@ -506,7 +500,9 @@ impl RootCommandGuard {
                 Ok(())
             }
             CommandProcessCause::Exited => Err(ExecutionFailure {
-                error: if reads_controls && settlement.outcome.exit_code == Some(READER_BUSY_EXIT) {
+                error: if reads_controls
+                    && settlement.outcome.exit_code == Some(runtime::SCREEN_READER_BUSY_EXIT)
+                {
                     runtime::screen_reader_busy()
                 } else {
                     DomainError::new(ErrorCode::IoError, "visual root primitive failed")

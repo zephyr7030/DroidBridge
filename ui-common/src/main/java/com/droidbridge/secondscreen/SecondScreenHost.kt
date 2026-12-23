@@ -603,8 +603,8 @@ class SecondScreenHost(base: Context) {
 
     /**
      * Reads the window in front. Only one such reader may be connected on the phone, and the main
-     * screen's `uiautomator` fallback is one, so it is held just for the read, and one that another
-     * program holds is waited for.
+     * screen's `DroidBridgeHierarchyChild` is one, so it is held just for the read, and one that
+     * another program holds is waited for.
      */
     private fun <T> readNodes(current: Session, use: (CollectedHierarchy) -> T): T {
         val thread = HandlerThread("second-screen-nodes").apply { start() }

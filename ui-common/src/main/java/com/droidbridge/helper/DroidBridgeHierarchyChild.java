@@ -15,10 +15,11 @@ import java.util.concurrent.TimeoutException;
 import org.xmlpull.v1.XmlSerializer;
 
 /**
- * The short-lived Root hierarchy reader. It writes the `uiautomator dump` vocabulary, but where
- * `uiautomator dump` gives up on a screen that never becomes idle, this reads such a screen as it
- * is. It connects one UiAutomation for one read and disconnects, so it never holds the single
- * UiAutomation slot, and it never suppresses the accessibility services the user enabled.
+ * The short-lived hierarchy reader, run by `app_process` from the APK as root or as the shell. It
+ * writes the `uiautomator dump` vocabulary, but where `uiautomator dump` gives up on a screen that
+ * never becomes idle, this reads such a screen as it is. It connects one UiAutomation for one read
+ * and disconnects, so it never holds the single UiAutomation slot, and it never suppresses the
+ * accessibility services the user enabled.
  */
 public final class DroidBridgeHierarchyChild {
     private static final long IDLE_QUIET_MS = 300;
@@ -27,7 +28,7 @@ public final class DroidBridgeHierarchyChild {
     /** How long another program may keep the screen reader before this one gives up. */
     private static final long BUSY_LIMIT_MS = 2_000;
     private static final long BUSY_RETRY_MS = 200;
-    /** The daemon knows this exit code. */
+    /** The Runtime knows it as `SCREEN_READER_BUSY_EXIT`. */
     private static final int BUSY_EXIT = 3;
     private static final int MAX_NODES = 10_000;
     private static final int MAX_DEPTH = 256;
