@@ -73,6 +73,26 @@ const SHIZUKU_CANCEL_SIGNAL: i32 = 15;
 const SHIZUKU_TIMEOUT_SIGNAL: i32 = 14;
 #[cfg(any(unix, test))]
 const MAX_SHIZUKU_GUARD_HANDLES: usize = 64;
+/// The groups adbd gives the shell (packages/modules/adb/daemon/main.cpp). Without inet it cannot
+/// resolve names, without readproc it sees only its own processes. A Shizuku that adb started has
+/// them already; one that root started has root's.
+#[cfg(unix)]
+const SHELL_GROUPS: [libc::gid_t; 14] = [
+    1004, // input
+    1007, // log
+    1011, // adb
+    1015, // sdcard_rw
+    1028, // sdcard_r
+    1078, // ext_data_rw
+    1079, // ext_obb_rw
+    3001, // net_bt_admin
+    3002, // net_bt
+    3003, // inet
+    3006, // net_bw_stats
+    3009, // readproc
+    3011, // uhid
+    3012, // readtracefs
+];
 #[cfg(unix)]
 const SHIZUKU_CLIENT_CLEANUP_WAIT_MS: u64 = 6_000;
 
@@ -1877,6 +1897,23 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     }
 }
 
+/// What a command that Shizuku runs has just written; the App process reads its streams.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeCommandOutput(
+    mut env: EnvUnowned,
+    _class: JClass,
+    execution_id: JString,
+    bytes: JByteArray,
+) {
+    let _ = env
+        .with_env(|owned| -> jni::errors::Result<()> {
+            let execution_id = execution_id.mutf8_chars(owned)?.to_str().into_owned();
+            runtime::progress::command_output(&execution_id, &owned.convert_byte_array(&bytes)?);
+            Ok(())
+        })
+        .into_outcome();
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeCancelAppCommand(
     mut env: EnvUnowned,
@@ -2712,7 +2749,7 @@ fn start_shizuku_guard(
             clear_cloexec(proof_raw)?;
             clear_cloexec(lifetime_raw)?;
             if effective_uid == 0 && target_uid == 2_000 {
-                if libc::setgroups(0, std::ptr::null()) != 0
+                if libc::setgroups(SHELL_GROUPS.len(), SHELL_GROUPS.as_ptr()) != 0
                     || libc::setgid(2_000) != 0
                     || libc::setuid(2_000) != 0
                     || libc::getuid() != 2_000

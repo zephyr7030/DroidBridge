@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -27,15 +26,12 @@ import kotlinx.coroutines.sync.withLock
  * renewed. [stop] receives the press.
  *
  * [service] is the accessibility service while it runs: nothing covers or hides its windows.
- *
- * [announce] is told before the window appears and after it has gone; it answers whether the window
- * has to stay aside for now.
  */
 class MainScreenNotice(
     private val context: Context,
     private val stop: Class<out BroadcastReceiver>,
+    private val windows: MainScreenWindows,
     private val service: () -> Context? = { null },
-    private val announce: suspend (shown: Boolean) -> Boolean = { false },
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -43,7 +39,6 @@ class MainScreenNotice(
 
     /** Callers that do not wait are still served in the order they called. */
     private val inOrder = Dispatchers.Default.limitedParallelism(1)
-    private val aside = MutableStateFlow(false)
     private var notified = false
 
     private class Shown(val window: SecondScreenWindow, val service: Context?) {
@@ -52,7 +47,6 @@ class MainScreenNotice(
         var until = 0L
     }
 
-    @Volatile
     private var shown: Shown? = null
 
     /** A [renewal] does not bring back a notification the user has swiped away. */
@@ -80,21 +74,13 @@ class MainScreenNotice(
         clearNotification()
     }
 
-    /** Keeps the window out of a picture or from under a touch; see [SecondScreenWindow.stepAside]. */
-    suspend fun stepAside(aside: Boolean) {
-        this.aside.value = aside
-        shown?.window?.stepAside(aside)
-    }
-
     private suspend fun showWindow(agent: String?, lifetimeMillis: Long): Boolean {
         val service = service()
         if (service == null && !Settings.canDrawOverlays(context)) return false
         if (shown?.service !== service) closeWindow()
-        val current = shown ?: Shown(SecondScreenWindow(context, scope, service), service)
+        val current = shown ?: Shown(SecondScreenWindow(context, scope, service, windows), service)
         try {
-            val stayAside = shown == null && announce(true)
             current.window.showMainScreen(agent) { context.sendBroadcast(stopIntent()) }
-            if (shown == null && (stayAside || aside.value)) current.window.stepAside(true)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             Log.w("DroidBridge", "the main screen window was refused", error)
@@ -122,7 +108,7 @@ class MainScreenNotice(
         // Android does not report the accessibility service's window as seen, and nothing hides that.
         if (current.service != null) return
         val presented = current.window.presented() ?: return
-        combine(presented, aside) { seen, aside -> seen || aside }.collectLatest { fine ->
+        combine(presented, windows.aside) { seen, aside -> seen || aside }.collectLatest { fine ->
             if (!fine) delay(UNSEEN_MILLIS)
             changing.withLock {
                 if (shown !== current) return@withLock
@@ -137,8 +123,6 @@ class MainScreenNotice(
         shown = null
         current.life?.cancel()
         current.window.close()
-        // A link that has ended needs no telling.
-        runCatching { announce(false) }
     }
 
     private fun post(agent: String?, renewal: Boolean, lifetimeMillis: Long) {

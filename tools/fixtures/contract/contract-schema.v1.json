@@ -99,10 +99,79 @@
             }
           ]
         },
+        "AndroidIntentInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "data_uri": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "view"
+                },
+                "package_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "data_uri"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "class_name": {
+                  "type": "string"
+                },
+                "data_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "extras": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/IntentExtraValue"
+                  }
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "explicit_activity"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name",
+                "class_name"
+              ]
+            }
+          ]
+        },
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -363,6 +432,39 @@
                         "action",
                         "args"
                       ]
+                    },
+                    {
+                      "description": "`view` opens a URL, in the app that Android has for it.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "intent"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidIntentInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "notification"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationNotificationInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
                     }
                   ],
                   "required": [
@@ -570,6 +672,36 @@
             "value"
           ]
         },
+        "AutomationNotificationInput": {
+          "oneOf": [
+            {
+              "description": "Send the user a notification in DroidBridge's name.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            }
+          ]
+        },
         "AutomationStepFailure": {
           "type": "string",
           "enum": [
@@ -666,6 +798,20 @@
                 "type",
                 "name"
               ]
+            },
+            {
+              "description": "Runs only when the user or `run` asks for it.",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "manual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
             }
           ]
         },
@@ -689,7 +835,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -924,6 +1070,20 @@
                 "operation",
                 "target"
               ]
+            }
+          ]
+        },
+        "IntentExtraValue": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
             }
           ]
         },
@@ -1545,8 +1705,31 @@
             {
               "type": "object",
               "properties": {
+                "key": {
+                  "description": "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.",
+                  "type": "string",
+                  "enum": [
+                    "back",
+                    "home",
+                    "recents",
+                    "enter",
+                    "tab",
+                    "space",
+                    "backspace",
+                    "escape",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "center",
+                    "page_up",
+                    "page_down",
+                    "volume_up",
+                    "volume_down"
+                  ]
+                },
                 "key_code": {
-                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
+                  "description": "Android key code, for a key that `key` does not name, such as 224 Wake Up.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -1590,8 +1773,7 @@
               },
               "additionalProperties": false,
               "required": [
-                "operation",
-                "key_code"
+                "operation"
               ]
             }
           ]
@@ -1936,7 +2118,7 @@
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -2039,6 +2221,32 @@
               ]
             },
             {
+              "description": "Send the user a notification in DroidBridge's name, for example when a long task is done.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            },
+            {
               "type": "object",
               "properties": {
                 "action_index": {
@@ -2089,12 +2297,14 @@
               ]
             },
             {
+              "description": "List installed apps, each with the name the phone shows under its icon.",
               "type": "object",
               "properties": {
                 "after_package": {
                   "type": "string"
                 },
                 "include_system": {
+                  "description": "Whether a list without `query` includes system apps.",
                   "type": "boolean",
                   "default": false
                 },
@@ -2108,6 +2318,12 @@
                 "operation": {
                   "type": "string",
                   "const": "list"
+                },
+                "query": {
+                  "description": "Only the apps whose name contains this, system apps included, or whose package name does when no app has such a name. The name in the phone's language and the English one both work.",
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
                 }
               },
               "additionalProperties": false,
@@ -2116,6 +2332,7 @@
               ]
             },
             {
+              "description": "Close an app completely, wherever it is open.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -2130,6 +2347,25 @@
               "required": [
                 "operation",
                 "package_name"
+              ]
+            },
+            {
+              "description": "Install an app, or update it and keep its data, from an APK file on the phone. The user sees no confirmation, so install only what they asked for. Split packages (.apks, .xapk) are not supported.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "install"
+                },
+                "path": {
+                  "description": "Absolute path of the APK on the phone, for example one that filesystem download saved to /sdcard/Download.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "path"
               ]
             }
           ]
@@ -2344,6 +2580,39 @@
                         },
                         "args": {
                           "$ref": "#/$defs/AndroidClipboardInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "description": "`view` opens a URL, in the app that Android has for it.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "intent"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidIntentInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "notification"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationNotificationInput"
                         }
                       },
                       "required": [
@@ -2615,6 +2884,36 @@
           },
           "additionalProperties": false
         },
+        "AutomationNotificationInput": {
+          "oneOf": [
+            {
+              "description": "Send the user a notification in DroidBridge's name.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            }
+          ]
+        },
         "AutomationRunInput": {
           "type": "object",
           "properties": {
@@ -2753,6 +3052,20 @@
                 "type",
                 "name"
               ]
+            },
+            {
+              "description": "Runs only when the user or `run` asks for it.",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "manual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
             }
           ]
         },
@@ -2808,7 +3121,7 @@
               "type": "string"
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -3224,12 +3537,12 @@
           "type": "object",
           "properties": {
             "encoding": {
-              "description": "Encoding of returned data. Use base64 for binary files or byte-accurate paging; UTF-8 characters may span pages.",
+              "description": "Encoding of returned data. Use base64 for binary files. A utf8 page ends with a whole character, so it may be a few bytes shorter than max_bytes.",
               "$ref": "#/$defs/DataEncoding",
               "default": "utf8"
             },
             "max_bytes": {
-              "description": "Maximum source bytes returned in this page. Continue reading while truncated is true.",
+              "description": "Maximum source bytes returned in this page. Continue reading while truncated is true. A page too long for one result comes as data_ref; read that in smaller pages.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -3260,6 +3573,7 @@
               "type": "object",
               "properties": {
                 "data_ref": {
+                  "description": "A data_ref, stdout_ref or stderr_ref from a result, read in pages like a file.",
                   "type": "string"
                 }
               },
@@ -5188,8 +5502,31 @@
             {
               "type": "object",
               "properties": {
+                "key": {
+                  "description": "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.",
+                  "type": "string",
+                  "enum": [
+                    "back",
+                    "home",
+                    "recents",
+                    "enter",
+                    "tab",
+                    "space",
+                    "backspace",
+                    "escape",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "center",
+                    "page_up",
+                    "page_down",
+                    "volume_up",
+                    "volume_down"
+                  ]
+                },
                 "key_code": {
-                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
+                  "description": "Android key code, for a key that `key` does not name, such as 224 Wake Up.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -5219,10 +5556,31 @@
               },
               "additionalProperties": false,
               "required": [
-                "operation",
-                "key_code"
+                "operation"
               ]
             }
+          ]
+        },
+        "VisualKey": {
+          "type": "string",
+          "enum": [
+            "back",
+            "home",
+            "recents",
+            "enter",
+            "tab",
+            "space",
+            "backspace",
+            "escape",
+            "up",
+            "down",
+            "left",
+            "right",
+            "center",
+            "page_up",
+            "page_down",
+            "volume_up",
+            "volume_down"
           ]
         },
         "VisualLeaseInput": {
@@ -5342,11 +5700,11 @@
           "description": "The second screen runs an app where the user does not see it on the phone's own screen, so you can work while they keep using the phone. They watch it in a small floating window and can stop it at any time.",
           "oneOf": [
             {
-              "description": "Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.",
+              "description": "Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has open in the background comes with their page (`borrowed` in the result) and goes back when you close; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "borrow": {
-                  "description": "Set true for an app that is already open in the background on the main screen: you continue from the user's own page, and it goes back when you close. An app you handed over comes back by itself when the user presses Done; set this to take it back if they only tell you they are done.",
+                  "description": "Only for an app you handed over: it comes back by itself when the user presses Done; set this true to take it back if they only tell you they are done.",
                   "type": "boolean",
                   "default": false
                 },
@@ -5434,11 +5792,15 @@
           ]
         },
         "VisualSequenceInput": {
-          "description": "Several inputs in one call, for when you know the next ones: pressing a row of keys, filling in a form, opening a menu and choosing from it, or using controls that soon hide again. Each step is checked like a single interact and waits for its control to appear; the sequence stops at the first one that cannot be delivered, for example because the page changed or the user took over.",
+          "description": "Several inputs in one call, for when you know the next ones: pressing a row of keys, filling in a form, opening a menu and choosing from it, or using controls that soon hide again. Each step is checked like a single interact and waits for its control to appear, and scroll_to brings one onto the screen that is further along the page; the sequence stops at the first one that cannot be delivered, for example because the page changed or the user took over.",
           "type": "object",
           "properties": {
             "lease_id": {
               "description": "Lease taken with `visual.lease`; required while a lease is held.",
+              "$ref": "#/$defs/UuidV4"
+            },
+            "observation_id": {
+              "description": "The observation of every step that names neither its own nor a node_ref.",
               "$ref": "#/$defs/UuidV4"
             },
             "observe": {
@@ -5447,7 +5809,7 @@
               "default": true
             },
             "steps": {
-              "description": "The inputs in order, at most 30, for example [{\"operation\":\"tap\",\"node_ref\":\"...\"},{\"operation\":\"tap\",\"label\":\"Full screen\"}]. All of them act on one screen; references may come from different observations of it.",
+              "description": "The inputs in order, at most 30, for example [{\"operation\":\"tap\",\"label\":\"More\"},{\"operation\":\"scroll_to\",\"label\":\"Full screen\"},{\"operation\":\"tap\",\"label\":\"Full screen\"}]. All of them act on one screen; references may come from different observations of it.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/VisualSequenceStep"
@@ -5462,7 +5824,7 @@
           ]
         },
         "VisualSequenceStep": {
-          "description": "One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; multi_tap needs `count` and one of the last two; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.",
+          "description": "One input of a sequence. tap and long_press need `node_ref`, or `observation_id` with `label` or with `x` and `y`; scroll_to scrolls the page until the control with `label` is on the screen; multi_tap needs `count` with `node_ref`, or with `observation_id`, `x` and `y`; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key`, or `key_code`, and `observation_id`. An `observation_id` that all steps share can be given once, beside `steps`.",
           "type": "object",
           "properties": {
             "count": {
@@ -5478,6 +5840,10 @@
               "format": "int32",
               "maximum": 360,
               "minimum": -360
+            },
+            "direction": {
+              "description": "scroll_to only: `down`, the default, looks further towards the end of the page, `up` towards its start.",
+              "$ref": "#/$defs/ReadDirection"
             },
             "duration_ms": {
               "description": "How long the fingers move: 300 for swipe and drag, 500 for pinch and rotate when left out.",
@@ -5496,8 +5862,12 @@
               "format": "uint32",
               "minimum": 0
             },
+            "key": {
+              "description": "The key by its name.",
+              "$ref": "#/$defs/VisualKey"
+            },
             "key_code": {
-              "description": "Android key code; 4 is Back.",
+              "description": "Android key code, for a key that `key` does not name.",
               "type": "integer",
               "format": "int32"
             },
@@ -5516,7 +5886,7 @@
               "type": "string"
             },
             "observation_id": {
-              "description": "The observation that the coordinates, or the app to type into, were chosen from. With `label`, the step is sent only while that app is in front; required on the main screen.",
+              "description": "The observation that the coordinates, or the app to type into, were chosen from. A step with `label` needs it, so that no other app is pressed; on the second screen one in any step of the sequence is enough.",
               "$ref": "#/$defs/UuidV4"
             },
             "operation": {
@@ -5564,6 +5934,7 @@
           "enum": [
             "tap",
             "long_press",
+            "scroll_to",
             "multi_tap",
             "swipe",
             "drag",
@@ -6140,6 +6511,23 @@
             "action_index",
             "invoked"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "const": "post"
+            },
+            "posted": {
+              "$ref": "#/$defs/True"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "posted"
+          ]
         }
       ],
       "$defs": {
@@ -6289,6 +6677,34 @@
             "package_name",
             "completed"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "installed": {
+              "$ref": "#/$defs/True"
+            },
+            "operation": {
+              "type": "string",
+              "const": "install"
+            },
+            "package": {
+              "description": "The app as it is now; absent when that version was already installed.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PackageFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "installed"
+          ]
         }
       ],
       "$defs": {
@@ -6304,6 +6720,13 @@
             "launchable": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "The name under its icon, for an app that has one.",
+              "type": [
+                "string",
                 "null"
               ]
             },
@@ -6389,6 +6812,13 @@
           "items": {
             "$ref": "#/$defs/AutomationExecutionSummary"
           }
+        },
+        "next_run_at": {
+          "description": "When its trigger is due next; absent when it is disabled or waits for an event or a request.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
@@ -6444,10 +6874,79 @@
             }
           ]
         },
+        "AndroidIntentInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "data_uri": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "view"
+                },
+                "package_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "data_uri"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "class_name": {
+                  "type": "string"
+                },
+                "data_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "extras": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/IntentExtraValue"
+                  }
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "explicit_activity"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name",
+                "class_name"
+              ]
+            }
+          ]
+        },
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -6757,6 +7256,39 @@
                         "action",
                         "args"
                       ]
+                    },
+                    {
+                      "description": "`view` opens a URL, in the app that Android has for it.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "intent"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidIntentInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "notification"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationNotificationInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
                     }
                   ],
                   "required": [
@@ -6993,6 +7525,17 @@
             "execution_id": {
               "$ref": "#/$defs/UuidV4"
             },
+            "failed_step": {
+              "description": "The step that ended a failed run, or, in a run that completed, the last step that failed and was passed over with `on_failure: continue`.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutomationFailedStep"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "started_at": {
               "type": [
                 "string",
@@ -7015,6 +7558,72 @@
             "task_id",
             "state",
             "triggered_at"
+          ]
+        },
+        "AutomationFailedStep": {
+          "type": "object",
+          "properties": {
+            "call": {
+              "description": "The call it makes, such as `command.run`.",
+              "type": "string"
+            },
+            "error_code": {
+              "type": "string"
+            },
+            "exit_code": {
+              "description": "How the command of the step exited.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "path": {
+              "description": "Where the step stands in the action, such as `children[1]` or `children[0].then`; empty when the action is that one step.",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "call",
+            "error_code"
+          ]
+        },
+        "AutomationNotificationInput": {
+          "oneOf": [
+            {
+              "description": "Send the user a notification in DroidBridge's name.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            }
           ]
         },
         "AutomationStepFailure": {
@@ -7113,6 +7722,20 @@
                 "type",
                 "name"
               ]
+            },
+            {
+              "description": "Runs only when the user or `run` asks for it.",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "manual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
             }
           ]
         },
@@ -7136,7 +7759,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -7371,6 +7994,20 @@
                 "operation",
                 "target"
               ]
+            }
+          ]
+        },
+        "IntentExtraValue": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
             }
           ]
         },
@@ -7992,8 +8629,31 @@
             {
               "type": "object",
               "properties": {
+                "key": {
+                  "description": "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.",
+                  "type": "string",
+                  "enum": [
+                    "back",
+                    "home",
+                    "recents",
+                    "enter",
+                    "tab",
+                    "space",
+                    "backspace",
+                    "escape",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "center",
+                    "page_up",
+                    "page_down",
+                    "volume_up",
+                    "volume_down"
+                  ]
+                },
                 "key_code": {
-                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
+                  "description": "Android key code, for a key that `key` does not name, such as 224 Wake Up.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -8037,8 +8697,7 @@
               },
               "additionalProperties": false,
               "required": [
-                "operation",
-                "key_code"
+                "operation"
               ]
             }
           ]
@@ -8098,6 +8757,17 @@
             "execution_id": {
               "$ref": "#/$defs/UuidV4"
             },
+            "failed_step": {
+              "description": "The step that ended a failed run, or, in a run that completed, the last step that failed and was passed over with `on_failure: continue`.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutomationFailedStep"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "started_at": {
               "type": [
                 "string",
@@ -8120,6 +8790,42 @@
             "task_id",
             "state",
             "triggered_at"
+          ]
+        },
+        "AutomationFailedStep": {
+          "type": "object",
+          "properties": {
+            "call": {
+              "description": "The call it makes, such as `command.run`.",
+              "type": "string"
+            },
+            "error_code": {
+              "type": "string"
+            },
+            "exit_code": {
+              "description": "How the command of the step exited.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            },
+            "path": {
+              "description": "Where the step stands in the action, such as `children[1]` or `children[0].then`; empty when the action is that one step.",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "call",
+            "error_code"
           ]
         },
         "AutomationSummary": {
@@ -8295,10 +9001,79 @@
             }
           ]
         },
+        "AndroidIntentInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "data_uri": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "view"
+                },
+                "package_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "data_uri"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "class_name": {
+                  "type": "string"
+                },
+                "data_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "extras": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/IntentExtraValue"
+                  }
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "explicit_activity"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name",
+                "class_name"
+              ]
+            }
+          ]
+        },
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -8559,6 +9334,39 @@
                         "action",
                         "args"
                       ]
+                    },
+                    {
+                      "description": "`view` opens a URL, in the app that Android has for it.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "intent"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidIntentInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "notification"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationNotificationInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
                     }
                   ],
                   "required": [
@@ -8766,6 +9574,36 @@
             "value"
           ]
         },
+        "AutomationNotificationInput": {
+          "oneOf": [
+            {
+              "description": "Send the user a notification in DroidBridge's name.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            }
+          ]
+        },
         "AutomationStepFailure": {
           "type": "string",
           "enum": [
@@ -8862,6 +9700,20 @@
                 "type",
                 "name"
               ]
+            },
+            {
+              "description": "Runs only when the user or `run` asks for it.",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "manual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
             }
           ]
         },
@@ -8885,7 +9737,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -9120,6 +9972,20 @@
                 "operation",
                 "target"
               ]
+            }
+          ]
+        },
+        "IntentExtraValue": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
             }
           ]
         },
@@ -9741,8 +10607,31 @@
             {
               "type": "object",
               "properties": {
+                "key": {
+                  "description": "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.",
+                  "type": "string",
+                  "enum": [
+                    "back",
+                    "home",
+                    "recents",
+                    "enter",
+                    "tab",
+                    "space",
+                    "backspace",
+                    "escape",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "center",
+                    "page_up",
+                    "page_down",
+                    "volume_up",
+                    "volume_down"
+                  ]
+                },
                 "key_code": {
-                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
+                  "description": "Android key code, for a key that `key` does not name, such as 224 Wake Up.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -9786,8 +10675,7 @@
               },
               "additionalProperties": false,
               "required": [
-                "operation",
-                "key_code"
+                "operation"
               ]
             }
           ]
@@ -9899,10 +10787,79 @@
             }
           ]
         },
+        "AndroidIntentInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "data_uri": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "view"
+                },
+                "package_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "data_uri"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "class_name": {
+                  "type": "string"
+                },
+                "data_uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "extras": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/IntentExtraValue"
+                  }
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "explicit_activity"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name",
+                "class_name"
+              ]
+            }
+          ]
+        },
         "AndroidLaunchInput": {
           "oneOf": [
             {
-              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.",
+              "description": "Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -10163,6 +11120,39 @@
                         "action",
                         "args"
                       ]
+                    },
+                    {
+                      "description": "`view` opens a URL, in the app that Android has for it.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "intent"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidIntentInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "notification"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationNotificationInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
                     }
                   ],
                   "required": [
@@ -10370,6 +11360,36 @@
             "value"
           ]
         },
+        "AutomationNotificationInput": {
+          "oneOf": [
+            {
+              "description": "Send the user a notification in DroidBridge's name.",
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "post"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "title",
+                "text"
+              ]
+            }
+          ]
+        },
         "AutomationStepFailure": {
           "type": "string",
           "enum": [
@@ -10466,6 +11486,20 @@
                 "type",
                 "name"
               ]
+            },
+            {
+              "description": "Runs only when the user or `run` asks for it.",
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "manual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ]
             }
           ]
         },
@@ -10489,7 +11523,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -10724,6 +11758,20 @@
                 "operation",
                 "target"
               ]
+            }
+          ]
+        },
+        "IntentExtraValue": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
             }
           ]
         },
@@ -11345,8 +12393,31 @@
             {
               "type": "object",
               "properties": {
+                "key": {
+                  "description": "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.",
+                  "type": "string",
+                  "enum": [
+                    "back",
+                    "home",
+                    "recents",
+                    "enter",
+                    "tab",
+                    "space",
+                    "backspace",
+                    "escape",
+                    "up",
+                    "down",
+                    "left",
+                    "right",
+                    "center",
+                    "page_up",
+                    "page_down",
+                    "volume_up",
+                    "volume_down"
+                  ]
+                },
                 "key_code": {
-                  "description": "Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.",
+                  "description": "Android key code, for a key that `key` does not name, such as 224 Wake Up.",
                   "type": "integer",
                   "format": "int32"
                 },
@@ -11390,8 +12461,7 @@
               },
               "additionalProperties": false,
               "required": [
-                "operation",
-                "key_code"
+                "operation"
               ]
             }
           ]
@@ -11771,6 +12841,25 @@
             "state"
           ]
         },
+        "Battery": {
+          "type": "object",
+          "properties": {
+            "charging": {
+              "type": "boolean"
+            },
+            "percent": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "percent",
+            "charging"
+          ]
+        },
         "CapabilityState": {
           "type": "string",
           "enum": [
@@ -11784,6 +12873,16 @@
           "properties": {
             "abi": {
               "type": "string"
+            },
+            "battery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Battery"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "name": {
               "description": "The name the owner gave the phone in Settings, else its model, as of Runtime start; it\ntells apart several phones connected to the same client.",
@@ -12040,6 +13139,25 @@
             "state"
           ]
         },
+        "Battery": {
+          "type": "object",
+          "properties": {
+            "charging": {
+              "type": "boolean"
+            },
+            "percent": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "percent",
+            "charging"
+          ]
+        },
         "CapabilityState": {
           "type": "string",
           "enum": [
@@ -12101,6 +13219,16 @@
           "properties": {
             "abi": {
               "type": "string"
+            },
+            "battery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Battery"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "build_fingerprint": {
               "type": "string"
@@ -14278,6 +15406,16 @@
             }
           ]
         },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "result": {
           "anyOf": [
             {
@@ -14738,6 +15876,38 @@
             "shell",
             "root"
           ]
+        },
+        "TaskProgress": {
+          "description": "What a running Task has done so far.",
+          "type": "object",
+          "properties": {
+            "output": {
+              "description": "The newest output of a command, at most 2000 bytes of both streams.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "received_bytes": {
+              "description": "Bytes a download has received.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "total_bytes": {
+              "description": "Absent when the server does not tell the size.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         },
         "TaskState": {
           "type": "string",

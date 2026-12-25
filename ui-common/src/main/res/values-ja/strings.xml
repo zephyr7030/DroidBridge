@@ -5,8 +5,13 @@
     <string name="about_licenses">ライセンス</string>
     <string name="about_mcp_protocol_version">MCP プロトコルバージョン</string>
     <string name="about_repository">リポジトリ</string>
+    <string name="automation_next_run">次回の実行 %1$s</string>
     <string name="automation_run_pending">開始を待っています…</string>
+    <string name="field_title">タイトル</string>
+    <string name="field_url">URL</string>
     <string name="run_as_not_here">このエディションは %1$s として実行できないため、このステップは失敗します</string>
+    <string name="run_exit_code">終了コード %1$d</string>
+    <string name="run_failed_step">手順 %1$d で失敗</string>
     <string name="settings_support">DroidBridge を支援</string>
     <string name="settings_support_summary">Ko-fi で開発者にコーヒーを一杯おごる</string>
     <string name="about_third_party_notices">サードパーティの著作権表示</string>
@@ -292,12 +297,16 @@
     <string name="step_kind_command">コマンドを実行</string>
     <string name="step_kind_copy">クリップボードにコピー</string>
     <string name="step_kind_key">キーを押す</string>
+    <string name="step_kind_notify">通知を送信</string>
     <string name="step_kind_open_app">アプリを開く</string>
+    <string name="step_kind_open_url">URL を開く</string>
     <string name="step_kind_tap">タップ</string>
     <string name="step_kind_type">テキストを入力</string>
     <string name="step_kind_wait">待機</string>
     <string name="step_long_press">「%1$s」を長押し</string>
+    <string name="step_notify">「%1$s」を通知</string>
     <string name="step_open_app">%1$s を開く</string>
+    <string name="step_open_url">%1$s を開く</string>
     <string name="step_otherwise">それ以外の場合</string>
     <string name="step_repeat_delay">%1$d ミリ秒間隔</string>
     <string name="step_run_as">%1$s として実行</string>
@@ -363,6 +372,7 @@
     <string name="trigger_kind_notification">アプリの通知を受け取ったとき</string>
     <string name="trigger_kind_once">1 回のみ</string>
     <string name="trigger_kind_weekly">毎週</string>
+    <string name="trigger_manual">手動でのみ実行</string>
     <string name="trigger_network_any">ネットワーク変更時</string>
     <string name="trigger_network_cellular">モバイルデータ通信に切り替わったとき</string>
     <string name="trigger_network_wifi">Wi-Fi 接続時</string>
@@ -546,6 +556,7 @@
     <string name="remote_agent_value_config">設定</string>
     <string name="remote_external_target">トンネルの転送先を %1$s にし、Host ヘッダーは書き換えないでください。</string>
     <string name="agent_notice_channel">エージェントの操作</string>
+    <string name="agent_message_channel">エージェントからの通知</string>
     <string name="main_screen_notice">ここから会話を終了できます</string>
     <string name="main_screen_notice_folded">通知を展開すると会話を終了できます</string>
     <string name="second_screen_title">サブ画面</string>

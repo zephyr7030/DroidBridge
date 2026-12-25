@@ -41,7 +41,17 @@ internal interface AndroidMotherToolAccess {
     fun writeClipboardText(text: String)
 
     fun clearClipboard()
+
+    /** `{"names":{"<package>":["<name on the phone>","<English name>"]}}` */
+    fun launcherNames(): JsonObject
+
+    /** Answers false when the user does not let it appear. */
+    fun postNotification(title: String, text: String): Boolean
+
+    fun battery(): BatteryFact
 }
+
+internal data class BatteryFact(val percent: Int, val charging: Boolean)
 
 /** S-ANDROID-006 package, launch, intent and clipboard framework primitives. */
 internal class AndroidMotherToolAdapter(
@@ -81,6 +91,27 @@ internal class AndroidMotherToolAdapter(
                     input.requireKeys(emptySet())
                     access.clearClipboard()
                     completed()
+                }
+                AndroidPrimitive.LauncherNames -> {
+                    input.requireKeys(emptySet())
+                    AndroidExecutionResult(access.launcherNames().toString().encodeToByteArray())
+                }
+                AndroidPrimitive.NotificationPost -> {
+                    input.requireKeys(setOf("title", "text"))
+                    if (!access.postNotification(input.string("title"), input.string("text"))) {
+                        throw AndroidExecutionException(PERMISSION_DENIED)
+                    }
+                    completed()
+                }
+                AndroidPrimitive.BatteryStatus -> {
+                    input.requireKeys(emptySet())
+                    val battery = access.battery()
+                    AndroidExecutionResult(
+                        buildJsonObject {
+                            put("percent", battery.percent)
+                            put("charging", battery.charging)
+                        }.toString().encodeToByteArray(),
+                    )
                 }
                 else -> throw AndroidExecutionException(UNSUPPORTED)
             }

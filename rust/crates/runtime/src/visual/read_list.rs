@@ -3,19 +3,23 @@
 //! do not repeat or hide anything.
 
 use super::{
-    ClearMainScreen, INPUT_SETTLE, SEQUENCE_BUDGET, SecondScreenPlace, VISUAL_MAX_NODES,
+    ClearMainScreen, INPUT_SETTLE, LABEL_ABSENT, LABEL_AMBIGUOUS, LABEL_PATIENCE, LABEL_UNSURE,
+    LabelApp, SEQUENCE_BUDGET, SEQUENCE_OVER, STEP_RETRY, SecondScreenPlace, VISUAL_MAX_NODES,
     VisualExecutionEnvelope, VisualHierarchySnapshot, VisualInteractionRequest,
     VisualObservationCache, VisualPrimitivePort, VisualTarget, executor_is_current,
-    expected_package, internal_visual_lock, lease_guidance, main_scene, second_screen,
-    second_screen_guidance, verified_failure, verify_foreground_package, visible,
+    expected_package, internal_visual_lock, labelled_point, lease_guidance, main_scene, new_uuid,
+    second_screen, second_screen_guidance, source_is_current, verified_failure,
+    verify_foreground_package, visible,
 };
 use crate::ScreenInput;
-use crate::{AdmittedExecution, CapabilityPort, ExecutionFailure, LocalExecutionClaim};
-use contract::{
-    ErrorCode, NodeBounds, ReadDirection, ReadListEnd, VisualNode, VisualReadListInput,
-    VisualReadListResult,
+use crate::{
+    AdmittedExecution, CapabilityPort, CapabilitySnapshot, ExecutionFailure, LocalExecutionClaim,
 };
-use domain::DomainError;
+use contract::{
+    ErrorCode, NodeBounds, ReadDirection, ReadListEnd, UuidV4, VisualLabelStep, VisualNode,
+    VisualReadListInput, VisualReadListResult,
+};
+use domain::{DomainError, VisualRoute};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -24,6 +28,9 @@ use std::{
 const NOTHING_TO_READ: &str = "nothing on this page both scrolls and tells its text; swipe and take screenshots with visual observe instead";
 const LIST_GONE: &str = "no list was found on the screen any more, for example because a dialog opened; observe to see what is there";
 const OTHER_APP: &str = "another app is in front of the one to read";
+pub(super) const NOTHING_SCROLLS: &str =
+    "no control on the screen has exactly this text or description, and nothing on it scrolls";
+pub(super) const PAGE_ENDS: &str = "the page ends without a control that has exactly this text or description; it may be on another page, or further the other way";
 /// Slow enough that the page hardly runs on, so two screens share about half of their texts.
 const SWIPE_MS: u64 = 600;
 /// A page that loads more at its end shows it a moment later.
@@ -316,7 +323,10 @@ struct Reading<'a, C, P> {
     execution: &'a AdmittedExecution,
     claim: &'a LocalExecutionClaim,
     envelope: &'a VisualExecutionEnvelope,
-    input: &'a VisualReadListInput,
+    /// Its own, so what the agent's observation can address stays as it was.
+    observation_id: UuidV4,
+    direction: ReadDirection,
+    lease_id: Option<&'a UuidV4>,
     package: String,
     started: Instant,
     text: ListText,
@@ -348,14 +358,16 @@ pub(super) async fn execute<C: CapabilityPort, P: VisualPrimitivePort>(
         execution,
         claim,
         envelope,
-        input,
+        observation_id: new_uuid().map_err(verified_failure)?,
+        direction: input.direction,
+        lease_id: input.lease_id.as_ref(),
         package: package.unwrap_or_default(),
         started: Instant::now(),
         text: ListText::new(input.direction),
         at_end: false,
     };
     let (ended, reason) = loop {
-        match reading.turn() {
+        match reading.turn(input.max_pages) {
             Ok(Some(ended)) => break (ended, None),
             Ok(None) => {}
             Err(failure)
@@ -396,11 +408,135 @@ pub(super) async fn execute<C: CapabilityPort, P: VisualPrimitivePort>(
     })
 }
 
+pub(super) struct LabelSearch<'a> {
+    pub(super) step: &'a VisualLabelStep,
+    pub(super) meant_for: &'a LabelApp,
+    pub(super) route: VisualRoute,
+    pub(super) lease_id: Option<&'a UuidV4>,
+    /// When the sequence began.
+    pub(super) started: Instant,
+}
+
+/// Scrolls the page until the control that a label names is on the screen.
+pub(super) async fn scroll_to<C: CapabilityPort, P: VisualPrimitivePort>(
+    capabilities: &C,
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
+    search: LabelSearch<'_>,
+) -> Result<serde_json::Value, ExecutionFailure> {
+    let direction = search.step.direction.unwrap_or_default();
+    let mut reading = Reading {
+        capabilities,
+        primitives,
+        observations,
+        execution,
+        claim,
+        envelope,
+        observation_id: new_uuid().map_err(verified_failure)?,
+        direction,
+        lease_id: search.lease_id,
+        package: match search.meant_for {
+            LabelApp::Main(package) => package.clone(),
+            LabelApp::Second(_) => String::new(),
+        },
+        started: search.started,
+        text: ListText::new(direction),
+        at_end: false,
+    };
+    let arrived = Instant::now();
+    let failed = |code, reason| Err(verified_failure(DomainError::new(code, reason)));
+    loop {
+        claim.checkpoint().map_err(verified_failure)?;
+        let current = capabilities.current().map_err(verified_failure)?;
+        if !source_is_current(&current, &execution.executor, search.route) {
+            return failed(
+                ErrorCode::StaleAuthority,
+                "visual executor changed between two steps",
+            );
+        }
+        let (scene, second) = reading.scene(&current)?;
+        match (search.meant_for, second) {
+            (LabelApp::Second(meant_for), Some((_, opening))) if opening != *meant_for => {
+                return Err(second_screen::other_app());
+            }
+            (LabelApp::Main(package), _) => {
+                verify_foreground_package(&scene, package).map_err(verified_failure)?;
+            }
+            _ => {}
+        }
+        match labelled_point(&scene, None, &search.step.label) {
+            Err(error) if error.reason == LABEL_ABSENT => {}
+            // It is there; which of several is meant shows once one of them is used.
+            Ok(_) => return Ok(serde_json::json!({})),
+            Err(error) if [LABEL_AMBIGUOUS, LABEL_UNSURE].contains(&error.reason) => {
+                return Ok(serde_json::json!({}));
+            }
+            Err(error) => return Err(verified_failure(error)),
+        }
+        if search.started.elapsed() >= SEQUENCE_BUDGET {
+            return failed(ErrorCode::Timeout, SEQUENCE_OVER);
+        }
+        let Some(area) = scrolling_area(&scene) else {
+            if arrived.elapsed() < LABEL_PATIENCE {
+                tokio::time::sleep(STEP_RETRY).await;
+                continue;
+            }
+            return failed(ErrorCode::NotFound, NOTHING_SCROLLS);
+        };
+        let went_on = reading.text.add(area.clone(), &scene.nodes);
+        if !went_on && reading.at_end {
+            return failed(ErrorCode::NotFound, PAGE_ENDS);
+        }
+        reading.at_end = !went_on;
+        reading.scroll(scene, second.map(|(task_id, _)| task_id), &area)?;
+        tokio::time::sleep(if reading.at_end {
+            END_PATIENCE
+        } else {
+            INPUT_SETTLE
+        })
+        .await;
+    }
+}
+
 impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
+    /// What the page shows now and, on the second screen, whose it is.
+    fn scene(
+        &self,
+        current: &CapabilitySnapshot,
+    ) -> Result<
+        (
+            VisualHierarchySnapshot,
+            Option<(i64, second_screen::SecondScreenOpening)>,
+        ),
+        ExecutionFailure,
+    > {
+        if self.envelope.second_screen {
+            let (scene, task_id, opening) = second_screen::scene(
+                self.primitives,
+                self.execution,
+                self.claim,
+                VISUAL_MAX_NODES,
+            )?;
+            second_screen::agent_has_the_app(self.observations, self.envelope.admitted_at_ms)?;
+            return Ok((scene, Some((task_id, opening))));
+        }
+        let scene = main_scene(
+            self.primitives,
+            self.execution,
+            self.claim,
+            current,
+            self.envelope,
+            &self.observation_id,
+        )?;
+        Ok((scene, None))
+    }
+
     /// Reads one screen and, unless reading ends there, goes on to the next.
-    fn turn(&mut self) -> Result<Option<ReadListEnd>, ExecutionFailure> {
+    fn turn(&mut self, max_pages: u32) -> Result<Option<ReadListEnd>, ExecutionFailure> {
         self.claim.checkpoint().map_err(verified_failure)?;
-        let second_screen = self.envelope.second_screen;
         let current = self.capabilities.current().map_err(verified_failure)?;
         if !executor_is_current(&current, self.execution, self.envelope.route()) {
             return Err(verified_failure(DomainError::new(
@@ -408,26 +544,7 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
                 "visual executor changed while reading",
             )));
         }
-        let (scene, task_id) = if second_screen {
-            let (scene, task_id) = second_screen::scene(
-                self.primitives,
-                self.execution,
-                self.claim,
-                VISUAL_MAX_NODES,
-            )?;
-            second_screen::agent_has_the_app(self.observations, self.envelope.admitted_at_ms)?;
-            (scene, Some(task_id))
-        } else {
-            let scene = main_scene(
-                self.primitives,
-                self.execution,
-                self.claim,
-                &current,
-                self.envelope,
-                &self.input.observation_id,
-            )?;
-            (scene, None)
-        };
+        let (scene, second) = self.scene(&current)?;
         verify_foreground_package(&scene, &self.package).map_err(|_| {
             verified_failure(DomainError::new(ErrorCode::StaleReference, OTHER_APP))
         })?;
@@ -446,7 +563,7 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
             return Ok(Some(ReadListEnd::End));
         }
         self.at_end = !went_on;
-        if self.text.pages >= self.input.max_pages {
+        if self.text.pages >= max_pages {
             return Ok(Some(ReadListEnd::PageLimit));
         }
         if self.text.bytes() >= TEXT_LIMIT_BYTES {
@@ -455,7 +572,7 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
         if self.started.elapsed() >= SEQUENCE_BUDGET {
             return Ok(Some(ReadListEnd::TimeLimit));
         }
-        self.scroll(scene, task_id, &area)?;
+        self.scroll(scene, second.map(|(task_id, _)| task_id), &area)?;
         Ok(None)
     }
 
@@ -472,9 +589,9 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
         self.observations
             .lock()
             .map_err(|_| internal_visual_lock())?
-            .admit_interaction(self.input.lease_id.as_ref(), now_ms)
+            .admit_interaction(self.lease_id, now_ms)
             .map_err(verified_failure)?;
-        let (x, from_y, to_y) = swipe(area, self.input.direction);
+        let (x, from_y, to_y) = swipe(area, self.direction);
         if let Some(task_id) = task_id {
             second_screen::swipe(
                 self.primitives,
@@ -492,7 +609,7 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
             self.primitives.interact(
                 self.execution,
                 VisualInteractionRequest::Coordinate {
-                    observation_id: self.input.observation_id.clone(),
+                    observation_id: self.observation_id.clone(),
                     input: ScreenInput::Swipe {
                         from_x: x,
                         from_y,

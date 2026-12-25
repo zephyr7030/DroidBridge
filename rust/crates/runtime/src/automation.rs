@@ -1,6 +1,7 @@
 use crate::PortFuture;
 use contract::{
-    AutomationAction, AutomationCompatibleCall, ConditionSource, ErrorCode, ScalarValue,
+    AutomationAction, AutomationCompatibleCall, AutomationFailedStep, ConditionSource, ErrorCode,
+    ScalarValue,
 };
 use domain::{DomainError, evaluate_condition};
 use std::collections::BTreeMap;
@@ -19,6 +20,9 @@ pub trait AutomationEffects: Send {
         &'a mut self,
         call: &'a AutomationCompatibleCall,
     ) -> PortFuture<'a, Result<CallOutcome, DomainError>>;
+
+    /// Learns of every Call that failed, in the order they ran.
+    fn step_failed(&mut self, step: AutomationFailedStep, ends_run: bool);
 
     /// Atomically creates or replaces one persistent state key of the owning Automation.
     fn set_state<'a>(
@@ -53,12 +57,57 @@ impl AutomationInterpreter {
         effects: &mut F,
     ) -> Result<(), DomainError> {
         let mut result = BTreeMap::new();
-        visit(action, state, trigger, &mut result, effects).await
+        visit(action, String::new(), state, trigger, &mut result, effects).await
     }
+}
+
+/// The place of a child under the action at `path`, as the action tree is written.
+fn below(path: &str, child: &str) -> String {
+    if path.is_empty() {
+        child.to_owned()
+    } else {
+        format!("{path}.{child}")
+    }
+}
+
+const STEP_REASON_BYTES: usize = 120;
+
+fn failed_step(
+    path: String,
+    call: &AutomationCompatibleCall,
+    error: &DomainError,
+    exit_code: Option<i32>,
+) -> AutomationFailedStep {
+    let call = serde_json::to_value(call).unwrap_or_default();
+    let name = |key: &str| call[key].as_str().unwrap_or_default().to_owned();
+    let mut reason = error
+        .peer_reason
+        .clone()
+        .unwrap_or_else(|| error.reason.to_owned());
+    let end = (0..=STEP_REASON_BYTES.min(reason.len()))
+        .rev()
+        .find(|end| reason.is_char_boundary(*end))
+        .unwrap_or(0);
+    reason.truncate(end);
+    AutomationFailedStep {
+        path,
+        call: format!("{}.{}", name("tool"), name("action")),
+        error_code: code_token(error.code),
+        reason: (exit_code.is_none() && !reason.is_empty()).then_some(reason),
+        exit_code,
+    }
+}
+
+fn code_token(code: ErrorCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn visit<'a, F: AutomationEffects>(
     action: &'a AutomationAction,
+    path: String,
     state: &'a mut BTreeMap<String, ScalarValue>,
     trigger: &'a BTreeMap<String, ScalarValue>,
     result: &'a mut BTreeMap<String, ScalarValue>,
@@ -80,14 +129,19 @@ fn visit<'a, F: AutomationEffects>(
                 // Cancellation and the execution budget end the run whatever the step allows.
                 effects.checkpoint()?;
                 *result = result_facts(failure.as_ref(), exit_code);
+                if let Some(error) = &failure {
+                    let step = failed_step(path, call, error, exit_code);
+                    effects.step_failed(step, on_failure.is_stop());
+                }
                 match failure {
                     Some(error) if on_failure.is_stop() => Err(error),
                     _ => Ok(()),
                 }
             }
             AutomationAction::Sequence { children } => {
-                for child in children {
-                    visit(child, state, trigger, result, effects).await?;
+                for (index, child) in children.iter().enumerate() {
+                    let path = below(&path, &format!("children[{index}]"));
+                    visit(child, path, state, trigger, result, effects).await?;
                 }
                 Ok(())
             }
@@ -102,9 +156,11 @@ fn visit<'a, F: AutomationEffects>(
                     ConditionSource::Result => evaluate_condition(condition, result),
                 };
                 if matched {
-                    visit(then, state, trigger, result, effects).await
+                    let path = below(&path, "then");
+                    visit(then, path, state, trigger, result, effects).await
                 } else if let Some(else_action) = else_action {
-                    visit(else_action, state, trigger, result, effects).await
+                    let path = below(&path, "else");
+                    visit(else_action, path, state, trigger, result, effects).await
                 } else {
                     Ok(())
                 }
@@ -114,8 +170,9 @@ fn visit<'a, F: AutomationEffects>(
                 action,
                 delay_ms,
             } => {
+                let path = below(&path, "action");
                 for index in 0..*count {
-                    visit(action, state, trigger, result, effects).await?;
+                    visit(action, path.clone(), state, trigger, result, effects).await?;
                     if index + 1 < *count && *delay_ms > 0 {
                         effects.delay(*delay_ms).await?;
                         effects.checkpoint()?;
@@ -144,12 +201,11 @@ fn result_facts(
         "succeeded".to_owned(),
         ScalarValue::Boolean(failure.is_none()),
     )]);
-    if let Some(token) = failure.and_then(|error| {
-        serde_json::to_value(error.code)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_owned))
-    }) {
-        facts.insert("error_code".to_owned(), ScalarValue::String(token));
+    if let Some(error) = failure {
+        facts.insert(
+            "error_code".to_owned(),
+            ScalarValue::String(code_token(error.code)),
+        );
     }
     if let Some(exit_code) = exit_code {
         facts.insert(

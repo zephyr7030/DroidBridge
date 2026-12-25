@@ -4,8 +4,13 @@
     <string name="about_android_support">支持 Android 13-17</string>
     <string name="about_licenses">开源许可</string>
     <string name="about_mcp_protocol_version">MCP 协议版本</string>
+    <string name="automation_next_run">下次运行 %1$s</string>
     <string name="automation_run_pending">等待开始…</string>
+    <string name="field_title">标题</string>
+    <string name="field_url">网址</string>
     <string name="run_as_not_here">这个版本不能以 %1$s 身份执行，运行时会失败</string>
+    <string name="run_exit_code">退出码 %1$d</string>
+    <string name="run_failed_step">第 %1$d 步失败</string>
     <string name="settings_support">支持卓爱桥</string>
     <string name="settings_support_summary">在 Ko-fi 上请开发者喝杯咖啡</string>
     <string name="about_repository">代码仓库</string>
@@ -292,12 +297,16 @@
     <string name="step_kind_command">运行命令</string>
     <string name="step_kind_copy">复制到剪贴板</string>
     <string name="step_kind_key">按键</string>
+    <string name="step_kind_notify">发送通知</string>
     <string name="step_kind_open_app">打开应用</string>
+    <string name="step_kind_open_url">打开网址</string>
     <string name="step_kind_tap">点击</string>
     <string name="step_kind_type">输入文字</string>
     <string name="step_kind_wait">等待</string>
     <string name="step_long_press">长按“%1$s”</string>
+    <string name="step_notify">发送通知“%1$s”</string>
     <string name="step_open_app">打开 %1$s</string>
+    <string name="step_open_url">打开 %1$s</string>
     <string name="step_otherwise">否则</string>
     <string name="step_repeat_delay">每次间隔 %1$d 毫秒</string>
     <string name="step_run_as">以 %1$s 身份执行</string>
@@ -363,6 +372,7 @@
     <string name="trigger_kind_notification">收到应用通知时</string>
     <string name="trigger_kind_once">仅一次</string>
     <string name="trigger_kind_weekly">每周</string>
+    <string name="trigger_manual">仅手动运行</string>
     <string name="trigger_network_any">网络切换时</string>
     <string name="trigger_network_cellular">切到移动网络时</string>
     <string name="trigger_network_wifi">连上 Wi-Fi 时</string>
@@ -546,6 +556,7 @@
     <string name="remote_agent_value_config">配置</string>
     <string name="remote_external_target">隧道指向 %1$s，不要改写 Host 请求头。</string>
     <string name="agent_notice_channel">智能体操作</string>
+    <string name="agent_message_channel">智能体消息</string>
     <string name="main_screen_notice">可在此终止对话</string>
     <string name="main_screen_notice_folded">展开此通知可终止对话</string>
     <string name="second_screen_title">副屏</string>

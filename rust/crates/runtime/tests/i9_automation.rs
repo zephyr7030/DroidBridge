@@ -582,11 +582,16 @@ async fn i9_element_steps_validate_their_text_and_wait() {
 
 /// Answers each Call with the next scripted outcome and records visits.
 struct ScriptedEffects {
+    failed: Vec<contract::AutomationFailedStep>,
     outcomes: Vec<Result<runtime::CallOutcome, domain::DomainError>>,
     states: Vec<(String, contract::ScalarValue)>,
 }
 
 impl runtime::AutomationEffects for ScriptedEffects {
+    fn step_failed(&mut self, step: contract::AutomationFailedStep, _ends_run: bool) {
+        self.failed.push(step);
+    }
+
     fn checkpoint(&mut self) -> Result<(), domain::DomainError> {
         Ok(())
     }
@@ -638,14 +643,23 @@ async fn run_scripted(
     Result<(), domain::DomainError>,
     Vec<(String, contract::ScalarValue)>,
 ) {
+    let (run, effects) = run_effects(action, outcome).await;
+    (run, effects.states)
+}
+
+async fn run_effects(
+    action: &contract::AutomationAction,
+    outcome: Result<runtime::CallOutcome, domain::DomainError>,
+) -> (Result<(), domain::DomainError>, ScriptedEffects) {
     let mut effects = ScriptedEffects {
+        failed: Vec::new(),
         outcomes: vec![outcome],
         states: Vec::new(),
     };
     let run = runtime::AutomationInterpreter
         .execute(action, &mut BTreeMap::new(), &BTreeMap::new(), &mut effects)
         .await;
-    (run, effects.states)
+    (run, effects)
 }
 
 fn branch(value: &str) -> Vec<(String, contract::ScalarValue)> {
@@ -698,4 +712,61 @@ async fn i9_a_continued_failure_is_readable_as_the_previous_result() {
     .await;
     assert!(run.is_ok());
     assert_eq!(states, branch("then"));
+}
+
+#[tokio::test]
+async fn i9_a_failed_step_is_told_by_its_place_and_its_cause() {
+    let condition =
+        json!({"source": "result", "key": "succeeded", "operator": "equals", "value": true});
+    let (_, effects) = run_effects(
+        &scripted_action("continue", condition.clone()),
+        Ok(runtime::CallOutcome {
+            failure: Some(contract::ErrorCode::ExecutionFailed),
+            exit_code: Some(3),
+        }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&effects.failed).unwrap(),
+        json!([{"path": "children[0]", "call": "android.launch",
+            "error_code": "EXECUTION_FAILED", "exit_code": 3}])
+    );
+    let (_, effects) = run_effects(
+        &scripted_action("stop", condition),
+        Err(domain::DomainError::new(
+            contract::ErrorCode::NotFound,
+            "no element matches",
+        )),
+    )
+    .await;
+    assert_eq!(
+        effects.failed[0].reason.as_deref(),
+        Some("no element matches")
+    );
+}
+
+#[tokio::test]
+async fn i9_a_manual_automation_waits_for_a_request_and_a_timed_one_tells_its_next_run() {
+    let (core, ..) = make_core();
+    let save = |trigger: Value| {
+        json!({"name": "a", "enabled": true, "trigger": trigger,
+            "action": {"type": "delay", "duration_ms": 1}})
+    };
+    let mut next = Vec::new();
+    for (id, trigger) in [
+        (900, json!({"type": "manual"})),
+        (902, json!({"type": "interval", "every_ms": 60_000})),
+    ] {
+        let saved = call(&core, id, "save", save(trigger)).await;
+        let automation_id = &saved["result"]["automation_id"];
+        let got = call(
+            &core,
+            id + 1,
+            "get",
+            json!({"automation_id": automation_id}),
+        )
+        .await;
+        next.push(got["result"].get("next_run_at").is_some());
+    }
+    assert_eq!(next, [false, true]);
 }

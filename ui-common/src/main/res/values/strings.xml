@@ -5,8 +5,13 @@
     <string name="about_licenses">Licenses</string>
     <string name="about_mcp_protocol_version">MCP protocol version</string>
     <string name="about_repository">Repository</string>
+    <string name="automation_next_run">Next run %1$s</string>
     <string name="automation_run_pending">Waiting to start…</string>
+    <string name="field_title">Title</string>
+    <string name="field_url">Web address</string>
     <string name="run_as_not_here">This edition cannot run as %1$s, so the step fails</string>
+    <string name="run_exit_code">Exit code %1$d</string>
+    <string name="run_failed_step">Step %1$d failed</string>
     <string name="settings_support">Support DroidBridge</string>
     <string name="settings_support_summary">Buy the developer a coffee on Ko-fi</string>
     <string name="about_third_party_notices">Third-party notices</string>
@@ -293,12 +298,16 @@
     <string name="step_kind_command">Run command</string>
     <string name="step_kind_copy">Copy to clipboard</string>
     <string name="step_kind_key">Press key</string>
+    <string name="step_kind_notify">Send notification</string>
     <string name="step_kind_open_app">Open app</string>
+    <string name="step_kind_open_url">Open web address</string>
     <string name="step_kind_tap">Tap</string>
     <string name="step_kind_type">Type text</string>
     <string name="step_kind_wait">Wait</string>
     <string name="step_long_press">Long-press “%1$s”</string>
+    <string name="step_notify">Notify “%1$s”</string>
     <string name="step_open_app">Open %1$s</string>
+    <string name="step_open_url">Open %1$s</string>
     <string name="step_otherwise">Otherwise</string>
     <string name="step_repeat_delay">%1$d ms between runs</string>
     <string name="step_run_as">Runs as %1$s</string>
@@ -364,6 +373,7 @@
     <string name="trigger_kind_notification">When an app notifies</string>
     <string name="trigger_kind_once">Once</string>
     <string name="trigger_kind_weekly">Every week</string>
+    <string name="trigger_manual">Only when run by hand</string>
     <string name="trigger_network_any">When the network changes</string>
     <string name="trigger_network_cellular">When mobile data takes over</string>
     <string name="trigger_network_wifi">When Wi-Fi connects</string>
@@ -550,6 +560,7 @@
     <string name="remote_agent_value_config">Configuration</string>
     <string name="remote_external_target">Point the tunnel to %1$s and keep the Host header.</string>
     <string name="agent_notice_channel">Agent activity</string>
+    <string name="agent_message_channel">Agent messages</string>
     <string name="main_screen_notice">You can end the chat here</string>
     <string name="main_screen_notice_folded">Expand this to end the chat</string>
     <string name="second_screen_title">Second screen</string>

@@ -10,9 +10,9 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use contract::{
-    AutomationAction, AutomationExecutionState, AutomationExecutionSummary, AutomationId,
-    AutomationTaskResult, AutomationTrigger, ErrorCode, ExecutionId, MotherTool, PublicError,
-    RuntimeReadiness, ScalarValue, TaskState, TaskTerminalResult, True, UuidV4,
+    AutomationAction, AutomationExecutionState, AutomationExecutionSummary, AutomationFailedStep,
+    AutomationId, AutomationTaskResult, AutomationTrigger, ErrorCode, ExecutionId, MotherTool,
+    PublicError, RuntimeReadiness, ScalarValue, TaskState, TaskTerminalResult, True, UuidV4,
 };
 use domain::{
     CONTAINS_SUFFIX, DomainError, MAX_QUEUED_TASKS, NOTIFICATION_POSTED_EVENT, TaskEvent,
@@ -127,15 +127,23 @@ where
         &self,
         execution_id: &ExecutionId,
         outcome: AutomationExecutionOutcome,
+        failed_step: Option<AutomationFailedStep>,
         timestamp: String,
     ) -> Result<AutomationExecutionSummary, DomainError> {
         self.until_stored(|| {
             let outcome = outcome.clone();
+            let failed_step = failed_step.clone();
             let timestamp = timestamp.clone();
             async move {
                 self.state_transition(|state, _| {
-                    settle_automation_in_state(state, execution_id, outcome, &timestamp)
-                        .map(|summary| (summary, true))
+                    settle_automation_in_state(
+                        state,
+                        execution_id,
+                        outcome,
+                        failed_step,
+                        &timestamp,
+                    )
+                    .map(|summary| (summary, true))
                 })
                 .await
             }
@@ -473,6 +481,7 @@ fn create_execution(
         started_at: None,
         ended_at: None,
         error_code: None,
+        failed_step: None,
     };
     let mut lifecycle = TaskLifecycle::new();
     lifecycle.apply(TaskEvent::Queue)?;
@@ -584,6 +593,7 @@ pub(crate) fn settle_automation_in_state(
     state: &mut RuntimeState,
     execution_id: &ExecutionId,
     outcome: AutomationExecutionOutcome,
+    failed_step: Option<AutomationFailedStep>,
     timestamp: &str,
 ) -> Result<AutomationExecutionSummary, DomainError> {
     let execution_index = execution_index(state, execution_id)?;
@@ -663,6 +673,7 @@ pub(crate) fn settle_automation_in_state(
         summary.state = execution_state;
         summary.ended_at = Some(timestamp.to_owned());
         summary.error_code = error_code;
+        summary.failed_step = failed_step;
         summary.clone()
     };
     let record_index = state
@@ -725,6 +736,7 @@ pub(crate) fn interrupt_old_instance_automation_executions(
                 capability: None,
                 details: None,
             }),
+            None,
             timestamp,
         )?;
     }

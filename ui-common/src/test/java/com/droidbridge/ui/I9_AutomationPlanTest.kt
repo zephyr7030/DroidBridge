@@ -171,4 +171,21 @@ class I9_AutomationPlanTest {
             ),
         )
     }
+
+    @Test
+    fun a_web_address_a_message_and_a_manual_trigger_come_back_as_they_were_saved() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        fun roundTrip(steps: List<PlanStep>) = AutomationPlans.decode(
+            AutomationPlans.encode(
+                AutomationPlan("name", true, PlanTrigger.Manual, steps), zone, java.time.LocalDate.of(2026, 9, 22),
+            ),
+            zone,
+        )
+        val steps = listOf(PlanStep.OpenUrl("https://example.com/a?b=c"), PlanStep.Notify("完成", "下载好了", true))
+        assertEquals(AutomationPlan("name", true, PlanTrigger.Manual, steps), roundTrip(steps))
+        fun address(typed: String) = (roundTrip(listOf(PlanStep.OpenUrl(typed)))!!.steps.single() as PlanStep.OpenUrl).url
+        assertEquals("https://example.com", address("example.com"))
+        assertEquals("https://localhost:8080/x", address(" localhost:8080/x"))
+        assertEquals("tel:10086", address("tel:10086"))
+    }
 }

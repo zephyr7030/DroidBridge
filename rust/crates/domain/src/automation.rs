@@ -1,11 +1,11 @@
 use crate::DomainError;
 use contract::{
-    AndroidClipboardInput, AndroidLaunchInput, Automation, AutomationAction, AutomationAndroidCall,
-    AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput,
-    AutomationFilesystemCall, AutomationId, AutomationNetworkCall, AutomationTrigger,
-    AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation, ExecutionId,
-    FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, PointTarget,
-    RunAs, ScalarValue, TaskId, VisualInteractInput, VisualScreen,
+    AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, Automation, AutomationAction,
+    AutomationAndroidCall, AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput,
+    AutomationFilesystemCall, AutomationId, AutomationNetworkCall, AutomationNotificationInput,
+    AutomationTrigger, AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation,
+    ExecutionId, FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput,
+    PointTarget, RunAs, ScalarValue, TaskId, VisualInteractInput, VisualScreen,
 };
 use std::collections::BTreeMap;
 
@@ -284,6 +284,46 @@ fn validate_clipboard(input: &AndroidClipboardInput) -> Result<(), DomainError> 
     }
 }
 
+/// The Android surface checks the rest again when the step runs.
+fn validate_intent(input: &AndroidIntentInput) -> Result<(), DomainError> {
+    let uri = |value: &str| bounded(value, 1, 4096, "data_uri is out of bounds");
+    match input {
+        AndroidIntentInput::View {
+            data_uri,
+            package_name,
+        } => {
+            uri(data_uri)?;
+            package_name.as_deref().map_or(Ok(()), package)
+        }
+        AndroidIntentInput::ExplicitActivity {
+            package_name,
+            class_name,
+            data_uri,
+            extras,
+            ..
+        } => {
+            package(package_name)?;
+            class(class_name)?;
+            if extras.as_ref().is_some_and(|extras| extras.len() > 32) {
+                return Err(DomainError::invalid("intent extras exceed the key limit"));
+            }
+            data_uri.as_deref().map_or(Ok(()), uri)
+        }
+    }
+}
+
+fn validate_message(input: &AutomationNotificationInput) -> Result<(), DomainError> {
+    let AutomationNotificationInput::Post { title, text } = input;
+    let fits = |value: &str, limit| !value.trim().is_empty() && value.chars().count() <= limit;
+    if fits(title, 100) && fits(text, 1_000) {
+        Ok(())
+    } else {
+        Err(DomainError::invalid(
+            "a notification takes a title of up to 100 characters and a text of up to 1000",
+        ))
+    }
+}
+
 fn validate_call(call: &AutomationCompatibleCall) -> Result<(), DomainError> {
     match call {
         AutomationCompatibleCall::Filesystem {
@@ -310,6 +350,12 @@ fn validate_call(call: &AutomationCompatibleCall) -> Result<(), DomainError> {
         AutomationCompatibleCall::Android {
             call: AutomationAndroidCall::Clipboard(input),
         } => validate_clipboard(input),
+        AutomationCompatibleCall::Android {
+            call: AutomationAndroidCall::Intent(input),
+        } => validate_intent(input),
+        AutomationCompatibleCall::Android {
+            call: AutomationAndroidCall::Notification(input),
+        } => validate_message(input),
     }
 }
 
@@ -480,6 +526,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
     }
     state(&automation.state)?;
     match &automation.trigger {
+        AutomationTrigger::Manual {} => {}
         AutomationTrigger::At { at } => {
             bounded(at, 1, 64, "Automation at instant is out of bounds")?;
         }

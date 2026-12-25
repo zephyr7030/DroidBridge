@@ -846,6 +846,7 @@ where
                             &operation,
                             false,
                         )),
+                        None,
                         &ended_at,
                     )?;
                 }

@@ -1,6 +1,6 @@
 use crate::{
-    AndroidClipboardInput, AndroidLaunchInput, AutomationExecutionState, AutomationId,
-    CommandRunInput, ExecutionId, FilesystemDownloadInput, FilesystemManageInput,
+    AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, AutomationExecutionState,
+    AutomationId, CommandRunInput, ExecutionId, FilesystemDownloadInput, FilesystemManageInput,
     NetworkDiagnoseInput, ScalarValue, TaskId, VisualInteractInput,
 };
 use schemars::JsonSchema;
@@ -46,6 +46,9 @@ pub enum AutomationTrigger {
         #[schemars(length(max = 32))]
         r#match: Option<BTreeMap<String, ScalarValue>>,
     },
+    /// Runs only when the user or `run` asks for it.
+    #[serde(rename = "manual")]
+    Manual {},
 }
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub enum ConditionSource {
@@ -189,6 +192,24 @@ pub enum AutomationAndroidCall {
     Launch(AndroidLaunchInput),
     #[serde(rename = "clipboard")]
     Clipboard(AndroidClipboardInput),
+    /// `view` opens a URL, in the app that Android has for it.
+    #[serde(rename = "intent")]
+    Intent(AndroidIntentInput),
+    #[serde(rename = "notification")]
+    Notification(AutomationNotificationInput),
+}
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "operation")]
+pub enum AutomationNotificationInput {
+    /// Send the user a notification in DroidBridge's name.
+    #[serde(rename = "post")]
+    Post {
+        #[schemars(length(min = 1, max = 100))]
+        title: String,
+        #[schemars(length(min = 1, max = 1000))]
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
@@ -297,10 +318,14 @@ impl From<AutomationActionWire> for AutomationAction {
 
 impl<'de> Deserialize<'de> for AutomationAction {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
         let object = value
-            .as_object()
+            .as_object_mut()
             .ok_or_else(|| de::Error::custom("Automation action must be an object"))?;
+        // Only a call names a tool.
+        if !object.contains_key("type") && object.contains_key("tool") {
+            object.insert("type".to_owned(), "call".into());
+        }
         let action_type = object
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -349,6 +374,23 @@ pub struct AutomationExecutionSummary {
     pub ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// The step that ended a failed run, or, in a run that completed, the last step that failed and was passed over with `on_failure: continue`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<AutomationFailedStep>,
+}
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationFailedStep {
+    /// Where the step stands in the action, such as `children[1]` or `children[0].then`; empty when the action is that one step.
+    pub path: String,
+    /// The call it makes, such as `command.run`.
+    pub call: String,
+    pub error_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How the command of the step exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -385,6 +427,9 @@ pub struct AutomationGetInput {
 #[serde(deny_unknown_fields)]
 pub struct AutomationGetResult {
     pub automation: Automation,
+    /// When its trigger is due next; absent when it is disabled or waits for an event or a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
     pub history: Vec<AutomationExecutionSummary>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

@@ -366,6 +366,44 @@ impl RootCommandGuard {
         }
     }
 
+    pub(crate) fn install_apk(
+        &self,
+        execution_id: &UuidV4,
+        path: String,
+        claim: &LocalExecutionClaim,
+    ) -> Result<CommandProcessOutcome, ExecutionFailure> {
+        let settlement = self.run_with_stdout(
+            execution_id,
+            CommandProcessRequest {
+                run_as: RunAs::Root,
+                program: "/system/bin/sh".to_owned(),
+                arguments: vec![
+                    "-c".to_owned(),
+                    runtime::APK_INSTALL_SCRIPT.to_owned(),
+                    "sh".to_owned(),
+                    path,
+                ],
+                cwd: Some("/".to_owned()),
+                stdin: None,
+                timeout_ms: runtime::APK_INSTALL_TIMEOUT_MS,
+                max_output_bytes: 65_536,
+            },
+            claim,
+            None,
+        )?;
+        let (code, reason) = match settlement.outcome.cause {
+            CommandProcessCause::Exited => return Ok(settlement.outcome),
+            CommandProcessCause::Timeout => (ErrorCode::Timeout, "installation timed out"),
+            CommandProcessCause::Cancelled | CommandProcessCause::OwnerLost => {
+                (ErrorCode::Cancelled, "installation stopped")
+            }
+        };
+        Err(ExecutionFailure {
+            error: DomainError::new(code, reason),
+            cleanup_verified: settlement.cleanup_verified,
+        })
+    }
+
     /// Runs the platform `content` command with one fixed argument array and returns its bounded
     /// streams. The command exits 0 even when the provider refuses, so the verdict is read from
     /// its standard error by the caller.
@@ -616,9 +654,23 @@ impl RootCommandGuard {
                 Arc::clone(&stop),
                 sender.clone(),
             ),
-            None => spawn_drainer(stdout_read, limit, Arc::clone(&stop), false, sender.clone()),
+            None => spawn_drainer(
+                stdout_read,
+                limit,
+                Arc::clone(&stop),
+                false,
+                sender.clone(),
+                execution_id.clone(),
+            ),
         };
-        let stderr_reader = spawn_drainer(stderr_read, limit, Arc::clone(&stop), true, sender);
+        let stderr_reader = spawn_drainer(
+            stderr_read,
+            limit,
+            Arc::clone(&stop),
+            true,
+            sender,
+            execution_id.clone(),
+        );
         let stdin_writer = stdin_source.map(|(mut writer, bytes)| {
             thread::spawn(move || {
                 // A command that closes its input early is not a failure.
@@ -848,9 +900,10 @@ fn spawn_drainer(
     stop: Arc<AtomicBool>,
     is_stderr: bool,
     sender: Sender<(bool, Result<BoundedStream, DomainError>)>,
+    execution_id: UuidV4,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let _ = sender.send((is_stderr, drain(file, limit, &stop)));
+        let _ = sender.send((is_stderr, drain(file, limit, &stop, &execution_id)));
     })
 }
 
@@ -868,7 +921,12 @@ fn spawn_file_drainer(
 
 /// Retains the bounded prefix of one stream and keeps reading to end-of-file so the
 /// writer is never blocked by this process.
-fn drain(file: fs::File, limit: usize, stop: &AtomicBool) -> Result<BoundedStream, DomainError> {
+fn drain(
+    file: fs::File,
+    limit: usize,
+    stop: &AtomicBool,
+    execution_id: &UuidV4,
+) -> Result<BoundedStream, DomainError> {
     let fd = file.as_raw_fd();
     let mut bytes = Vec::with_capacity(limit.min(READ_CHUNK_BYTES));
     let mut truncated = false;
@@ -916,6 +974,7 @@ fn drain(file: fs::File, limit: usize, stop: &AtomicBool) -> Result<BoundedStrea
             return Ok(BoundedStream { bytes, truncated });
         }
         let count = usize::try_from(count).unwrap_or(buffer.len());
+        runtime::progress::command_output(execution_id.as_str(), &buffer[..count]);
         let remaining = limit.saturating_sub(bytes.len());
         if remaining > 0 {
             let take = remaining.min(count);

@@ -304,7 +304,8 @@ private class AccessibilityVisualAdapter(
                     val handles = linkedMapOf<String, ObservedNode>()
                     val publicNodes = buildJsonArray {
                         selected.forEachIndexed { index, node ->
-                            val nodeRef = "$observationId/$index"
+                            // Its owner is named as the Runtime names it.
+                            val nodeRef = "${observationId.take(8)}:$index"
                             handles[nodeRef] = ObservedNode(node.handle, node.facts.identity())
                             add(node.publicJson(nodeRef))
                         }

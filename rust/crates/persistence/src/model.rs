@@ -164,7 +164,9 @@ pub enum StoredPackageInspectFact {
 pub enum StoredAndroidRoute {
     PackageInspect(StoredPackageInspectFact),
     PackageList,
-    PackageForceStop,
+    #[serde(rename = "package_force_stop")]
+    PackageChange,
+    OwnApp,
     LaunchOrIntent,
     ClipboardRead,
     Clipboard,
@@ -990,7 +992,8 @@ impl From<AndroidRoute> for StoredAndroidRoute {
         match value {
             AndroidRoute::PackageInspect(fact) => Self::PackageInspect(fact.into()),
             AndroidRoute::PackageList => Self::PackageList,
-            AndroidRoute::PackageForceStop => Self::PackageForceStop,
+            AndroidRoute::PackageChange => Self::PackageChange,
+            AndroidRoute::OwnApp => Self::OwnApp,
             AndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
             AndroidRoute::ClipboardRead => Self::ClipboardRead,
             AndroidRoute::Clipboard => Self::Clipboard,
@@ -1004,7 +1007,8 @@ impl From<StoredAndroidRoute> for AndroidRoute {
         match value {
             StoredAndroidRoute::PackageInspect(fact) => Self::PackageInspect(fact.into()),
             StoredAndroidRoute::PackageList => Self::PackageList,
-            StoredAndroidRoute::PackageForceStop => Self::PackageForceStop,
+            StoredAndroidRoute::PackageChange => Self::PackageChange,
+            StoredAndroidRoute::OwnApp => Self::OwnApp,
             StoredAndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
             StoredAndroidRoute::ClipboardRead => Self::ClipboardRead,
             StoredAndroidRoute::Clipboard => Self::Clipboard,

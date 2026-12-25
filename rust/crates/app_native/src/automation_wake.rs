@@ -7,9 +7,43 @@ use contract::{CapabilityState, ErrorCode, ExecutionClass};
 use domain::DomainError;
 use runtime::{
     AdmittedExecution, AndroidExecutionDispatch, AutomationWakeDue, AutomationWakeProjection,
-    CapabilityPort, ExecutionPayload, ExecutorRecord, PortFuture, ProviderToken,
+    CapabilityPort, CapabilitySnapshot, ExecutionPayload, ExecutorRecord, PortFuture,
+    ProviderToken,
 };
 use tokio::sync::Notify;
+
+/// What the Runtime itself asks of the App framework, outside any caller's request.
+fn framework_execution(
+    capability: CapabilitySnapshot,
+    operation: &str,
+) -> Result<AdmittedExecution, DomainError> {
+    Ok(AdmittedExecution {
+        execution_id: crate::new_uuid()?,
+        task_id: None,
+        executor: ExecutorRecord {
+            host: capability.context.host,
+            provider: ProviderToken::AppFramework,
+            execution_class: ExecutionClass::AndroidFramework,
+            capability_generation: capability.resolver_facts.generations.app_framework,
+            fence: contract::Fence {
+                runtime_epoch: capability.fence.runtime_epoch,
+                host_generation: capability.fence.host_generation,
+                runtime_instance_id: capability.fence.runtime_instance_id,
+            },
+        },
+        payload: ExecutionPayload::OpaqueOperation(operation.to_owned()),
+    })
+}
+
+/// None while the App framework cannot be asked.
+pub(crate) fn battery<D: AndroidExecutionDispatch, C: CapabilityPort>(
+    dispatch: &D,
+    capabilities: &C,
+) -> Option<contract::Battery> {
+    let execution = framework_execution(capabilities.current().ok()?, "context.battery").ok()?;
+    let reply = dispatch.dispatch("BatteryStatus", b"{}", &execution).ok()?;
+    serde_json::from_slice(&reply.payload).ok()
+}
 
 pub(crate) struct ApkAlarmWake<D, C> {
     dispatch: D,
@@ -48,22 +82,7 @@ where
             // loss; the persisted due stays unchanged and is applied when it returns.
             return Ok(false);
         }
-        let execution = AdmittedExecution {
-            execution_id: crate::new_uuid()?,
-            task_id: None,
-            executor: ExecutorRecord {
-                host: capability.context.host,
-                provider: ProviderToken::AppFramework,
-                execution_class: ExecutionClass::AndroidFramework,
-                capability_generation: capability.resolver_facts.generations.app_framework,
-                fence: contract::Fence {
-                    runtime_epoch: capability.fence.runtime_epoch,
-                    host_generation: capability.fence.host_generation,
-                    runtime_instance_id: capability.fence.runtime_instance_id,
-                },
-            },
-            payload: ExecutionPayload::OpaqueOperation("automation.wake".to_owned()),
-        };
+        let execution = framework_execution(capability, "automation.wake")?;
         let (primitive, payload, expected) = match due {
             Some(due) => (
                 "AlarmSchedule",

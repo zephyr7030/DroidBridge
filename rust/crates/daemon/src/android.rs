@@ -9,8 +9,8 @@ use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
 use runtime::{
     ActivityShown, AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
-    AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LocalExecutionClaim,
-    PrivilegedPackageRecord, ProviderToken,
+    AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LauncherNames,
+    LocalExecutionClaim, PrivilegedPackageRecord, ProviderToken,
 };
 use serde_json::{Value, json};
 use std::{
@@ -321,13 +321,67 @@ fn child_failure() -> DomainError {
 pub(crate) struct MagiskAndroidPort {
     root: Arc<RootCommandGuard>,
     helper: HelperPort,
+    frontend_package: &'static str,
 }
 
 impl MagiskAndroidPort {
-    pub(crate) fn new(root: Arc<RootCommandGuard>, helper: HelperPort) -> Self {
-        Self { root, helper }
+    pub(crate) fn new(
+        root: Arc<RootCommandGuard>,
+        helper: HelperPort,
+        frontend_package: &'static str,
+    ) -> Self {
+        Self {
+            root,
+            helper,
+            frontend_package,
+        }
+    }
+
+    /// Has the frontend App do what only an App can, through its provider, which Android starts
+    /// for the call.
+    fn ask_frontend(
+        &self,
+        execution: &AdmittedExecution,
+        method: &str,
+        argument: Option<String>,
+        claim: &LocalExecutionClaim,
+    ) -> Result<String, ExecutionFailure> {
+        if execution.executor.provider != ProviderToken::MagiskNative {
+            return Err(stale());
+        }
+        let mut arguments = vec![
+            "call".to_owned(),
+            "--uri".to_owned(),
+            format!("content://{}.secondscreen", self.frontend_package),
+            "--method".to_owned(),
+            method.to_owned(),
+        ];
+        if let Some(argument) = argument {
+            arguments.extend(["--arg".to_owned(), argument]);
+        }
+        let outcome = self.root.run_content(
+            &execution.execution_id,
+            arguments,
+            None,
+            FRONTEND_ANSWER_BYTES,
+            claim,
+        )?;
+        // `content` prints the returned Bundle, whose only entry is the answer.
+        String::from_utf8(outcome.stdout)
+            .ok()
+            .filter(|_| !outcome.stdout_truncated)
+            .and_then(|printed| {
+                printed
+                    .trim_end()
+                    .strip_prefix("Result: Bundle[{facts=")?
+                    .strip_suffix("}]")
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| clean(invalid_response()))
     }
 }
+
+const FRONTEND_ANSWER_BYTES: u64 = 1_048_576;
 
 fn clean(error: DomainError) -> ExecutionFailure {
     ExecutionFailure {
@@ -393,6 +447,52 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
             );
         }
         runtime::canonical_inventory(records).map_err(clean)
+    }
+
+    fn launcher_names(
+        &self,
+        execution: &AdmittedExecution,
+        claim: &LocalExecutionClaim,
+    ) -> Result<LauncherNames, ExecutionFailure> {
+        let answer = self.ask_frontend(execution, "launcher_names", None, claim)?;
+        runtime::decode_launcher_names(answer.as_bytes()).map_err(clean)
+    }
+
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        if execution.executor.provider != ProviderToken::MagiskNative {
+            return Err(stale());
+        }
+        let outcome = self
+            .root
+            .install_apk(&execution.execution_id, path.to_owned(), claim)?;
+        let output = [outcome.stdout, outcome.stderr].concat();
+        runtime::install_outcome(outcome.exit_code, &String::from_utf8_lossy(&output))
+            .map_err(clean)
+    }
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        title: &str,
+        text: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        let message = json!({"title": title, "text": text}).to_string();
+        match self
+            .ask_frontend(execution, "notification_post", Some(message), claim)?
+            .as_str()
+        {
+            r#"{"completed":true}"# => Ok(()),
+            r#"{"completed":false}"# => Err(clean(runtime::name_missing_notification_permission(
+                DomainError::new(ErrorCode::PermissionDenied, "notification refused"),
+            ))),
+            _ => Err(clean(invalid_response())),
+        }
     }
 
     fn force_stop(

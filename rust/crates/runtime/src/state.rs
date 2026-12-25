@@ -156,6 +156,9 @@ impl TaskRecord {
             cancel_requested: self.lifecycle.cancel_requested(),
             waiting_reason: self.waiting_reason.clone(),
             execution_class: self.execution_class(),
+            progress: (!self.lifecycle.is_terminal())
+                .then(|| crate::progress::of(&self.execution_id))
+                .flatten(),
             result: self.result.clone(),
             error: self.error.clone(),
         }

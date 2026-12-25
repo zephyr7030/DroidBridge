@@ -2,6 +2,7 @@ package com.droidbridge.root
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -9,6 +10,8 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
 import android.provider.Settings
+import com.droidbridge.secondscreen.AgentMessage
+import com.droidbridge.secondscreen.LauncherLabels
 import com.droidbridge.secondscreen.SecondScreenPresenter
 import com.droidbridge.secondscreen.SecondScreenReply
 import kotlinx.coroutines.CoroutineScope
@@ -19,10 +22,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 
 /**
  * Shows the small window of the second screen, which only an app may do. [SecondScreenServer] calls
@@ -30,7 +35,20 @@ import kotlinx.serialization.json.long
  * server holds on to the provider.
  */
 internal class SecondScreenWindowProvider : ContentProvider() {
-    private lateinit var presenter: SecondScreenPresenter
+    // A provider answers before the Application has been created; the main thread does not.
+    private val graph by lazy {
+        val app = requireNotNull(context).applicationContext as RootApplication
+        runBlocking { withContext(Dispatchers.Main) { app.graph } }
+    }
+    private val presenter by lazy {
+        val context = requireNotNull(context)
+        SecondScreenPresenter(
+            context,
+            CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            graph.mainScreenWindows,
+            windowAllowed = { Settings.canDrawOverlays(context) },
+        )
+    }
     private var latest: Link? = null
 
     private class Link(val binder: IBinder, override val session: Long) : SecondScreenPresenter.Link {
@@ -45,7 +63,21 @@ internal class SecondScreenWindowProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         if (Binder.getCallingUid() != Process.ROOT_UID) throw SecurityException("only the root backend may call this")
-        if (method == MAIN_SCREEN) return showMainScreenNotice(requireNotNull(arg))
+        when (method) {
+            MAIN_SCREEN -> return showMainScreenNotice(requireNotNull(arg))
+            LAUNCHER_NAMES -> return asThisApp { context ->
+                LauncherLabels(context, context.packageManager).facts()
+            }
+            NOTIFICATION_POST -> return asThisApp { context ->
+                val message = Json.parseToJsonElement(requireNotNull(arg)).jsonObject
+                val posted = AgentMessage.post(
+                    context,
+                    message.getValue("title").jsonPrimitive.content,
+                    message.getValue("text").jsonPrimitive.content,
+                )
+                buildJsonObject { put("completed", posted) }
+            }
+        }
         val link = link(requireNotNull(extras))
         val request = Json.parseToJsonElement(requireNotNull(arg)).jsonObject
         val caller = Binder.clearCallingIdentity()
@@ -58,14 +90,22 @@ internal class SecondScreenWindowProvider : ContentProvider() {
         }
     }
 
+    /** Answers with nothing but the facts, which the backend reads from the printed bundle. */
+    private fun asThisApp(answer: (Context) -> JsonObject): Bundle {
+        val caller = Binder.clearCallingIdentity()
+        try {
+            return Bundle().apply { putString(FACTS, answer(requireNotNull(context)).toString()) }
+        } finally {
+            Binder.restoreCallingIdentity(caller)
+        }
+    }
+
     private fun showMainScreenNotice(notice: String): Bundle {
         val facts = Json.parseToJsonElement(notice).jsonObject
         val caller = Binder.clearCallingIdentity()
         try {
             runBlocking {
-                // A provider answers before the Application has been created; the main thread does not.
-                val app = requireNotNull(context).applicationContext as RootApplication
-                withContext(Dispatchers.Main) { app.graph }.mainScreenNotice.show(
+                graph.mainScreenNotice.show(
                     agent = facts["agent"]?.jsonPrimitive?.contentOrNull,
                     renewal = facts.getValue("renewal").jsonPrimitive.boolean,
                     lifetimeMillis = facts.getValue("lifetime_ms").jsonPrimitive.long,
@@ -87,15 +127,7 @@ internal class SecondScreenWindowProvider : ContentProvider() {
         }
     }
 
-    override fun onCreate(): Boolean {
-        val context = requireNotNull(context)
-        presenter = SecondScreenPresenter(
-            context,
-            CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            windowAllowed = { Settings.canDrawOverlays(context) },
-        )
-        return true
-    }
+    override fun onCreate() = true
 
     override fun query(uri: Uri, columns: Array<String>?, where: String?, values: Array<String>?, order: String?): Cursor? = null
     override fun getType(uri: Uri): String? = null
@@ -106,6 +138,8 @@ internal class SecondScreenWindowProvider : ContentProvider() {
     companion object {
         const val METHOD = "second_screen"
         const val MAIN_SCREEN = "main_screen"
+        const val LAUNCHER_NAMES = "launcher_names"
+        const val NOTIFICATION_POST = "notification_post"
         const val HOST = "host"
         const val SESSION = "session"
         const val FACTS = "facts"

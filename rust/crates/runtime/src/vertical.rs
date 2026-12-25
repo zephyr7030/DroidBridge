@@ -1,6 +1,6 @@
 use contract::{
-    Availability, CapabilityState, Compatibility, CompatibilityState, ComponentStatus, ContextCall,
-    ContextDetail, ContextDiagnosticsResult, ContextStatusCompact, ContextStatusFull,
+    Availability, Battery, CapabilityState, Compatibility, CompatibilityState, ComponentStatus,
+    ContextCall, ContextDetail, ContextDiagnosticsResult, ContextStatusCompact, ContextStatusFull,
     DeviceCompact, DeviceFull, ErrorCode, FaultFact, FaultRoleName, GrantFacts, IntegrationFact,
     MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent, RuntimeHost, RuntimeReadiness,
     RuntimeStatus, UuidV4, VersionFact,
@@ -17,6 +17,9 @@ use std::{
 };
 
 pub const UI_ENVELOPE_LIMIT_BYTES: usize = 262_144;
+
+/// Answers none when the host cannot tell.
+pub type BatterySource = Arc<dyn Fn() -> Option<Battery> + Send + Sync>;
 
 /// The host's S-SEC-005 fault files, which only the host knows how to locate and read.
 pub trait FaultSource: Send + Sync {
@@ -68,6 +71,7 @@ pub struct ApkRuntimeVertical {
     device_name: Arc<Mutex<String>>,
     release: crate::release::ReleaseWatch,
     faults: Arc<Mutex<Option<Arc<dyn FaultSource>>>>,
+    battery: Arc<Mutex<Option<BatterySource>>>,
 }
 
 impl ApkRuntimeVertical {
@@ -105,6 +109,7 @@ impl ApkRuntimeVertical {
                 environment.version_code,
             ),
             faults: Arc::default(),
+            battery: Arc::default(),
             environment,
             host,
             registrations: Arc::new(Mutex::new(registrations)),
@@ -227,6 +232,19 @@ impl ApkRuntimeVertical {
         Ok(())
     }
 
+    /// Where the battery level is read each time it is told.
+    pub fn set_battery_source(&self, source: BatterySource) -> Result<(), DomainError> {
+        *self.battery.lock().map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "battery source lock failed")
+        })? = Some(source);
+        Ok(())
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        let source = self.battery.lock().ok()?.clone();
+        source.and_then(|read| read())
+    }
+
     fn context_diagnostics(&self) -> Result<Value, DomainError> {
         let source = self
             .faults
@@ -307,6 +325,7 @@ impl ApkRuntimeVertical {
         let value = match detail {
             ContextDetail::Compact => serde_json::to_value(ContextStatusCompact {
                 device: DeviceCompact {
+                    battery: self.battery(),
                     sdk_int: self.environment.sdk_int,
                     abi: self.environment.abi.clone(),
                     timezone: self.environment.timezone.clone(),
@@ -346,6 +365,7 @@ impl ApkRuntimeVertical {
                 };
                 serde_json::to_value(ContextStatusFull {
                     device: DeviceFull {
+                        battery: self.battery(),
                         sdk_int: self.environment.sdk_int,
                         abi: self.environment.abi.clone(),
                         timezone: self.environment.timezone.clone(),

@@ -142,12 +142,13 @@ class SecondScreenWindow private constructor(
     private val notice: SecondScreenNotice?,
     /** The accessibility service whose windows nothing covers or hides; null for an ordinary one. */
     private val service: Context?,
+    private val windows: MainScreenWindows,
 ) {
-    constructor(context: Context, scope: CoroutineScope, notice: SecondScreenNotice) :
-        this(context, scope, notice, service = null)
+    constructor(context: Context, scope: CoroutineScope, notice: SecondScreenNotice, windows: MainScreenWindows) :
+        this(context, scope, notice, service = null, windows)
 
-    constructor(context: Context, scope: CoroutineScope, service: Context?) :
-        this(context, scope, notice = null, service)
+    constructor(context: Context, scope: CoroutineScope, service: Context?, windows: MainScreenWindows) :
+        this(context, scope, notice = null, service, windows)
 
     interface Source {
         fun frame(afterFrame: Long): Bundle
@@ -232,7 +233,10 @@ class SecondScreenWindow private constructor(
         }
         source = next
         act = next::act
-        val view = shown ?: attach().also { updates = scope.launch(Dispatchers.Default) { follow(it) } }
+        if (shown == null) attach { latest == answer }?.let { updates = scope.launch(Dispatchers.Default) { follow(it) } }
+        // A newer answer has decided about the window meanwhile.
+        if (latest != answer) return@withContext
+        val view = shown ?: return@withContext
         if (notice != null && (state is State.Working || !notice.shown)) {
             val agent = (state as? State.Working)?.agent ?: string(R.string.second_screen_agent)
             notice.show(string(R.string.second_screen_in_use, agent)) { source?.act("stop") }
@@ -246,13 +250,7 @@ class SecondScreenWindow private constructor(
     /** Throws when Android refuses the window. */
     suspend fun showMainScreen(agent: String?, stop: () -> Unit) = withContext(Dispatchers.Main) {
         act = { stop() }
-        (shown ?: attach(R.string.agent_notice_channel)).render(State.MainScreen(agent))
-    }
-
-    /** Neither seen nor touched while it is aside. Returns once Android has applied that. */
-    suspend fun stepAside(aside: Boolean) {
-        val moved = withContext(Dispatchers.Main) { shown?.stepAside(aside) == true }
-        if (moved && aside) delay(ASIDE_MS)
+        (shown ?: attach(R.string.agent_notice_channel))?.render(State.MainScreen(agent))
     }
 
     /** Whether the user can see it, or null where Android cannot tell. */
@@ -273,6 +271,7 @@ class SecondScreenWindow private constructor(
             delay(turnAt + APP_SWITCH_MS - SystemClock.uptimeMillis())
             withTimeoutOrNull(turnAt + 2 * APP_SWITCH_MS - SystemClock.uptimeMillis()) { presented.first { it } }
             if (presented.value && view.state is State.UserTurn) seen = true
+            if (!seen && view.isAside) return@withContext null
         }
         seen
     }
@@ -286,7 +285,7 @@ class SecondScreenWindow private constructor(
             window = when {
                 shown?.presented?.value == true -> true
                 // It may still be on its way in, or the shade may have passed over it.
-                since == null || SystemClock.uptimeMillis() - since < APP_SWITCH_MS -> null
+                since == null || shown?.isAside == true || SystemClock.uptimeMillis() - since < APP_SWITCH_MS -> null
                 else -> false
             },
             notice = notice?.visible == true,
@@ -314,17 +313,29 @@ class SecondScreenWindow private constructor(
         shown?.let { view ->
             view.glide?.cancel()
             runCatching { windowManager.removeView(view) }
+            windows.leave(view)
         }
         shown = null
         notice?.remove()
     }
 
-    private fun attach(@StringRes title: Int = R.string.second_screen_title): Shown {
+    /** Null when it was no longer [wanted], or there was one, by the time it could be shown. */
+    private suspend fun attach(
+        @StringRes title: Int = R.string.second_screen_title,
+        wanted: () -> Boolean = { true },
+    ): Shown? {
         val next = Shown()
         next.params.title = string(title)
-        windowManager.addView(next, next.params)
-        shown = next
-        return next
+        try {
+            windows.enter(next)
+            if (shown == null && wanted()) {
+                windowManager.addView(next, next.params)
+                shown = next
+            }
+        } finally {
+            if (shown !== next) windows.leave(next)
+        }
+        return next.takeIf { shown === next }
     }
 
     private suspend fun follow(view: Shown) {
@@ -365,7 +376,7 @@ class SecondScreenWindow private constructor(
     }
 
     @SuppressLint("ViewConstructor", "RtlHardcoded")
-    private inner class Shown : FrameLayout(windowContext) {
+    private inner class Shown : FrameLayout(windowContext), MainScreenWindows.Movable {
         val picture = ImageView(windowContext).apply {
             scaleType = ImageView.ScaleType.FIT_XY
             contentDescription = string(R.string.second_screen_picture)
@@ -552,7 +563,10 @@ class SecondScreenWindow private constructor(
             return true
         }
 
+        val isAside get() = params.alpha == 0f
+
         private val comeBack = Runnable {
+            if (isAside) unseenSince = SystemClock.uptimeMillis()
             params.alpha = 1f
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             update()
@@ -562,10 +576,10 @@ class SecondScreenWindow private constructor(
          * Returns whether it was in the way. It comes back a little later, so that it stays away
          * between the steps of one action, and in any case when nobody calls it back.
          */
-        fun stepAside(aside: Boolean): Boolean {
+        override fun stepAside(aside: Boolean): Boolean {
             removeCallbacks(comeBack)
             postDelayed(comeBack, if (aside) LONGEST_ASIDE_MS else COME_BACK_MS)
-            if (!aside || params.alpha == 0f) return false
+            if (!aside || isAside) return false
             params.alpha = 0f
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             update()
@@ -877,8 +891,6 @@ class SecondScreenWindow private constructor(
         const val APP_SWITCH_MS = 800L
         const val MAIN_WORKER_DP = 88
 
-        /** A few frames: Android puts a window's new state in force after the call that set it. */
-        const val ASIDE_MS = 60L
         const val COME_BACK_MS = 500L
         const val LONGEST_ASIDE_MS = 30_000L
         const val POLL_MS = 200L

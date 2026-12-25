@@ -20,6 +20,7 @@ import kotlinx.serialization.json.put
 class SecondScreenPresenter(
     context: Context,
     private val scope: CoroutineScope,
+    windows: MainScreenWindows,
     private val windowAllowed: () -> Boolean,
 ) {
     /** The way to one host; a later one has a higher [session]. */
@@ -29,7 +30,7 @@ class SecondScreenPresenter(
         fun frame(afterFrame: Long): Bundle
     }
 
-    private val window = SecondScreenWindow(context, scope, SecondScreenNotice(context))
+    private val window = SecondScreenWindow(context, scope, SecondScreenNotice(context), windows)
 
     suspend fun execute(link: Link, request: JsonObject): SecondScreenReply {
         val windowMissing = request["operation"] == OPEN && !windowAllowed()

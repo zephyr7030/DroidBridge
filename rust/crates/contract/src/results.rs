@@ -480,6 +480,13 @@ pub enum AndroidPackageResult {
         package_name: String,
         completed: True,
     },
+    #[serde(rename = "install")]
+    Install {
+        installed: True,
+        /// The app as it is now; absent when that version was already installed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package: Option<PackageFact>,
+    },
 }
 
 string_enum!(IntentOperation { View=>"view", ExplicitActivity=>"explicit_activity" });
@@ -565,4 +572,6 @@ pub enum AndroidNotificationResult {
         action_index: u8,
         invoked: True,
     },
+    #[serde(rename = "post")]
+    Post { posted: True },
 }

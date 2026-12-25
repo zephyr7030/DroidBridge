@@ -3381,3 +3381,21 @@ fn i8_net_tls_probe_ends_within_its_timeout_however_slowly_the_peer_answers() {
     assert_eq!(outcome, DiagnosticOutcome::Timeout);
     assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
 }
+
+/// The file is written when the capture ends, so a place it cannot go is refused at the start.
+#[tokio::test]
+async fn i8_net_a_capture_is_not_started_for_a_place_no_file_can_go() {
+    let host = network_host(magisk_facts(MAGISK_INSTANCE));
+    let through_a_file = std::env::current_exe().unwrap().join("x.pcap");
+    for (id, path) in [(0x4a1, through_a_file), (0x4a2, std::env::temp_dir())] {
+        let refused = submit_network(
+            &host,
+            id,
+            "capture",
+            serde_json::json!({"operation": "start", "interface": "wlan0",
+                "persist_to": {"type": "path", "value": path.to_string_lossy()}}),
+        )
+        .await;
+        assert_eq!(error_code(&refused), "INVALID_ARGUMENT", "{refused}");
+    }
+}

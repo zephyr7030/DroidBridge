@@ -420,9 +420,22 @@ mod unix {
             let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
             let stop = Arc::new(AtomicBool::new(false));
             let (sender, receiver) = channel();
-            let stdout_reader =
-                spawn_drainer(stdout_read, limit, Arc::clone(&stop), false, sender.clone());
-            let stderr_reader = spawn_drainer(stderr_read, limit, Arc::clone(&stop), true, sender);
+            let stdout_reader = spawn_drainer(
+                stdout_read,
+                limit,
+                Arc::clone(&stop),
+                false,
+                sender.clone(),
+                execution_id.clone(),
+            );
+            let stderr_reader = spawn_drainer(
+                stderr_read,
+                limit,
+                Arc::clone(&stop),
+                true,
+                sender,
+                execution_id.clone(),
+            );
             let stdin_writer = stdin_source.map(|(mut writer, bytes)| {
                 thread::spawn(move || {
                     // A command that closes its input early is not a failure.
@@ -615,9 +628,10 @@ mod unix {
         stop: Arc<AtomicBool>,
         is_stderr: bool,
         sender: Sender<(bool, Result<BoundedStream, DomainError>)>,
+        execution_id: contract::UuidV4,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
-            let _ = sender.send((is_stderr, drain(file, limit, &stop)));
+            let _ = sender.send((is_stderr, drain(file, limit, &stop, &execution_id)));
         })
     }
 
@@ -627,6 +641,7 @@ mod unix {
         file: fs::File,
         limit: usize,
         stop: &AtomicBool,
+        execution_id: &contract::UuidV4,
     ) -> Result<BoundedStream, DomainError> {
         let fd = file.as_raw_fd();
         let mut bytes = Vec::with_capacity(limit.min(READ_CHUNK_BYTES));
@@ -667,6 +682,7 @@ mod unix {
                 return Ok(BoundedStream { bytes, truncated });
             }
             let count = usize::try_from(count).unwrap_or(buffer.len());
+            runtime::progress::command_output(execution_id.as_str(), &buffer[..count]);
             let remaining = limit.saturating_sub(bytes.len());
             if remaining > 0 {
                 let take = remaining.min(count);

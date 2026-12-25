@@ -33,6 +33,7 @@ const NOTIFICATION_STALE_LIMIT: usize = 1_024;
 const PACKAGE_NAME_MAX_BYTES: usize = 255;
 const CLASS_NAME_MAX_BYTES: usize = 512;
 const URI_MAX_BYTES: usize = 4_096;
+const PATH_MAX_BYTES: usize = 4_096;
 const EXTRAS_MAX_KEYS: usize = 32;
 const EXTRA_KEY_MAX_BYTES: usize = 128;
 const EXTRA_STRING_MAX_BYTES: usize = 4_096;
@@ -186,10 +187,26 @@ pub trait AndroidPrimitivePort: Send + Sync {
         claim: &LocalExecutionClaim,
     ) -> Result<Vec<PrivilegedPackageRecord>, ExecutionFailure>;
 
+    /// The names of every app with a launcher icon, by package: in the phone's language, and in
+    /// English where that differs.
+    fn launcher_names(
+        &self,
+        execution: &AdmittedExecution,
+        claim: &LocalExecutionClaim,
+    ) -> Result<LauncherNames, ExecutionFailure>;
+
     fn force_stop(
         &self,
         execution: &AdmittedExecution,
         package_name: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure>;
+
+    /// Installs the APK at `path` for user 0, keeping the data of an app it updates.
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
 
@@ -253,7 +270,17 @@ pub trait AndroidPrimitivePort: Send + Sync {
         text: Option<&str>,
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure>;
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        title: &str,
+        text: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure>;
 }
+
+pub type LauncherNames = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnavailableAndroidPrimitivePort;
@@ -285,7 +312,24 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         unavailable_primitive()
     }
 
+    fn launcher_names(
+        &self,
+        _: &AdmittedExecution,
+        _: &LocalExecutionClaim,
+    ) -> Result<LauncherNames, ExecutionFailure> {
+        unavailable_primitive()
+    }
+
     fn force_stop(
+        &self,
+        _: &AdmittedExecution,
+        _: &str,
+        _: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        unavailable_primitive()
+    }
+
+    fn install(
         &self,
         _: &AdmittedExecution,
         _: &str,
@@ -360,6 +404,16 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         _: &AndroidNotificationIdentity,
         _: u8,
         _: Option<&str>,
+        _: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        unavailable_primitive()
+    }
+
+    fn notification_post(
+        &self,
+        _: &AdmittedExecution,
+        _: &str,
+        _: &str,
         _: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         unavailable_primitive()
@@ -473,7 +527,7 @@ where
             package_name,
             screen,
         }) => {
-            if crate::visual::works_on_second_screen(core, &capability, screen) {
+            if crate::visual::works_on_second_screen(core, &capability, screen)? {
                 return crate::handle_visual_public(
                     core,
                     request_id,
@@ -539,16 +593,31 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
             | AndroidPackageInput::ForceStop { package_name },
         ) => validate_package_name(package_name),
         AndroidCall::Package(AndroidPackageInput::List {
+            query,
             after_package,
             limit,
             ..
         }) => {
+            if query
+                .as_ref()
+                .is_some_and(|query| query.trim().is_empty() || query.chars().count() > 100)
+            {
+                return Err(DomainError::invalid("query takes 1 to 100 characters"));
+            }
             if !(1..=200).contains(limit) {
                 return Err(DomainError::invalid("package list limit is out of range"));
             }
             after_package
                 .as_deref()
                 .map_or(Ok(()), validate_package_name)
+        }
+        AndroidCall::Package(AndroidPackageInput::Install { path }) => {
+            if !path.starts_with('/') || path.len() > PATH_MAX_BYTES || path.contains('\0') {
+                return Err(DomainError::invalid(
+                    "path must be the absolute path of an APK on the phone",
+                ));
+            }
+            Ok(())
         }
         AndroidCall::Launch(AndroidLaunchInput::Package { package_name, .. }) => {
             validate_package_name(package_name)
@@ -629,6 +698,16 @@ pub fn validate_android_input(call: &AndroidCall) -> Result<(), DomainError> {
             {
                 return Err(DomainError::invalid(
                     "a notification reply takes 1 to 16384 bytes of text",
+                ));
+            }
+            Ok(())
+        }
+        AndroidCall::Notification(AndroidNotificationInput::Post { title, text }) => {
+            let fits =
+                |value: &str, limit| !value.trim().is_empty() && value.chars().count() <= limit;
+            if !fits(title, 100) || !fits(text, 1_000) {
+                return Err(DomainError::invalid(
+                    "a notification takes a title of up to 100 characters and a text of up to 1000",
                 ));
             }
             Ok(())
@@ -736,12 +815,13 @@ fn android_route(call: &AndroidCall, host: RuntimeHost) -> AndroidRoute {
             })
         }
         AndroidCall::Package(AndroidPackageInput::List { .. }) => AndroidRoute::PackageList,
-        AndroidCall::Package(AndroidPackageInput::ForceStop { .. }) => {
-            AndroidRoute::PackageForceStop
-        }
+        AndroidCall::Package(
+            AndroidPackageInput::ForceStop { .. } | AndroidPackageInput::Install { .. },
+        ) => AndroidRoute::PackageChange,
         AndroidCall::Launch(_) | AndroidCall::Intent(_) => AndroidRoute::LaunchOrIntent,
         AndroidCall::Clipboard(AndroidClipboardInput::Read {}) => AndroidRoute::ClipboardRead,
         AndroidCall::Clipboard(_) => AndroidRoute::Clipboard,
+        AndroidCall::Notification(AndroidNotificationInput::Post { .. }) => AndroidRoute::OwnApp,
         AndroidCall::Notification(_) => AndroidRoute::Notification,
     }
 }
@@ -966,24 +1046,61 @@ fn execute_package<P: AndroidPrimitivePort>(
                     ));
                 }
             };
-            Ok(AndroidPackageResult::Inspect { package })
+            let names = primitives
+                .launcher_names(execution, claim)
+                .unwrap_or_default();
+            Ok(AndroidPackageResult::Inspect {
+                package: named(package, &names),
+            })
         }
         AndroidPackageInput::List {
+            query,
             include_system,
             after_package,
             limit,
         } => {
             require_privileged_package_source(execution)?;
+            let include_system = *include_system || query.is_some();
             let inventory = validated_inventory(
-                primitives.package_inventory(execution, *include_system, claim)?,
-                *include_system,
+                primitives.package_inventory(execution, include_system, claim)?,
+                include_system,
             )?;
+            let names = primitives.launcher_names(execution, claim);
+            let names = match query {
+                // Without them, a name would seem to belong to no app.
+                Some(_) => names?,
+                None => names.unwrap_or_default(),
+            };
+            let query = query.as_ref().map(|query| query.trim().to_lowercase());
+            let has_name = |package_name: &str, query: &str| {
+                names
+                    .get(package_name)
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.to_lowercase().contains(query))
+            };
+            // Many parts of the system have the word in their package name only.
+            let by_name = query.as_ref().is_some_and(|query| {
+                inventory
+                    .iter()
+                    .any(|record| has_name(&record.package_name, query))
+            });
+            let wanted = |package_name: &str| {
+                query.as_ref().is_none_or(|query| {
+                    if by_name {
+                        has_name(package_name, query)
+                    } else {
+                        package_name.to_lowercase().contains(query)
+                    }
+                })
+            };
             let remaining: Vec<_> = inventory
                 .into_iter()
                 .filter(|record| {
                     after_package
                         .as_deref()
                         .is_none_or(|after| record.package_name.as_str() > after)
+                        && wanted(&record.package_name)
                 })
                 .collect();
             let limit = *limit as usize;
@@ -991,7 +1108,7 @@ fn execute_package<P: AndroidPrimitivePort>(
             let packages: Vec<PackageFact> = remaining
                 .into_iter()
                 .take(limit)
-                .map(package_fact)
+                .map(|record| named(package_fact(record), &names))
                 .collect();
             let next_after_package = truncated
                 .then(|| packages.last().map(|fact| fact.package_name.clone()))
@@ -1016,6 +1133,26 @@ fn execute_package<P: AndroidPrimitivePort>(
             Ok(AndroidPackageResult::ForceStop {
                 package_name: package_name.clone(),
                 completed: True,
+            })
+        }
+        AndroidPackageInput::Install { path } => {
+            require_privileged_package_source(execution)?;
+            let before = primitives.package_inventory(execution, true, claim)?;
+            claim.checkpoint().map_err(verified_failure)?;
+            primitives.install(execution, path, claim)?;
+            // What it installed is read back, since the installer does not name it. Not knowing it
+            // does not undo the installation.
+            let changed = primitives
+                .package_inventory(execution, true, claim)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|record| !before.contains(record));
+            let names = primitives
+                .launcher_names(execution, claim)
+                .unwrap_or_default();
+            Ok(AndroidPackageResult::Install {
+                installed: True,
+                package: changed.map(|record| named(package_fact(record), &names)),
             })
         }
     }
@@ -1079,9 +1216,17 @@ fn validated_inventory(
     canonical_inventory(records).map_err(verified_failure)
 }
 
+fn named(mut fact: PackageFact, names: &LauncherNames) -> PackageFact {
+    fact.name = names
+        .get(&fact.package_name)
+        .and_then(|names| names.first().cloned());
+    fact
+}
+
 fn package_fact(record: PrivilegedPackageRecord) -> PackageFact {
     PackageFact {
         package_name: record.package_name,
+        name: None,
         version_name: None,
         version_code: Some(record.version_code),
         enabled: None,
@@ -1220,6 +1365,11 @@ fn execute_notification<P: AndroidPrimitivePort>(
                 action_index: *action_index,
                 invoked: True,
             })
+        }
+        AndroidNotificationInput::Post { title, text } => {
+            claim.checkpoint().map_err(verified_failure)?;
+            primitives.notification_post(execution, title.trim(), text.trim(), claim)?;
+            Ok(AndroidNotificationResult::Post { posted: True })
         }
     }
 }
@@ -1644,6 +1794,19 @@ struct PackageRecordWire {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LauncherNamesWire {
+    names: LauncherNames,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallOutcomeWire {
+    exit_code: Option<i32>,
+    output: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClipboardReadWire {
     #[serde(default)]
     text: Option<String>,
@@ -1941,6 +2104,113 @@ pub fn bridge_shizuku_package_inventory<D: AndroidExecutionDispatch + ?Sized>(
             system: record.system,
         })
         .collect())
+}
+
+/// Decodes what the frontend App answers in either edition.
+pub fn decode_launcher_names(bytes: &[u8]) -> Result<LauncherNames, DomainError> {
+    bridge_decode::<LauncherNamesWire>(bytes).map(|wire| wire.names)
+}
+
+pub fn bridge_launcher_names<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+) -> Result<LauncherNames, DomainError> {
+    decode_launcher_names(&bridge_call(
+        dispatch,
+        "LauncherNames",
+        serde_json::json!({}),
+        execution,
+    )?)
+}
+
+pub fn bridge_notification_post<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    title: &str,
+    text: &str,
+) -> Result<(), DomainError> {
+    bridge_completed(
+        dispatch,
+        "NotificationPost",
+        serde_json::json!({ "title": title, "text": text }),
+        execution,
+    )
+    .map_err(name_missing_notification_permission)
+}
+
+/// The App refuses only when the user does not let it notify.
+pub fn name_missing_notification_permission(error: DomainError) -> DomainError {
+    if error.code == ErrorCode::PermissionDenied {
+        DomainError::new(error.code, NOTIFICATIONS_NOT_ALLOWED)
+    } else {
+        error
+    }
+}
+
+pub(crate) const NOTIFICATIONS_NOT_ALLOWED: &str = "notifications of DroidBridge are not allowed";
+
+/// Hands an APK to Android's installer through a pipe: the system may open neither a file in shared
+/// storage nor one passed on to it. `$1` is the path.
+pub const APK_INSTALL_SCRIPT: &str = "[ -f \"$1\" ] || exit 44; [ -r \"$1\" ] || exit 45; \
+    cat \"$1\" | /system/bin/cmd package install -r --user 0 -S \"$(stat -L -c %s \"$1\")\"";
+pub const APK_INSTALL_TIMEOUT_MS: u64 = 120_000;
+
+/// What became of [`APK_INSTALL_SCRIPT`]. Android names its reason, such as
+/// `INSTALL_FAILED_VERSION_DOWNGRADE`, which is passed on.
+pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), DomainError> {
+    match exit_code {
+        Some(0) if output.lines().any(|line| line.trim() == "Success") => Ok(()),
+        Some(44) => Err(DomainError::new(ErrorCode::NotFound, NO_APK)),
+        Some(45) => Err(DomainError::new(
+            ErrorCode::PermissionDenied,
+            "this APK cannot be read",
+        )),
+        _ => Err(output
+            .split(|character: char| !(character.is_ascii_uppercase() || character == '_'))
+            .find(|word| word.starts_with("INSTALL_"))
+            .map_or(
+                DomainError::new(ErrorCode::ExecutionFailed, "Android's installer failed"),
+                |reason| DomainError {
+                    peer_reason: Some(reason.to_owned()),
+                    ..DomainError::invalid(APK_REFUSED)
+                },
+            )),
+    }
+}
+
+const NO_APK: &str = "no file at this path on the phone";
+const APK_REFUSED: &str = "Android refused to install this APK";
+
+/// What the agent should do about a refused change to the phone's apps or notifications, found by
+/// the reason its error carries.
+pub(crate) fn android_guidance(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        NO_APK => {
+            "No file is at this path on the phone. Give the absolute path of the APK, for example the one filesystem download returned."
+        }
+        APK_REFUSED => {
+            "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is not a complete APK. INSTALL_FAILED_MISSING_SPLIT: it is one part of an app that comes in several files."
+        }
+        NOTIFICATIONS_NOT_ALLOWED => {
+            "The user does not let DroidBridge show notifications, so nothing was shown. Tell them here instead, or ask them to allow DroidBridge's notifications in Android settings."
+        }
+        _ => return None,
+    })
+}
+
+pub fn bridge_shizuku_install<D: AndroidExecutionDispatch + ?Sized>(
+    dispatch: &D,
+    execution: &AdmittedExecution,
+    path: &str,
+) -> Result<(), DomainError> {
+    let bytes = bridge_call(
+        dispatch,
+        "ShizukuPackagePrimitive",
+        serde_json::json!({ "operation": "install", "path": path }),
+        execution,
+    )?;
+    let outcome: InstallOutcomeWire = bridge_decode(&bytes)?;
+    install_outcome(outcome.exit_code, &outcome.output)
 }
 
 pub fn bridge_shizuku_force_stop<D: AndroidExecutionDispatch + ?Sized>(

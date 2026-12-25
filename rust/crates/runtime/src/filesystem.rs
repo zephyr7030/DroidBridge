@@ -804,7 +804,7 @@ fn preflight_existing_mutation(target: &FileTarget) -> Result<bool, DomainError>
 /// is not treated the same way, because scoped storage hides paths from the App that exist.
 fn preflight_destination(target: &FileTarget, overwrite: bool) -> Result<bool, DomainError> {
     let path = preflight_path(target)?;
-    if !preflight_mutation_parent(&path)? {
+    if !preflight_nearest_directory(&path)? {
         return Ok(false);
     }
     match fs::symlink_metadata(&path) {
@@ -833,6 +833,18 @@ fn preflight_mkdir(target: &FileTarget, parents: bool) -> Result<bool, DomainErr
         }
         Err(_) => Ok(false),
     }
+}
+
+/// The folder missing ones on the way to `path` would be created in.
+fn preflight_nearest_directory(path: &Path) -> Result<bool, DomainError> {
+    for ancestor in path.ancestors().skip(1) {
+        match fs::metadata(ancestor) {
+            Ok(_) => return preflight_mutation_directory(ancestor),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 fn preflight_path(target: &FileTarget) -> Result<PathBuf, DomainError> {
@@ -1437,7 +1449,7 @@ fn primitive_preflight_destination<P: FilesystemPrimitivePort>(
     overwrite: bool,
 ) -> Result<bool, DomainError> {
     let path = preflight_path(target)?;
-    if !primitive_preflight_mutation_parent(primitives, execution, &path) {
+    if !primitive_preflight_nearest_directory(primitives, execution, &path) {
         return Ok(false);
     }
     match primitives.lstat(execution, &path) {
@@ -1470,22 +1482,28 @@ fn primitive_preflight_mkdir<P: FilesystemPrimitivePort>(
                     primitives, execution, &path,
                 ));
             }
-            for ancestor in path.ancestors().skip(1) {
-                match primitives.lstat(execution, ancestor) {
-                    Ok(metadata) => {
-                        return Ok(remote_file_type(metadata.mode) == FileType::Directory
-                            && primitive_preflight_mutation_directory(
-                                primitives, execution, ancestor,
-                            ));
-                    }
-                    Err(error) if error.code == ErrorCode::NotFound => continue,
-                    Err(_) => return Ok(false),
-                }
-            }
-            Ok(false)
+            Ok(primitive_preflight_nearest_directory(
+                primitives, execution, &path,
+            ))
         }
         Err(_) => Ok(false),
     }
+}
+
+fn primitive_preflight_nearest_directory<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    path: &Path,
+) -> bool {
+    path.ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            !matches!(primitives.lstat(execution, ancestor),
+                Err(error) if error.code == ErrorCode::NotFound)
+        })
+        .is_some_and(|ancestor| {
+            primitive_preflight_mutation_directory(primitives, execution, ancestor)
+        })
 }
 
 fn primitive_preflight_mutation_parent<P: FilesystemPrimitivePort>(
@@ -1541,6 +1559,37 @@ where
     P: FilesystemPrimitivePort,
 {
     cancellation_checkpoint(Some(claim))?;
+    let created = match destination_folder(&call)? {
+        Some(folder) => primitive_create_missing(primitives, execution, &folder, claim)?,
+        None => Vec::new(),
+    };
+    let result = run_shizuku_filesystem(
+        kernel,
+        primitives,
+        execution,
+        call,
+        temporary_directory,
+        claim,
+    )
+    .await;
+    if result.is_err() {
+        primitive_remove_created(primitives, execution, &created);
+    }
+    result
+}
+
+async fn run_shizuku_filesystem<A, P>(
+    kernel: &FilesystemKernel<A>,
+    primitives: &P,
+    execution: &AdmittedExecution,
+    call: contract::FilesystemCall,
+    temporary_directory: Option<&Path>,
+    claim: &crate::LocalExecutionClaim,
+) -> Result<FilesystemExecutionResult, DomainError>
+where
+    A: ArtifactPort,
+    P: FilesystemPrimitivePort,
+{
     match call {
         contract::FilesystemCall::Inspect(input) => {
             validate_inspect_input(&input)?;
@@ -1907,19 +1956,38 @@ fn primitive_mkdir<P: FilesystemPrimitivePort>(
 ) -> Result<(), DomainError> {
     match primitive_optional_metadata(primitives, execution, path)? {
         Some(metadata) if parents && remote_file_type(metadata.mode) == FileType::Directory => {
-            return Ok(());
+            Ok(())
         }
-        Some(_) => {
-            return Err(DomainError::new(
-                ErrorCode::AlreadyExists,
-                "filesystem target already exists",
-            ));
-        }
+        Some(_) => Err(DomainError::new(
+            ErrorCode::AlreadyExists,
+            "filesystem target already exists",
+        )),
         None if !parents => {
-            return primitive_create_directory(primitives, execution, path, 0o777, Some(claim));
+            primitive_create_directory(primitives, execution, path, 0o777, Some(claim))
         }
-        None => {}
+        None => primitive_create_missing(primitives, execution, path, claim).map(|_| ()),
     }
+}
+
+/// A folder that is no longer empty belongs to someone else by now and stays.
+fn primitive_remove_created<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    created: &[PathBuf],
+) {
+    for folder in created.iter().rev() {
+        let _ = primitives.unlink(execution, folder);
+    }
+}
+
+/// Creates `path` and every folder missing above it, and names the ones it created, outermost
+/// first.
+fn primitive_create_missing<P: FilesystemPrimitivePort>(
+    primitives: &P,
+    execution: &AdmittedExecution,
+    path: &Path,
+    claim: &crate::LocalExecutionClaim,
+) -> Result<Vec<PathBuf>, DomainError> {
     let mut missing = Vec::new();
     let mut current = path;
     loop {
@@ -1939,19 +2007,26 @@ fn primitive_mkdir<P: FilesystemPrimitivePort>(
             }
         }
     }
+    let mut created = Vec::new();
     for directory in missing.into_iter().rev() {
-        match primitive_create_directory(primitives, execution, &directory, 0o777, Some(claim)) {
-            Ok(()) => {}
-            Err(error) if error.code == ErrorCode::AlreadyExists => {
-                let metadata = primitives.lstat(execution, &directory)?;
-                if remote_file_type(metadata.mode) != FileType::Directory {
-                    return Err(error);
-                }
+        let step =
+            primitive_create_directory(primitives, execution, &directory, 0o777, Some(claim));
+        match step {
+            Ok(()) => created.push(directory),
+            Err(error)
+                if error.code == ErrorCode::AlreadyExists
+                    && primitives
+                        .lstat(execution, &directory)
+                        .is_ok_and(|metadata| {
+                            remote_file_type(metadata.mode) == FileType::Directory
+                        }) => {}
+            Err(error) => {
+                primitive_remove_created(primitives, execution, &created);
+                return Err(error);
             }
-            Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Ok(created)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3139,6 +3214,23 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         claim: Option<&crate::LocalExecutionClaim>,
     ) -> Result<FilesystemExecutionResult, DomainError> {
         cancellation_checkpoint(claim)?;
+        let created = match destination_folder(&call)? {
+            Some(folder) => create_missing_folders(&folder)?,
+            None => Vec::new(),
+        };
+        let result = self.run(call, temporary_directory, claim).await;
+        if result.is_err() {
+            remove_created_folders(&created);
+        }
+        result
+    }
+
+    async fn run(
+        &self,
+        call: contract::FilesystemCall,
+        temporary_directory: Option<&Path>,
+        claim: Option<&crate::LocalExecutionClaim>,
+    ) -> Result<FilesystemExecutionResult, DomainError> {
         match call {
             contract::FilesystemCall::Inspect(input) => synchronous_result(self.inspect(input)?),
             contract::FilesystemCall::Read(input) => synchronous_result(self.read(input)?),
@@ -3255,10 +3347,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 (Box::new(file), regular_size(&metadata))
             }
             ReadSource::DataRef { data_ref } => {
-                if !data_ref.starts_with("dbref:data:") {
-                    return Err(DomainError::invalid(
-                        "filesystem.read data_ref is not a data artifact",
-                    ));
+                if !["data", "stdout", "stderr"]
+                    .iter()
+                    .any(|kind| data_ref.starts_with(&format!("dbref:{kind}:")))
+                {
+                    return Err(DomainError::invalid(READ_REF_KIND));
                 }
                 let bytes = self.artifacts.open(data_ref)?;
                 let size = bytes.len() as u64;
@@ -3315,6 +3408,13 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             .map_err(fs_error)?;
         let has_more_bytes = selected.len() > capacity;
         selected.truncate(capacity);
+        if input.encoding == DataEncoding::Utf8 && has_more_bytes {
+            // The next page starts with the character that this one would cut.
+            selected.truncate(whole_characters(&selected));
+            if selected.is_empty() {
+                return Err(DomainError::invalid(READ_BELOW_CHARACTER));
+            }
+        }
         let returned_bytes = selected.len() as u64;
         let truncated = has_more_bytes
             || total_size.is_some_and(|size| {
@@ -3325,7 +3425,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             });
         let sha256 = (input.offset == 0 && !truncated).then(|| sha256(&selected));
         let encoded = match input.encoding {
-            DataEncoding::Utf8 => std::str::from_utf8(&selected).map(str::to_owned).ok(),
+            DataEncoding::Utf8 => Some(
+                std::str::from_utf8(&selected)
+                    .map_err(|_| DomainError::invalid(READ_NOT_TEXT))?
+                    .to_owned(),
+            ),
             DataEncoding::Base64 => Some(BASE64.encode(&selected)),
         };
         let inline = encoded.filter(|data| inline_result_fits(data, returned_bytes, total_size));
@@ -3817,6 +3921,7 @@ async fn download_to_temporary(
         .map_err(fs_error)?;
     let mut digest = Sha256::new();
     let total = response.content_length();
+    let progress = claim.map(|claim| crate::progress::Tracked::transfer(claim.execution_id()));
     let mut size = 0_u64;
     while let Some(chunk) = response
         .chunk()
@@ -3829,6 +3934,9 @@ async fn download_to_temporary(
             .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "download size overflow"))?;
         output.write_all(&chunk).map_err(fs_error)?;
         digest.update(&chunk);
+        if let Some(progress) = &progress {
+            progress.received(size, total);
+        }
     }
     output.sync_all().map_err(fs_error)?;
     Ok((
@@ -4026,6 +4134,20 @@ fn modified_at(metadata: &fs::Metadata) -> Option<String> {
     Some(timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
+const READ_REF_KIND: &str =
+    "filesystem.read takes a data_ref, stdout_ref or stderr_ref that a result gave";
+const READ_NOT_TEXT: &str = "the bytes from this offset are not UTF-8 text; read them with encoding=base64, or, if the source is text, use the previous offset plus its returned_bytes";
+const READ_BELOW_CHARACTER: &str =
+    "max_bytes is smaller than the character at this offset; use at least 4";
+
+/// How many bytes are left without a character that is cut off at the end.
+pub(crate) fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
+    }
+}
+
 fn inline_result_fits(data: &str, returned_bytes: u64, total_size: Option<u64>) -> bool {
     let result = FilesystemReadResult {
         data: Some(data.to_owned()),
@@ -4193,6 +4315,56 @@ fn copy_selinux_context(source: &Path, target: &File) -> Result<(), DomainError>
         // there does. Any other refusal is a real one.
         Err(Errno::NOTSUP) => Ok(()),
         Err(error) => Err(rustix_fs_error(error)),
+    }
+}
+
+/// The folder a call puts a new file into; missing folders on the way to it are created.
+fn destination_folder(call: &contract::FilesystemCall) -> Result<Option<PathBuf>, DomainError> {
+    use contract::FilesystemCall;
+    let destination = match call {
+        FilesystemCall::Write(FilesystemWriteInput::Create { target, .. }) => target,
+        FilesystemCall::Manage(
+            FilesystemManageInput::Copy { destination, .. }
+            | FilesystemManageInput::Move { destination, .. },
+        )
+        | FilesystemCall::Archive(
+            FilesystemArchiveInput::Extract { destination, .. }
+            | FilesystemArchiveInput::Create { destination, .. },
+        ) => destination,
+        FilesystemCall::Download(input) => &input.destination,
+        _ => return Ok(None),
+    };
+    require_path(destination)?;
+    let path = normalize_absolute_path(&destination.value)?;
+    reject_virtual_mutation(&path)?;
+    Ok(path.parent().map(Path::to_path_buf))
+}
+
+/// Creates `folder` and every folder missing above it, and names the ones it created, outermost
+/// first.
+pub fn create_missing_folders(folder: &Path) -> Result<Vec<PathBuf>, DomainError> {
+    let missing = folder
+        .ancestors()
+        .take_while(|ancestor| !ancestor.exists())
+        .collect::<Vec<_>>();
+    let mut created = Vec::new();
+    for directory in missing.into_iter().rev() {
+        match fs::create_dir(directory) {
+            Ok(()) => created.push(directory.to_path_buf()),
+            Err(_) if directory.is_dir() => {}
+            Err(error) => {
+                remove_created_folders(&created);
+                return Err(fs_error(error));
+            }
+        }
+    }
+    Ok(created)
+}
+
+/// A folder that is no longer empty belongs to someone else by now and stays.
+pub fn remove_created_folders(created: &[PathBuf]) {
+    for folder in created.iter().rev() {
+        let _ = fs::remove_dir(folder);
     }
 }
 

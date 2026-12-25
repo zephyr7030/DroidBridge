@@ -295,6 +295,59 @@ async fn i9_g05_calls_run_through_the_ordinary_public_resolver() {
 }
 
 #[tokio::test]
+async fn i9_a_run_names_the_step_that_ended_it_and_not_one_it_passed_over() {
+    let exited = |code: i32| {
+        Ok(ExecutionCompletion {
+            fence: fence(),
+            capability_generation: APP_GENERATION,
+            outcome: ExecutionOutcome::SynchronousCompleted {
+                result: json!({
+                    "state": if code == 0 { "completed" } else { "failed" }, "exit_code": code,
+                    "requested_run_as": "app", "actual_run_as": "app", "execution_class": "app",
+                    "duration_ms": 1, "stdout_truncated": false, "stderr_truncated": false,
+                }),
+                encoded_bytes: 16,
+            },
+            cleanup_verified: true,
+        })
+    };
+    let passed_over = || {
+        let mut call = command_call(false);
+        call["on_failure"] = json!("continue");
+        call
+    };
+    let run = async |children: Value, codes: &[i32]| {
+        let (core, _, executions) = make_core();
+        let execution = admitted(&core, json!({"type": "sequence", "children": children})).await;
+        for code in codes {
+            executions.push(exited(*code));
+        }
+        core.run_automation_execution(execution, &FakeClock::at(DUE))
+            .await
+            .unwrap()
+    };
+    let step = |summary: &contract::AutomationExecutionSummary| {
+        summary
+            .failed_step
+            .as_ref()
+            .map(|step| (step.path.clone(), step.exit_code))
+    };
+
+    let ended = run(json!([passed_over(), command_call(false)]), &[3, 7]).await;
+    assert_eq!(ended.state, AutomationExecutionState::Failed);
+    assert_eq!(step(&ended), Some(("children[1]".to_owned(), Some(7))));
+
+    let completed = run(json!([passed_over(), command_call(false)]), &[3, 0]).await;
+    assert_eq!(completed.state, AutomationExecutionState::Completed);
+    assert_eq!(step(&completed), Some(("children[0]".to_owned(), Some(3))));
+
+    let too_long = json!([passed_over(), {"type": "delay", "duration_ms": 86_400_000}]);
+    let timed_out = run(too_long, &[3]).await;
+    assert_eq!(timed_out.error_code.as_deref(), Some("TIMEOUT"));
+    assert_eq!(step(&timed_out), None);
+}
+
+#[tokio::test]
 async fn i9_g09_elapsed_budget_stops_a_delay_with_timeout() {
     let (core, persistence, _) = make_core();
     let execution = admitted(

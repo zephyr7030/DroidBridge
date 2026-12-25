@@ -160,7 +160,9 @@ pub enum PackageInspectFact {
 pub enum AndroidRoute {
     PackageInspect(PackageInspectFact),
     PackageList,
-    PackageForceStop,
+    PackageChange,
+    /// What DroidBridge's own App does in its own name.
+    OwnApp,
     LaunchOrIntent,
     ClipboardRead,
     Clipboard,
@@ -376,7 +378,8 @@ pub fn resolve_executor(
             ExecutorRequest::Android(
                 AndroidRoute::PackageInspect(_)
                 | AndroidRoute::PackageList
-                | AndroidRoute::PackageForceStop,
+                | AndroidRoute::PackageChange
+                | AndroidRoute::OwnApp,
             ),
         ) => vec![(facts.magisk_native, Provider::MagiskNative)],
         (RuntimeHost::MagiskBackend, ExecutorRequest::Android(AndroidRoute::LaunchOrIntent)) => {
@@ -409,7 +412,7 @@ pub fn resolve_executor(
         ) => vec![],
         (
             RuntimeHost::ApkRuntime,
-            ExecutorRequest::Android(AndroidRoute::PackageList | AndroidRoute::PackageForceStop),
+            ExecutorRequest::Android(AndroidRoute::PackageList | AndroidRoute::PackageChange),
         ) => vec![(facts.shizuku, Provider::Shizuku)],
         // Android lets the shell identity start activities from the background; the app itself
         // only while it holds one of the platform's exemptions.
@@ -422,7 +425,10 @@ pub fn resolve_executor(
             (facts.shizuku, Provider::Shizuku),
             (facts.app_framework, Provider::AppFramework),
         ],
-        (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::Clipboard)) => {
+        (
+            RuntimeHost::ApkRuntime,
+            ExecutorRequest::Android(AndroidRoute::Clipboard | AndroidRoute::OwnApp),
+        ) => {
             vec![(facts.app_framework, Provider::AppFramework)]
         }
         (RuntimeHost::ApkRuntime, ExecutorRequest::Android(AndroidRoute::Notification)) => {

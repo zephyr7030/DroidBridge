@@ -5,14 +5,11 @@ package com.droidbridge.secondscreen
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.ActivityManager
-import android.app.LocaleManager
 import android.app.UiAutomation
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -25,7 +22,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.os.LocaleList
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
@@ -37,7 +33,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.droidbridge.secondscreen.ScreenInput.Companion.STOPPED_BY_USER
 import java.io.ByteArrayOutputStream
 import java.lang.reflect.InvocationTargetException
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -60,9 +55,9 @@ object SecondScreenPolicy {
     }
 
     /**
-     * Android keeps one task per ordinary app, so opening it here takes it off the main screen.
-     * [handedOver]: the user has this app in the middle of the agent's work, so borrowing it goes on
-     * with that work even while it is still in front.
+     * Android keeps one task per ordinary app, so opening one that is open in the background takes
+     * that task here until this screen closes. [handedOver]: the user has this app in the middle of
+     * the agent's work, and [borrow] goes on with that work even while it is still in front.
      */
     fun opening(
         packageName: String,
@@ -74,8 +69,8 @@ object SecondScreenPolicy {
         val elsewhere = tasks.filter { packageName in it.packageNames && it.displayId != secondDisplayId }
         return when {
             elsewhere.isEmpty() -> Opening.Allow(borrowed = false)
+            handedOver && !borrow -> Opening.Refuse("WITH_USER")
             elsewhere.any { it.visible } && !handedOver -> Opening.Refuse("APP_IN_USE")
-            !borrow -> Opening.Refuse("APP_RUNNING")
             else -> Opening.Allow(borrowed = true)
         }
     }
@@ -137,6 +132,9 @@ class SecondScreenHost(base: Context) {
 
         /** Set while the user has the app on the main screen; it comes back when they are done. */
         var lent: Lent? = null
+
+        /** How many times an agent has opened an app here: what follows from one belongs to it. */
+        var openings = 0L
 
         /** The user gave the app back, and no agent has used it since. */
         var returned = false
@@ -324,13 +322,11 @@ class SecondScreenHost(base: Context) {
             ?: throw ScreenRefusal("APP_NOT_FOUND")
         val packageName = launcher.packageName
         if (!powerManager.isInteractive) throw ScreenRefusal("PHONE_SCREEN_OFF")
-        val opening = SecondScreenPolicy.opening(
-            packageName, borrow, tasks(), session?.displayId,
-            handedOver = session?.let(::userTurn)?.let { packageName in it.packageNames } == true,
-        )
+        val handedOver = session?.let(::userTurn)?.let { packageName in it.packageNames } == true
+        val opening = SecondScreenPolicy.opening(packageName, borrow, tasks(), session?.displayId, handedOver)
         when (opening) {
             is SecondScreenPolicy.Opening.Refuse -> throw ScreenRefusal(opening.reason)
-            is SecondScreenPolicy.Opening.Allow -> start(packageName, launcher.flattenToString(), opening.borrowed)
+            is SecondScreenPolicy.Opening.Allow -> start(packageName, launcher.flattenToString(), handedOver)
         }
         stoppedByUser = false
         finishedByUser = false
@@ -338,32 +334,18 @@ class SecondScreenHost(base: Context) {
     }
 
     private fun launcherNamed(name: String): Intent? {
-        val icons = packageManager
-            .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .map { it.activityInfo }
-        // This process keeps the language it started with, so the phone's is asked for each time.
-        // Agents often use an app's English name whatever language the phone is in.
-        val phone = context.getSystemService(LocaleManager::class.java).systemLocales
-        for (locales in listOf(phone, LocaleList(Locale.ENGLISH))) {
-            val packages = SecondScreenPolicy.packagesNamed(name, icons.map { it.packageName to label(it, locales) })
+        val labels = LauncherLabels(context, packageManager)
+        val icons = labels.icons()
+        for (language in labels.languages()) {
+            val packages =
+                SecondScreenPolicy.packagesNamed(name, icons.map { it.packageName to labels.label(it, language) })
             if (packages.size > 1) throw ScreenRefusal("APP_NAME_SHARED")
             packages.singleOrNull()?.let { return packageManager.getLaunchIntentForPackage(it) }
         }
         return null
     }
 
-    private fun label(icon: ActivityInfo, locales: LocaleList): String {
-        val app = icon.applicationInfo
-        val resource = icon.labelRes.takeIf { it != 0 }
-            ?: app.labelRes.takeIf { it != 0 && icon.nonLocalizedLabel == null }
-        val translated = resource?.let {
-            val language = Configuration().apply { setLocales(locales) }
-            runCatching { packageManager.getResourcesForApplication(app, language).getString(it) }.getOrNull()
-        }
-        return translated ?: icon.loadLabel(packageManager).toString()
-    }
-
-    private fun start(packageName: String, component: String, borrowed: Boolean) {
+    private fun start(packageName: String, component: String, handedOver: Boolean) {
         val created = session == null
         val target = session ?: create().also { session = it }
         val existing = tasks().filter { it.displayId != target.displayId }.map { it.id }
@@ -381,7 +363,8 @@ class SecondScreenHost(base: Context) {
             val (taken, started) = tasks().filter { it.displayId == target.displayId }.map { it.id }
                 .partition { it in existing }
             // Which task a start reuses is Android's choice, so what moved is read back, not assumed.
-            if (shown && (borrowed || taken.isEmpty())) {
+            if (shown && (handedOver || front !in taken)) {
+                target.openings++
                 target.opened += started - target.borrowed
                 target.borrowed += taken - target.opened
                 target.lent?.let { lent ->
@@ -395,7 +378,7 @@ class SecondScreenHost(base: Context) {
                 target.borrowed += taken
                 giveBack(target, taken, front)
                 target.borrowed.retainAll(kept)
-                throw ScreenRefusal(if (shown) "APP_RUNNING" else "LAUNCH_FAILED")
+                throw ScreenRefusal(if (shown) "APP_IN_USE" else "LAUNCH_FAILED")
             }
         } catch (error: Exception) {
             if (created) close()
@@ -775,6 +758,7 @@ class SecondScreenHost(base: Context) {
         }
         put("stopped_by_user", stoppedByUser)
         put("generation", current.generation)
+        put("openings", current.openings)
         put("display", buildJsonObject {
             put("width", current.width)
             put("height", current.height)

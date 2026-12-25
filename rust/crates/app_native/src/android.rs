@@ -5,7 +5,8 @@ use domain::DomainError;
 use runtime::{
     ActivityShown, AdmittedExecution, AndroidExecutionDispatch, AndroidNotificationIdentity,
     AndroidNotificationRecord, AndroidPrimitivePort, AndroidPrimitiveResult, ExecutionFailure,
-    FrameworkPackageInspection, LocalExecutionClaim, PrivilegedPackageRecord, ProviderToken,
+    FrameworkPackageInspection, LauncherNames, LocalExecutionClaim, PrivilegedPackageRecord,
+    ProviderToken,
 };
 
 const FRAMEWORK_KEY: &str = "android.framework";
@@ -96,6 +97,42 @@ impl AndroidPrimitivePort for ApkAndroidPort {
             include_system,
         )
         .map_err(clean_failure)
+    }
+
+    fn launcher_names(
+        &self,
+        execution: &AdmittedExecution,
+        claim: &LocalExecutionClaim,
+    ) -> Result<LauncherNames, ExecutionFailure> {
+        claim.checkpoint().map_err(clean_failure)?;
+        // The App itself answers this, whoever lists the packages.
+        let mut execution = execution.clone();
+        execution.executor.capability_generation = execution.executor.fence.host_generation;
+        runtime::bridge_launcher_names(&KeyedDispatch(FRAMEWORK_KEY), &execution)
+            .map_err(clean_failure)
+    }
+
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        provider(execution, ProviderToken::Shizuku, claim)?;
+        runtime::bridge_shizuku_install(&KeyedDispatch(SHIZUKU_KEY), execution, path)
+            .map_err(clean_failure)
+    }
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        title: &str,
+        text: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        provider(execution, ProviderToken::AppFramework, claim)?;
+        runtime::bridge_notification_post(&KeyedDispatch(FRAMEWORK_KEY), execution, title, text)
+            .map_err(clean_failure)
     }
 
     fn force_stop(

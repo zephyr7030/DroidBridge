@@ -158,7 +158,20 @@ impl HostSubmitter {
     }
 }
 
+/// None on a phone whose kernel names its battery otherwise.
+fn battery() -> Option<contract::Battery> {
+    let fact = |name: &str| {
+        std::fs::read_to_string(format!("/sys/class/power_supply/battery/{name}")).ok()
+    };
+    Some(contract::Battery {
+        percent: fact("capacity")?.trim().parse().ok()?,
+        charging: matches!(fact("status")?.trim(), "Charging" | "Full"),
+    })
+}
+
 impl runtime::McpHost for HostSubmitter {
+    const RUN_AS: &'static str = "root";
+
     fn submit<'a>(
         &'a self,
         envelope: Vec<u8>,
@@ -272,6 +285,7 @@ impl MagiskHost {
         vertical.set_fault_source(Arc::new(persistence::PersistedFaultSource::new(
             canonical_base,
         )))?;
+        vertical.set_battery_source(Arc::new(battery))?;
         vertical.enable_release_checks();
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
@@ -424,6 +438,7 @@ impl MagiskHost {
                 .with_primitives(MagiskAndroidPort::new(
                     command_root.clone(),
                     helper_port.clone(),
+                    identity.frontend_package,
                 )),
         )
         .with_visual(

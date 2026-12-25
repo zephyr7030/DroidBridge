@@ -824,7 +824,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "task_control",
             json!({"action": "get", "input": {"task_id": "not-a-task"}}),
             "params.arguments.input.task_id",
-            "expected a UUIDv4",
+            "expected a whole UUIDv4 as an earlier answer gave it",
         ),
         (
             "filesystem",
@@ -1518,4 +1518,69 @@ async fn i10_tool_call_replies_name_their_request_and_stage() {
         structured.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["code", "message", "operation", "retryable"]
     );
+}
+
+#[tokio::test]
+async fn i10_a_value_the_runtime_refuses_is_answered_with_what_the_field_takes() {
+    let (facade, host) = facade();
+    host.0.lock().unwrap().submit_reply = Some(Ok(json!({
+        "outcome": "error",
+        "error": {"code": "INVALID_ARGUMENT", "operation": "visual.read_list", "retryable": false}
+    })));
+    let refused = json_body(
+        &facade
+            .handle(
+                tool_call(
+                    "visual",
+                    json!({"action": "read_list", "input": {
+                        "observation_id": "11111111-1111-4111-8111-111111111111", "max_pages": 900}}),
+                ),
+                TOKEN,
+            )
+            .await,
+    );
+    let message = refused["result"]["structuredContent"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.starts_with("input.max_pages: expected integer 1.."),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn i10_what_stands_in_the_way_is_answered_with_the_field_that_goes_on() {
+    let (facade, host) = facade();
+    for (code, input, field) in [
+        (
+            "NOT_EMPTY",
+            json!({"operation": "delete", "target": {"type": "path", "value": "/a"}}),
+            "recursive=true",
+        ),
+        (
+            "NOT_FOUND",
+            json!({"operation": "mkdir", "target": {"type": "path", "value": "/a/b"}}),
+            "parents=true",
+        ),
+        (
+            "ALREADY_EXISTS",
+            json!({"operation": "move",
+            "source": {"type": "path", "value": "/a"}, "destination": {"type": "path", "value": "/b"}}),
+            "overwrite=true",
+        ),
+    ] {
+        host.0.lock().unwrap().submit_reply = Some(Ok(json!({
+            "outcome": "error",
+            "error": {"code": code, "operation": "filesystem.manage", "retryable": false}
+        })));
+        let refused = json_body(
+            &facade
+                .handle(
+                    tool_call("filesystem", json!({"action": "manage", "input": input})),
+                    TOKEN,
+                )
+                .await,
+        );
+        assert!(refused.to_string().contains(field), "{refused}");
+    }
 }

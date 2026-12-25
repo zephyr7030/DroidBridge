@@ -59,6 +59,7 @@ fn populated_state() -> RuntimeState {
             started_at: Some("2026-09-14T08:04:00.010Z".to_owned()),
             ended_at: None,
             error_code: None,
+            failed_step: None,
         },
     });
     let request_id = uuid(30);

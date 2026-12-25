@@ -280,7 +280,7 @@ where
             call: VisualCall::SecondScreen(_),
         } => Use::Manage,
         PublicPayload::Visual { call }
-            if crate::visual::is_for_second_screen(core, &core.capability_snapshot()?, call) =>
+            if crate::visual::is_for_second_screen(core, &core.capability_snapshot()?, call)? =>
         {
             Use::Act
         }
@@ -293,7 +293,12 @@ where
         } => Use::Main,
         PublicPayload::Android {
             call: AndroidCall::Launch(AndroidLaunchInput::Package { screen, .. }),
-        } if crate::visual::works_on_second_screen(core, &core.capability_snapshot()?, *screen) => {
+        } if crate::visual::works_on_second_screen(
+            core,
+            &core.capability_snapshot()?,
+            *screen,
+        )? =>
+        {
             Use::Open
         }
         PublicPayload::Android {

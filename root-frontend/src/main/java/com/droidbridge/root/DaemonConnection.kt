@@ -3,6 +3,7 @@ package com.droidbridge.root
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.client.resolveContextRefresh
@@ -25,8 +26,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,7 +91,7 @@ class DaemonConnection(
     private class Link(val socket: LocalSocket, val output: DataOutputStream)
 
     /** Opens the socket the daemon connects to; the link lives as long as this process. */
-    fun start(mainScreen: MainScreenNotice) {
+    fun start(mainScreen: MainScreenNotice, windows: MainScreenWindows) {
         val server = LocalServerSocket(socketName)
         scope.launch {
             for (move in windowMoves) {
@@ -96,12 +99,17 @@ class DaemonConnection(
                     mainScreen.remove()
                     continue
                 }
-                mainScreen.stepAside(move.aside)
+                windows.stepAside(move.aside)
                 runCatching { request("main_screen_window_moved", buildJsonObject { put("move", move.number) }) }
             }
         }
-        // The daemon a window belongs to can no longer move it or stop the agent through it.
-        scope.launch { daemon.drop(1).collect { if (it == null) mainScreen.remove() } }
+        // The daemon the notice belongs to can no longer move it or stop the agent through it; a new
+        // one knows of no window yet.
+        scope.launch {
+            daemon.map { it != null }.distinctUntilChanged().drop(1).collect { connected ->
+                if (connected) windows.announceAgain() else mainScreen.remove()
+            }
+        }
         armAbsenceTimer()
         Thread({ acceptLoop(server) }, "droidbridge-daemon-link").start()
         scope.launch {
@@ -138,9 +146,9 @@ class DaemonConnection(
 
     override suspend fun clearStrandedExecutions(): String = maintenanceReply(request("clear_stranded_executions"))
 
-    /** Tells the daemon before the window appears and after it has gone; see [MainScreenNotice]. */
-    suspend fun announceMainScreenWindow(shown: Boolean): Boolean {
-        // The notice itself can have started this process.
+    /** See [MainScreenWindows]. */
+    suspend fun announceMainScreenWindows(shown: Boolean): Boolean {
+        // The call that shows a window can have started this process.
         if (shown) withTimeoutOrNull(STOP_TIMEOUT_MILLIS) { daemon.first { it != null } }
         val reply = request("main_screen_window", buildJsonObject { put("shown", shown) })
         return (reply["aside"] as? JsonPrimitive)?.booleanOrNull ?: throw IOException("the daemon refused the window")

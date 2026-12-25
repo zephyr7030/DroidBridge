@@ -140,7 +140,7 @@
     },
     {
       "action": "intent",
-      "automation_compatible": false,
+      "automation_compatible": true,
       "capability_requirement": "dynamic",
       "tool": "android"
     },
@@ -152,7 +152,7 @@
     },
     {
       "action": "notification",
-      "automation_compatible": false,
+      "automation_compatible": true,
       "capability_requirement": "android.notification_access",
       "tool": "android"
     },

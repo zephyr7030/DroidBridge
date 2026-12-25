@@ -52,5 +52,6 @@ internal object NativeRuntime {
     external fun nativeRecordHostFault(code: String, phase: String): Boolean
     external fun nativeRunAppCommand(executionId: String, requestJson: String): String?
     external fun nativeCancelAppCommand(executionId: String): Boolean
+    external fun nativeCommandOutput(executionId: String, bytes: ByteArray)
     external fun nativeRunI5DeviceBenchmark(benchmarkBase: String): String
 }

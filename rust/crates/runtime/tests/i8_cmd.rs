@@ -1226,3 +1226,37 @@ fn i8_cmd_published_input_limits_are_the_enforced_ones() {
         runtime::COMMAND_MAX_STDIN_BYTES
     )));
 }
+
+/// The limit on collected output counts bytes and can cut the last character.
+#[tokio::test]
+async fn i8_cmd_output_cut_inside_a_character_is_still_text() {
+    let facts = magisk_facts(MAGISK_INSTANCE);
+    let port = ScriptedPort::new();
+    let whole = "\u{4f60}\u{597d}";
+    port.script(
+        native_identity(facts),
+        Ok(CommandProcessSettlement {
+            outcome: CommandProcessOutcome {
+                cause: CommandProcessCause::Exited,
+                exit_code: Some(0),
+                stdout: whole.as_bytes()[..5].to_vec(),
+                stdout_truncated: true,
+                stderr: Vec::new(),
+                stderr_truncated: false,
+            },
+            cleanup_verified: true,
+        }),
+    );
+    let runner = NativeCommandExecutionSurface::new(
+        FakeArtifacts::default(),
+        capabilities_of(facts),
+        identities_of(facts),
+        port,
+    );
+    let call = run_call(native_identity(facts), false);
+    let completion = start(&runner, admitted(facts, &call, 41)).await.unwrap();
+    let result = public_result(&completion);
+    assert_eq!(result["stdout"], "\u{4f60}");
+    assert_eq!(result["stdout_truncated"], true);
+    assert!(result.get("stdout_ref").is_none());
+}

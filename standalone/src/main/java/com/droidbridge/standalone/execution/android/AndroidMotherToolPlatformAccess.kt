@@ -10,8 +10,11 @@ import android.content.IntentSender
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import com.droidbridge.secondscreen.AgentMessage
+import com.droidbridge.secondscreen.LauncherLabels
 
 /**
  * Sender opt-in that lets Android apply DroidBridge's own background-activity-start
@@ -60,6 +63,8 @@ internal class AndroidMotherToolPlatformAccess(
             context.startIntentSender(sender, null, 0, 0, 0, BackgroundStartOptions.sender())
         } catch (_: IntentSender.SendIntentException) {
             throw AndroidExecutionException("NOT_FOUND")
+        } catch (_: ActivityNotFoundException) {
+            throw AndroidExecutionException("NOT_FOUND")
         }
     }
 
@@ -102,6 +107,17 @@ internal class AndroidMotherToolPlatformAccess(
 
     override fun clearClipboard() {
         clipboard().clearPrimaryClip()
+    }
+
+    override fun launcherNames() = LauncherLabels(context, context.packageManager).facts()
+
+    override fun postNotification(title: String, text: String) = AgentMessage.post(context, title, text)
+
+    override fun battery(): BatteryFact {
+        val battery = context.getSystemService(BatteryManager::class.java)
+        val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (percent !in 0..100) throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+        return BatteryFact(percent, battery.isCharging)
     }
 
     private fun clipboard(): ClipboardManager =

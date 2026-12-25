@@ -2,6 +2,7 @@ package com.droidbridge.standalone.execution.android
 
 import android.os.ParcelFileDescriptor
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.standalone.runtimehost.VolumeStop
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,9 @@ internal object NativeAndroidExecutionDispatcher {
 
     @Volatile
     private var mainScreenNotice: MainScreenNotice? = null
+
+    @Volatile
+    private var mainScreenWindows: MainScreenWindows? = null
 
     @Volatile
     private var volumeStop: VolumeStop? = null
@@ -53,8 +57,9 @@ internal object NativeAndroidExecutionDispatcher {
         taskActivitySink?.invoke(activeTasks)
     }
 
-    fun installMainScreenStop(notice: MainScreenNotice, volume: VolumeStop) {
+    fun installMainScreen(notice: MainScreenNotice, windows: MainScreenWindows, volume: VolumeStop) {
         mainScreenNotice = notice
+        mainScreenWindows = windows
         volumeStop = volume
     }
 
@@ -72,7 +77,7 @@ internal object NativeAndroidExecutionDispatcher {
 
     @JvmStatic
     fun stepAside(aside: Boolean) {
-        mainScreenNotice?.let { runBlocking { it.stepAside(aside) } }
+        mainScreenWindows?.let { runBlocking { it.stepAside(aside) } }
     }
 
     @JvmStatic

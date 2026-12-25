@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
 import com.droidbridge.standalone.execution.android.AndroidExecutionRegistry
@@ -37,6 +38,7 @@ internal class ShizukuController(
     private val validatesFence: (String, Long, String) -> Boolean,
     private val scope: CoroutineScope,
     private val keepAliveSettings: KeepAliveSettings,
+    mainScreenWindows: MainScreenWindows,
 ) {
     private inner class Session(
         override val generation: Long,
@@ -93,7 +95,7 @@ internal class ShizukuController(
             application.getSystemService(KeyguardManager::class.java).isKeyguardLocked
     }
     private val fsExecutor = ShizukuFsClientExecutor()
-    private val secondScreenExecutor = ShizukuSecondScreenExecutor(application, scope)
+    private val secondScreenExecutor = ShizukuSecondScreenExecutor(application, scope, mainScreenWindows)
 
     private val binderReceived = Shizuku.OnBinderReceivedListener {
         clearIncompatibleIdentity()

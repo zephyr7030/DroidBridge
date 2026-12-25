@@ -336,11 +336,16 @@ async fn i3_g01_fake_backed_core_exposes_stable_ports_and_interpreter() {
         calls: usize,
         delays: Vec<u64>,
         states: Vec<(String, ScalarValue)>,
+        failed: Vec<contract::AutomationFailedStep>,
     }
 
     impl AutomationEffects for RecordingEffects {
         fn checkpoint(&mut self) -> Result<(), domain::DomainError> {
             Ok(())
+        }
+
+        fn step_failed(&mut self, step: contract::AutomationFailedStep, _ends_run: bool) {
+            self.failed.push(step);
         }
 
         fn call<'a>(

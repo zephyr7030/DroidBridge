@@ -62,7 +62,7 @@ where
         AutomationCall::Save(input) => {
             let commit = commit_instant(&timestamp)?;
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
-                save(state, input, &timestamp, commit)
+                save(state, *input, &timestamp, commit)
             })
             .await
         }
@@ -145,8 +145,10 @@ fn get(state: &RuntimeState, input: &AutomationGetInput) -> Result<serde_json::V
     let index = visible_index(state, &input.automation_id)?;
     let mut history = history(state, &input.automation_id);
     history.truncate(input.history_limit as usize);
+    let record = &state.automations[index];
     to_value(&AutomationGetResult {
-        automation: state.automations[index].automation.clone(),
+        automation: record.automation.clone(),
+        next_run_at: record.next_due_at.clone(),
         history,
     })
 }
@@ -355,7 +357,7 @@ pub fn initial_due(
                     )
                 })
         }
-        AutomationTrigger::Event { .. } => Ok(None),
+        AutomationTrigger::Event { .. } | AutomationTrigger::Manual {} => Ok(None),
     }
 }
 
@@ -368,7 +370,9 @@ pub fn next_due_after_admission(
     wall_now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, DomainError> {
     match trigger {
-        AutomationTrigger::At { .. } | AutomationTrigger::Event { .. } => Ok(None),
+        AutomationTrigger::At { .. }
+        | AutomationTrigger::Event { .. }
+        | AutomationTrigger::Manual {} => Ok(None),
         AutomationTrigger::Interval { every_ms } => {
             let every = i64::try_from(*every_ms)
                 .map_err(|_| DomainError::invalid("Automation interval is out of bounds"))?;

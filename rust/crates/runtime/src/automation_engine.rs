@@ -10,10 +10,11 @@ use crate::{
 };
 use contract::{
     AndroidLaunchInput, AutomationAndroidCall, AutomationCompatibleCall, AutomationElementInput,
-    AutomationExecutionSummary, AutomationId, AutomationVisualCall, CommandFailureCode,
-    CommandResult, CommandTerminalState, ElementMatch, ElementOperation, ErrorCode, ExecutionId,
-    PointTarget, PublicError, PublicResponse, ScalarValue, TaskAccepted, TaskId, TaskSnapshot,
-    TaskState, VisualInteractInput, VisualNode, VisualObserveResult, VisualScreen,
+    AutomationExecutionSummary, AutomationFailedStep, AutomationId, AutomationVisualCall,
+    CommandFailureCode, CommandResult, CommandTerminalState, ElementMatch, ElementOperation,
+    ErrorCode, ExecutionId, PointTarget, PublicError, PublicResponse, ScalarValue, TaskAccepted,
+    TaskId, TaskSnapshot, TaskState, VisualInteractInput, VisualNode, VisualObserveResult,
+    VisualScreen,
 };
 use domain::{AUTOMATION_BUDGET_MS, DomainError};
 use std::{
@@ -234,6 +235,7 @@ where
                         AutomationExecutionOutcome::Cancelled(execution_error(
                             ErrorCode::Cancelled,
                         )),
+                        None,
                         clock.wall()?.0,
                     )
                     .await;
@@ -257,6 +259,7 @@ where
             started_boot_ms,
             cancellation,
             cleanup_unverified: false,
+            failed_step: None,
         };
         let run = AutomationInterpreter
             .execute(
@@ -291,7 +294,13 @@ where
                 ..execution_error(error.code)
             }),
         };
-        self.settle_automation_execution(execution_id, outcome, clock.wall()?.0)
+        // A step the run was allowed to pass over does not explain why it failed later.
+        let completed = matches!(outcome, AutomationExecutionOutcome::Completed);
+        let failed_step = effects
+            .failed_step
+            .filter(|(_, ends_run)| *ends_run || completed)
+            .map(|(step, _)| step);
+        self.settle_automation_execution(execution_id, outcome, failed_step, clock.wall()?.0)
             .await
     }
 }
@@ -304,6 +313,8 @@ struct ExecutionEffects<'a, P, A, E, C, H, K> {
     started_boot_ms: u64,
     cancellation: Arc<AutomationCancellation>,
     cleanup_unverified: bool,
+    /// With whether it ended the run.
+    failed_step: Option<(AutomationFailedStep, bool)>,
 }
 
 impl<P, A, E, C, H, K> ExecutionEffects<'_, P, A, E, C, H, K>
@@ -530,6 +541,10 @@ where
         })
     }
 
+    fn step_failed(&mut self, step: AutomationFailedStep, ends_run: bool) {
+        self.failed_step = Some((step, ends_run));
+    }
+
     fn set_state<'b>(
         &'b mut self,
         key: &'b str,
@@ -727,9 +742,15 @@ fn element_interaction(
 fn call_result(response: &[u8]) -> Result<serde_json::Value, DomainError> {
     match serde_json::from_slice::<PublicResponse<serde_json::Value>>(response) {
         Ok(PublicResponse::Success { result, .. }) => Ok(result),
-        Ok(PublicResponse::Error { error, .. }) => {
-            Err(DomainError::new(error.code, "Automation Call failed"))
-        }
+        Ok(PublicResponse::Error { error, .. }) => Err(DomainError {
+            peer_reason: error
+                .details
+                .and_then(|details| match details.get("reason") {
+                    Some(contract::ErrorDetailValue::String(reason)) => Some(reason.clone()),
+                    _ => None,
+                }),
+            ..DomainError::new(error.code, "Automation Call failed")
+        }),
         Err(_) => Err(DomainError::new(
             ErrorCode::InternalError,
             "Automation Call response is invalid",

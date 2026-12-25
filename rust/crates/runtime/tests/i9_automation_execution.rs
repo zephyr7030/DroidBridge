@@ -272,6 +272,7 @@ async fn i9_g08_completed_execution_keeps_its_task_result_and_releases_ownership
         .settle_automation_execution(
             &execution_id,
             AutomationExecutionOutcome::Completed,
+            None,
             at_minutes(1, 2),
         )
         .await
@@ -312,6 +313,7 @@ async fn i9_g08_completed_execution_keeps_its_task_result_and_releases_ownership
         .settle_automation_execution(
             &execution_id,
             AutomationExecutionOutcome::Completed,
+            None,
             at_minutes(1, 4),
         )
         .await
@@ -369,6 +371,7 @@ async fn i9_g08_deleted_in_flight_automation_is_finalized_once_at_settlement() {
         .settle_automation_execution(
             &execution_id,
             AutomationExecutionOutcome::Failed(failure(ErrorCode::ExecutionFailed)),
+            None,
             at_minutes(1, 4),
         )
         .await
@@ -386,6 +389,7 @@ async fn i9_g08_deleted_in_flight_automation_is_finalized_once_at_settlement() {
         core.settle_automation_execution(
             &execution_id,
             AutomationExecutionOutcome::Completed,
+            None,
             at_minutes(1, 5),
         )
         .await
@@ -482,6 +486,7 @@ async fn i9_g08_terminal_history_keeps_the_newest_hundred_per_automation() {
         core.settle_automation_execution(
             &execution_id,
             AutomationExecutionOutcome::Completed,
+            None,
             at_minutes(minute, 2),
         )
         .await

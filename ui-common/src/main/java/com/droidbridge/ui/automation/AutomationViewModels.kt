@@ -370,6 +370,8 @@ class AutomationEditorViewModel(
         is PlanStep.Wait -> step.seconds in 1..MAX_WAIT_STEP_SECONDS
         is PlanStep.RunCommand -> step.command.isNotBlank()
         is PlanStep.CopyText -> true
+        is PlanStep.OpenUrl -> step.url.isNotBlank()
+        is PlanStep.Notify -> step.title.isNotBlank() && step.text.isNotBlank()
     }
 
     private companion object {

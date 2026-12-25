@@ -54,6 +54,11 @@ const STEP_PATIENCE: Duration = Duration::from_secs(2);
 const LABEL_PATIENCE: Duration = Duration::from_secs(5);
 const STEP_RETRY: Duration = Duration::from_millis(200);
 const SEQUENCE_BUDGET: Duration = Duration::from_secs(40);
+/// A browser begins to list what a page holds only once something asks for it, so a first answer
+/// can be the empty frame of a page that is on screen. From then on it is asked for this long.
+const PAGE_PATIENCE: Duration = Duration::from_millis(1_500);
+const PAGE_RETRY: Duration = Duration::from_millis(250);
+const PAGE_UNREAD: &str = "The web page in front has not listed its text and controls, so `nodes` lacks them. If it is still loading, observe again shortly; if it stays so, use a screenshot.";
 pub const VISUAL_OBSERVATION_TTL_MS: u64 = 300_000;
 /// No node refs were wanted; no node refs exist although nodes were wanted.
 const NODE_REFS_NOT_REQUESTED: &str = "NODES_NOT_REQUESTED";
@@ -239,14 +244,37 @@ fn controls_unread() -> ExecutionFailure {
     ))
 }
 
+const READER_BUSY_GUIDANCE: &str = concat!(
+    "Another program on the phone, such as a UI automation or remote control tool, is using ",
+    "Android's only screen reader, so controls cannot be read and taps, swipes and other ",
+    "gestures are refused. Ask the user to close that program, then observe again."
+);
+/// Only the App edition can lack every way to read the screen.
+const NO_READER_GUIDANCE: &str = concat!(
+    "DroidBridge has no permission to read this screen, so its controls are missing and taps, ",
+    "swipes and other gestures are refused. Ask the user to turn on DroidBridge's accessibility ",
+    "service in Android settings, or to start Shizuku and authorize DroidBridge in it. Then ",
+    "observe again."
+);
+
 /// What the agent should do when the controls were not read, found by the reason of the error.
+pub(crate) fn label_guidance(reason: &str) -> Option<&'static str> {
+    [
+        LABEL_ABSENT,
+        read_list::PAGE_ENDS,
+        read_list::NOTHING_SCROLLS,
+    ]
+    .contains(&reason)
+    .then_some(concat!(
+        "No control has exactly this text or description. Observe to read what the screen shows ",
+        "now, then use the text of a control as it stands there, scroll_to with the other ",
+        "direction, or another page."
+    ))
+}
+
 pub(crate) fn unread_guidance(reason: &str) -> Option<&'static str> {
     match reason {
-        SCREEN_READER_BUSY => Some(concat!(
-            "Another program on the phone, such as a UI automation or remote control tool, is using ",
-            "Android's only screen reader, so controls cannot be read and taps, swipes and other ",
-            "gestures are refused. Ask the user to close that program, then observe again."
-        )),
+        SCREEN_READER_BUSY => Some(READER_BUSY_GUIDANCE),
         CONTROLS_UNREAD => Some(concat!(
             "The controls of this screen could not be read, so taps, swipes and other gestures on it ",
             "are refused; a screenshot still shows it. Observe again. If it stays so, tell the user."
@@ -634,10 +662,12 @@ where
         Box::pin(self.claims.cancel(execution_id))
     }
 
-    fn is_for_second_screen(&self, call: &VisualCall, offered: bool) -> bool {
-        self.observations
+    fn is_for_second_screen(&self, call: &VisualCall, offered: bool) -> Result<bool, DomainError> {
+        let cache = self
+            .observations
             .lock()
-            .is_ok_and(|cache| second_screen::addressed_by(call, offered, &cache))
+            .map_err(|_| internal_visual_lock().error)?;
+        second_screen::addressed_by(call, offered, &cache)
     }
 
     fn stop_main_screen(&self) {
@@ -664,7 +694,8 @@ struct VisualObservationRecord {
     node_refs: BTreeSet<String>,
     image_ref: Option<String>,
     pins: usize,
-    second_screen: bool,
+    /// Taken on the second screen, in this use of it.
+    second_screen: Option<second_screen::SecondScreenOpening>,
 }
 
 #[derive(Clone, Debug)]
@@ -888,7 +919,7 @@ impl VisualObservationCache {
                 node_refs: BTreeSet::new(),
                 image_ref: None,
                 pins: 1,
-                second_screen: false,
+                second_screen: None,
             },
         );
         Ok(())
@@ -922,7 +953,39 @@ impl VisualObservationCache {
         observation_id: &UuidV4,
         now_ms: u64,
     ) -> Result<VisualObservationRecord, DomainError> {
+        self.record(observation_id)?;
         self.pin_key(observation_id.as_str(), now_ms)
+    }
+
+    fn record(&self, observation_id: &UuidV4) -> Result<&VisualObservationRecord, DomainError> {
+        self.records.get(observation_id.as_str()).ok_or_else(|| {
+            let start = &observation_id.as_str()[..NODE_OWNER_CHARS];
+            if self.records.keys().any(|known| known.starts_with(start)) {
+                DomainError::invalid(OBSERVATION_ID_MADE_UP)
+            } else {
+                stale_reference()
+            }
+        })
+    }
+
+    fn node_record(&self, node_ref: &str) -> Result<&VisualObservationRecord, DomainError> {
+        if let Some(record) = self
+            .node_owners
+            .get(node_ref)
+            .and_then(|key| self.records.get(key))
+        {
+            return Ok(record);
+        }
+        let issued = node_ref.split_once(':').is_some_and(|(owner, index)| {
+            owner.len() == NODE_OWNER_CHARS
+                && owner.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && index.parse::<u32>().is_ok()
+        });
+        Err(if issued {
+            stale_reference()
+        } else {
+            DomainError::invalid(NOT_A_NODE_REF)
+        })
     }
 
     fn pin_node(
@@ -1247,7 +1310,7 @@ where
             node_refs: BTreeSet::new(),
             image_ref: None,
             pins: 0,
-            second_screen: false,
+            second_screen: None,
         };
         let mut result = VisualObserveResult {
             observation_id: observation_id.clone(),
@@ -1350,9 +1413,11 @@ where
             })?;
             source.validate().map_err(verified_failure)?;
             if let Some(reason) = &source.unavailable_reason {
-                if reason == SCREEN_READER_BUSY_TOKEN {
-                    unread = unread_guidance(SCREEN_READER_BUSY);
-                }
+                unread = Some(if reason == SCREEN_READER_BUSY_TOKEN {
+                    READER_BUSY_GUIDANCE
+                } else {
+                    NO_READER_GUIDANCE
+                });
                 if input.include_nodes {
                     result.nodes_unavailable_reason = Some(reason.clone());
                 }
@@ -1363,14 +1428,22 @@ where
                     }
                 } else {
                     let source_execution = execution_for_source(execution, source_executor);
-                    match primitives.observe_hierarchy(
-                        &source_execution,
-                        &display,
-                        &observation_id,
-                        VISUAL_MAX_NODES,
-                        claim,
-                    ) {
-                        Ok(hierarchy) => {
+                    let read = || {
+                        primitives.observe_hierarchy(
+                            &source_execution,
+                            &display,
+                            &observation_id,
+                            VISUAL_MAX_NODES,
+                            claim,
+                        )
+                    };
+                    match read_with_page(claim, read, |hierarchy| {
+                        page_unread(&hierarchy.nodes, &display.display)
+                    }) {
+                        Ok((hierarchy, page_unread)) => {
+                            if page_unread && input.include_nodes {
+                                unread = Some(PAGE_UNREAD);
+                            }
                             if let Err(error) =
                                 validate_hierarchy(&hierarchy, &display, source_executor.provider)
                             {
@@ -1585,20 +1658,20 @@ where
     let current = capabilities.current().map_err(verified_failure)?;
     let mut steps = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
-        let expected = match step {
-            VisualSequenceStep::Label(step) => {
-                let expected = expected_package(
+        // The user or another agent may have another app in front by now, with the same label on it.
+        let meant_for = match step {
+            VisualSequenceStep::Label(step) if envelope.second_screen => Some(LabelApp::Second(
+                second_screen::label_opening(observations, input, step)?,
+            )),
+            VisualSequenceStep::Label(step) => Some(LabelApp::Main(
+                expected_package(
                     observations,
                     envelope.admitted_at_ms,
                     step.observation_id.as_ref(),
-                    envelope.second_screen,
-                )?;
-                // The user may have another app in front by now, with the same label on it.
-                if expected.is_none() && !envelope.second_screen {
-                    return Err(verified_failure(DomainError::invalid(LABEL_NEEDS_APP)));
-                }
-                expected
-            }
+                    false,
+                )?
+                .ok_or_else(|| verified_failure(DomainError::invalid(LABEL_NEEDS_APP)))?,
+            )),
             VisualSequenceStep::Interact(_) => None,
         };
         let route = step_route(step, envelope.second_screen);
@@ -1607,7 +1680,7 @@ where
         let executor = ExecutorRecord::from(&executor);
         steps.push((
             step,
-            expected,
+            meant_for,
             route,
             execution_for_source(execution, &executor),
         ));
@@ -1620,7 +1693,7 @@ where
         observation: None,
         observation_unavailable_reason: None,
     };
-    for (number, (step, expected, route, execution)) in (1..).zip(&steps) {
+    for (number, (step, meant_for, route, execution)) in (1..).zip(&steps) {
         let reached = Instant::now();
         let patience = match step {
             VisualSequenceStep::Label(_) => LABEL_PATIENCE,
@@ -1649,26 +1722,50 @@ where
                     .admit_interaction(input.lease_id.as_ref(), now_ms);
                 match (admitted, step) {
                     (Err(error), _) => Err(verified_failure(error)),
-                    (Ok(()), VisualSequenceStep::Label(step)) if envelope.second_screen => {
-                        second_screen::press_label(
+                    (Ok(()), VisualSequenceStep::Label(step))
+                        if step.operation == VisualLabelOperation::ScrollTo =>
+                    {
+                        let meant_for = meant_for.as_ref().ok_or_else(|| {
+                            verified_failure(DomainError::invalid(LABEL_NEEDS_APP))
+                        })?;
+                        read_list::scroll_to(
+                            capabilities,
                             primitives,
                             observations,
                             execution,
                             claim,
-                            expected.as_deref(),
-                            step,
+                            envelope,
+                            read_list::LabelSearch {
+                                step,
+                                meant_for,
+                                route: *route,
+                                lease_id: input.lease_id.as_ref(),
+                                started,
+                            },
                         )
+                        .await
                     }
-                    (Ok(()), VisualSequenceStep::Label(step)) => press_label(
-                        primitives,
-                        observations,
-                        execution,
-                        claim,
-                        &current,
-                        envelope,
-                        expected.as_deref(),
-                        step,
-                    ),
+                    (Ok(()), VisualSequenceStep::Label(step)) => match meant_for {
+                        Some(LabelApp::Second(opening)) => second_screen::press_label(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            *opening,
+                            step,
+                        ),
+                        Some(LabelApp::Main(package)) => press_label(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            &current,
+                            envelope,
+                            package,
+                            step,
+                        ),
+                        None => Err(verified_failure(DomainError::invalid(LABEL_NEEDS_APP))),
+                    },
                     (Ok(()), VisualSequenceStep::Interact(step)) if envelope.second_screen => {
                         second_screen::interact(
                             primitives,
@@ -1754,8 +1851,24 @@ const LABEL_AMBIGUOUS: &str =
     "several controls have this text or description; use the node_ref of the one you mean";
 const LABEL_UNSURE: &str = "the page has more controls than could be read, so this label may name another one as well; use the node_ref of the one you mean";
 const OTHER_SCREEN: &str = "the steps of one sequence must all be meant for the same screen";
-const LABEL_NEEDS_APP: &str =
-    "on the main screen a label needs the observation_id of the app it is meant for";
+const LABEL_NEEDS_APP: &str = "a step with label needs the observation_id of the app it is meant for: observe that app first, unless android launch has just returned its observation";
+const NODE_OWNER_CHARS: usize = 8;
+
+/// The reference of one node. An agent reads one per control, so it names its observation only by
+/// the start of that id, which is random; the App's accessibility service writes it the same way.
+fn node_ref(observation_id: &UuidV4, index: usize) -> String {
+    format!("{}:{index}", &observation_id.as_str()[..NODE_OWNER_CHARS])
+}
+
+const OBSERVATION_ID_MADE_UP: &str = "a node_ref shows only the beginning of the observation_id; copy it whole from the answer that gave it";
+const NOT_A_NODE_REF: &str =
+    "node_ref is not one that an observation returned; copy it whole from its nodes";
+
+/// The app a label is looked for in.
+enum LabelApp {
+    Main(String),
+    Second(second_screen::SecondScreenOpening),
+}
 
 /// A page that is still opening shows the control of the next step a moment later.
 fn may_still_appear(error: &DomainError) -> bool {
@@ -1772,15 +1885,15 @@ fn may_still_appear(error: &DomainError) -> bool {
 
 fn label_operation(step: &VisualLabelStep) -> &'static str {
     match step.operation {
-        VisualLabelOperation::Tap => "tap",
         VisualLabelOperation::LongPress => "long_press",
+        VisualLabelOperation::Tap | VisualLabelOperation::ScrollTo => "tap",
     }
 }
 
 fn label_input(step: &VisualLabelStep, x: u32, y: u32) -> ScreenInput {
     match step.operation {
-        VisualLabelOperation::Tap => ScreenInput::Tap { x, y },
         VisualLabelOperation::LongPress => ScreenInput::LongPress { x, y },
+        VisualLabelOperation::Tap | VisualLabelOperation::ScrollTo => ScreenInput::Tap { x, y },
     }
 }
 
@@ -1850,7 +1963,7 @@ fn press_label<P: VisualPrimitivePort>(
     claim: &LocalExecutionClaim,
     current: &CapabilitySnapshot,
     envelope: &VisualExecutionEnvelope,
-    expected_package: Option<&str>,
+    expected_package: &str,
     step: &VisualLabelStep,
 ) -> Result<serde_json::Value, ExecutionFailure> {
     let observation_id = new_uuid().map_err(verified_failure)?;
@@ -1862,7 +1975,8 @@ fn press_label<P: VisualPrimitivePort>(
         envelope,
         &observation_id,
     )?;
-    let (x, y) = labelled_point(&scene, expected_package, &step.label).map_err(verified_failure)?;
+    let (x, y) =
+        labelled_point(&scene, Some(expected_package), &step.label).map_err(verified_failure)?;
     let target = VisualTarget {
         max_nodes: VISUAL_MAX_NODES,
         package: scene
@@ -2207,6 +2321,65 @@ fn visible(bounds: &NodeBounds, width: u32, height: u32) -> bool {
     left < right && top < bottom
 }
 
+/// Unlike a layout container, which shows nothing and takes no input.
+fn says_or_does(node: &VisualNode) -> bool {
+    let shown = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
+    let acts = [
+        node.clickable,
+        node.long_clickable,
+        node.checkable,
+        node.scrollable,
+        node.editable,
+        node.focused,
+    ];
+    shown(&node.text) || shown(&node.content_description) || acts.contains(&Some(true))
+}
+
+/// Whether a web page takes up most of the display and nothing of it is listed.
+fn page_unread(nodes: &[VisualNode], display: &DisplayGeometry) -> bool {
+    let is_page = |node: &VisualNode| {
+        node.class_name
+            .as_deref()
+            .is_some_and(|name| name.ends_with(".WebView"))
+    };
+    let area = |bounds: &NodeBounds| {
+        i64::from(bounds.right - bounds.left) * i64::from(bounds.bottom - bounds.top)
+    };
+    let inside = |inner: &NodeBounds, outer: &NodeBounds| {
+        inner.left >= outer.left
+            && inner.top >= outer.top
+            && inner.right <= outer.right
+            && inner.bottom <= outer.bottom
+    };
+    nodes.iter().enumerate().any(|(index, page)| {
+        is_page(page)
+            && visible(&page.bounds, display.width, display.height)
+            && area(&page.bounds) * 2 > i64::from(display.width) * i64::from(display.height)
+            && !nodes[index + 1..].iter().any(|node| {
+                !is_page(node) && says_or_does(node) && inside(&node.bounds, &page.bounds)
+            })
+    })
+}
+
+/// Reads the screen, and again while it shows a page that is `unread`; tells whether it stayed so.
+fn read_with_page<T>(
+    claim: &LocalExecutionClaim,
+    mut read: impl FnMut() -> Result<T, ExecutionFailure>,
+    unread: impl Fn(&T) -> bool,
+) -> Result<(T, bool), ExecutionFailure> {
+    let mut answered = None;
+    loop {
+        let screen = read()?;
+        let unread = unread(&screen);
+        // One reading of the main screen can take longer than the wait for the page.
+        if !unread || answered.get_or_insert_with(Instant::now).elapsed() >= PAGE_PATIENCE {
+            return Ok((screen, unread));
+        }
+        std::thread::sleep(PAGE_RETRY);
+        claim.checkpoint().map_err(verified_failure)?;
+    }
+}
+
 /// The nodes an observation returns, and whether `max_nodes` left any out. Layout containers show
 /// nothing and take no input, so they are only returned on request; the record keeps them, because
 /// the check before input looks at everything under a point.
@@ -2215,21 +2388,9 @@ fn listed_nodes(
     input: &VisualObserveInput,
     display: &DisplayGeometry,
 ) -> (Vec<VisualNode>, bool) {
-    let shown = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
     let useful = |node: &&VisualNode| {
-        let acts = [
-            node.clickable,
-            node.long_clickable,
-            node.checkable,
-            node.scrollable,
-            node.editable,
-            node.focused,
-        ];
         input.include_layout
-            || visible(&node.bounds, display.width, display.height)
-                && (shown(&node.text)
-                    || shown(&node.content_description)
-                    || acts.contains(&Some(true)))
+            || visible(&node.bounds, display.width, display.height) && says_or_does(node)
     };
     let mut listed: Vec<_> = nodes.iter().filter(useful).cloned().collect();
     let left_out = listed.len() > input.max_nodes as usize;
@@ -2271,7 +2432,7 @@ fn expected_package(
     };
     let record = pin_observation(observations, observation_id, now_ms)?;
     unpin_record(observations, &record)?;
-    if record.second_screen != second_screen {
+    if record.second_screen.is_some() != second_screen {
         return Err(verified_failure(DomainError::invalid(OTHER_SCREEN)));
     }
     if record.foreground_package.is_none() && record.hierarchy_executor.is_none() {
@@ -2311,7 +2472,7 @@ pub(crate) fn is_for_second_screen<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     capability: &CapabilitySnapshot,
     call: &VisualCall,
-) -> bool
+) -> Result<bool, DomainError>
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
@@ -2328,7 +2489,7 @@ pub(crate) fn works_on_second_screen<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     capability: &CapabilitySnapshot,
     screen: Option<VisualScreen>,
-) -> bool
+) -> Result<bool, DomainError>
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
@@ -2367,7 +2528,7 @@ where
 {
     validate_visual_input(&call)?;
     let mut capability = core.capability_snapshot()?;
-    let mut second_screen = is_for_second_screen(core, &capability, &call);
+    let mut second_screen = is_for_second_screen(core, &capability, &call)?;
     let asked = Instant::now();
     while !second_screen && waits_for_reader(&capability, &call) {
         if asked.elapsed() >= READER_PATIENCE {
@@ -2378,7 +2539,7 @@ where
         }
         tokio::time::sleep(READER_RETRY).await;
         capability = core.capability_snapshot()?;
-        second_screen = is_for_second_screen(core, &capability, &call);
+        second_screen = is_for_second_screen(core, &capability, &call)?;
     }
     let (image_source, hierarchy_source) = match &call {
         VisualCall::Observe(input) if !second_screen => (

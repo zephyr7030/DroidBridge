@@ -205,9 +205,9 @@ The endpoint speaks MCP 2026-07-28 and also serves clients that begin with `init
 
 Have an agent create one once, and the phone keeps running it, with no agent, computer or open conversation.
 
-- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, or when the network changes or DroidBridge starts.
-- **What it can do:** open apps, tap and type, manage and download files, run commands and check the network, with conditions, repeats and waits.
-- **You can see it:** each run appears in the task list on the home page, where you can open or cancel it.
+- **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, when the network changes or DroidBridge starts, or only when you run it.
+- **What it can do:** open apps and web addresses, tap and type, send you a notification, manage and download files, run commands and check the network, with conditions, repeats and waits.
+- **You can see it:** each run appears in the task list on the home page, where you can open or cancel it. A failed run names the step and the cause.
 
 In the root edition, automations need no app. They carry on after a reboot and wake the system when a run is due.
 
@@ -247,12 +247,12 @@ This is what an agent saves with `automation` → `save`. You don't have to writ
 | Tool | What an agent does with it |
 |---|---|
 | `visual` | See the screen, tap, multi-tap, swipe, drag, pinch, rotate, type and press keys, up to 30 steps at once; read a long list in one go; work on the second screen and hand an app to you |
-| `android` | Open apps (by name on the second screen); read installed apps and the clipboard; read and reply to notifications |
+| `android` | Find, open and install apps; use the clipboard; read and reply to notifications, and send you one |
 | `filesystem` | Find, read, write, move, delete, zip and download files |
 | `command` | Run commands |
 | `network` | Diagnose DNS, TCP and TLS; in the root edition, also capture and inject traffic |
 | `automation` | Create and manage automations |
-| `task_control` | See and cancel background tasks |
+| `task_control` | Follow and cancel background tasks |
 | `context` | Read DroidBridge's status, capabilities and fault records |
 
 Every tool says whether it only reads or can change something. Clients such as ChatGPT use this to ask you before they act.

@@ -187,6 +187,7 @@ fn realistic_baseline() -> CanonicalState {
             started_at: Some("2026-01-01T00:00:00.001Z".to_owned()),
             ended_at: Some("2026-01-01T00:00:00.002Z".to_owned()),
             error_code: None,
+            failed_step: None,
         },
     });
     state.artifact_manifest.push(ArtifactRecord {

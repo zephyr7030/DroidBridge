@@ -10,7 +10,7 @@ use crate::{
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, HostControlPort,
     LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
     RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission, TaskAdmissionResult,
-    UI_ENVELOPE_LIMIT_BYTES,
+    UI_ENVELOPE_LIMIT_BYTES, filesystem::whole_characters,
 };
 use contract::{
     CommandCall, CommandFailureCode, CommandResult, CommandRunInput, CommandTerminalState,
@@ -528,6 +528,10 @@ where
         let identities = self.identities;
         let process = self.process.clone();
         Box::pin(async move {
+            let _progress = execution
+                .task_id
+                .is_some()
+                .then(|| crate::progress::Tracked::command(&execution.execution_id));
             let result = execute_command(
                 artifacts,
                 capabilities,
@@ -803,8 +807,10 @@ fn command_result<A: ArtifactPort>(
         stderr_ref: None,
         stderr_truncated: outcome.stderr_truncated,
     };
-    let stdout_inline = inline_text(&outcome.stdout);
-    let stderr_inline = inline_text(&outcome.stderr);
+    let stdout = retained(&outcome.stdout, outcome.stdout_truncated);
+    let stderr = retained(&outcome.stderr, outcome.stderr_truncated);
+    let stdout_inline = inline_text(stdout);
+    let stderr_inline = inline_text(stderr);
     if let (Some(stdout), Some(stderr)) = (&stdout_inline, &stderr_inline) {
         result.stdout = Some(stdout.clone());
         result.stderr = Some(stderr.clone());
@@ -814,11 +820,11 @@ fn command_result<A: ArtifactPort>(
         result.stdout = None;
         result.stderr = None;
     }
-    result.stdout_ref = publish_stream(artifacts, execution_id, "stdout", claim, &outcome.stdout)?;
+    result.stdout_ref = publish_stream(artifacts, execution_id, "stdout", claim, stdout)?;
     if result.stdout_ref.is_none() {
         result.stdout = stdout_inline;
     }
-    result.stderr_ref = publish_stream(artifacts, execution_id, "stderr", claim, &outcome.stderr)?;
+    result.stderr_ref = publish_stream(artifacts, execution_id, "stderr", claim, stderr)?;
     if result.stderr_ref.is_none() {
         result.stderr = stderr_inline;
     }
@@ -845,6 +851,15 @@ fn publish_stream<A: ArtifactPort>(
     }
     let metadata = claim.publish(|| artifacts.publish_for_execution(execution_id, kind, bytes))?;
     Ok(Some(metadata.artifact_ref))
+}
+
+/// The limit counts bytes, so it can fall inside the last character.
+fn retained(bytes: &[u8], truncated: bool) -> &[u8] {
+    if truncated {
+        &bytes[..whole_characters(bytes)]
+    } else {
+        bytes
+    }
 }
 
 fn inline_text(bytes: &[u8]) -> Option<String> {

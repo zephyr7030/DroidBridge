@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -19,7 +20,11 @@ data class AutomationExecutionRow(
     val state: String,
     val triggeredAt: String,
     val errorCode: String? = null,
+    val failedStep: FailedStep? = null,
 )
+
+/** [number] counts the steps of the automation itself; none when it has only that one. */
+data class FailedStep(val number: Int?, val errorCode: String, val exitCode: Int?)
 
 /** One `automation.list` summary; the trigger is filled from that row's `automation.get`. */
 data class AutomationRow(
@@ -33,7 +38,11 @@ data class AutomationRow(
 )
 
 /** One saved definition with its newest executions first. */
-data class AutomationDetail(val automation: JsonObject, val history: List<AutomationExecutionRow>) {
+data class AutomationDetail(
+    val automation: JsonObject,
+    val history: List<AutomationExecutionRow>,
+    val nextRunAt: String? = null,
+) {
     val automationId: String get() = automation.getValue("automation_id").jsonPrimitive.content
     val revision: Long get() = requireNotNull(automation.getValue("revision").jsonPrimitive.longOrNull)
     val enabled: Boolean get() = automation.getValue("enabled").jsonPrimitive.content.toBooleanStrict()
@@ -77,6 +86,7 @@ class AutomationRepository(
                 AutomationDetail(
                     automation = fetched.value.getValue("automation").jsonObject,
                     history = fetched.value.getValue("history").jsonArray.map { execution(it.jsonObject) },
+                    nextRunAt = fetched.value["next_run_at"]?.jsonPrimitive?.contentOrNull,
                 ),
             )
         }
@@ -133,10 +143,18 @@ class AutomationRepository(
         state = execution.string("state"),
         triggeredAt = execution.string("triggered_at"),
         errorCode = execution["error_code"]?.jsonPrimitive?.contentOrNull,
+        failedStep = execution["failed_step"]?.jsonObject?.let { step ->
+            FailedStep(
+                number = FIRST_CHILD.find(step.string("path"))?.groupValues?.get(1)?.toInt()?.plus(1),
+                errorCode = step.string("error_code"),
+                exitCode = step["exit_code"]?.jsonPrimitive?.intOrNull,
+            )
+        },
     )
 
     companion object {
         /** The Contract maximum, so delete-all reloads the complete bounded list. */
         const val LIST_LIMIT = 500
+        private val FIRST_CHILD = Regex("^children\\[(\\d+)]")
     }
 }

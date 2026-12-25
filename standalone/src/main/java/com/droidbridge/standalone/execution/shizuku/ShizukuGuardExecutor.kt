@@ -140,9 +140,9 @@ internal class ShizukuGuardExecutor(
         val stdout = async(Dispatchers.IO) {
             io.stdoutFile?.let { output ->
                 copyBounded(io.stdoutPipe[0], output, plan.stdoutLimit)
-            } ?: readBounded(io.stdoutPipe[0], plan.stdoutLimit)
+            } ?: readBounded(io.stdoutPipe[0], plan.stdoutLimit, executionId)
         }
-        val stderr = async(Dispatchers.IO) { readBounded(io.stderrPipe[0], plan.stdoutLimit) }
+        val stderr = async(Dispatchers.IO) { readBounded(io.stderrPipe[0], plan.stdoutLimit, executionId) }
         try {
             candidate.requireCurrent(request)
             currentCoroutineContext().ensureActive()
@@ -334,7 +334,7 @@ internal class ShizukuGuardExecutor(
         }
     }
 
-    private fun readBounded(descriptor: ParcelFileDescriptor, limit: Int): BoundedBytes {
+    private fun readBounded(descriptor: ParcelFileDescriptor, limit: Int, executionId: String): BoundedBytes {
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
             val output = java.io.ByteArrayOutputStream(minOf(limit, 65_536))
             val buffer = ByteArray(16_384)
@@ -342,6 +342,7 @@ internal class ShizukuGuardExecutor(
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
+                if (count > 0) NativeRuntime.nativeCommandOutput(executionId, buffer.copyOf(count))
                 val remaining = limit - output.size()
                 if (remaining > 0) output.write(buffer, 0, minOf(remaining, count))
                 if (count > remaining) truncated = true

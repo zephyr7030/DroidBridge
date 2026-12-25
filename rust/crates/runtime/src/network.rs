@@ -18,12 +18,13 @@ use contract::{
     Availability, CapabilityState, CaptureId, CaptureReadResult, CaptureReadSource, CaptureResult,
     CaptureResultOperation, CaptureStartOperation, CaptureStartResult, DiagnosticOutcome, DnsEntry,
     DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, ExecutionClass, FileTarget,
-    IcmpHeader, InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild, NetworkCall,
-    NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkFamilyAvailability,
-    NetworkFamilyTruncated, NetworkInspectInput, NetworkInspectResult, NetworkPacketInput,
-    NetworkScope, PacketBuildResult, PacketDecodeResult, PacketDecodeSource, PacketInjectResult,
-    PacketProtocol, PacketSource, PacketSummary, RequestId, RouteEntry, SocketEntry, TaskSnapshot,
-    TaskState, TaskTerminalResult, TcpHeader, TransportBuild, UdpHeader, UuidV4,
+    FileTargetType, IcmpHeader, InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild,
+    NetworkCall, NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult,
+    NetworkFamilyAvailability, NetworkFamilyTruncated, NetworkInspectInput, NetworkInspectResult,
+    NetworkPacketInput, NetworkScope, PacketBuildResult, PacketDecodeResult, PacketDecodeSource,
+    PacketInjectResult, PacketProtocol, PacketSource, PacketSummary, RequestId, RouteEntry,
+    SocketEntry, TaskSnapshot, TaskState, TaskTerminalResult, TcpHeader, TransportBuild, UdpHeader,
+    UuidV4,
 };
 use domain::{DomainError, ExecutorRequest, NetworkRoute, Provider, derive_capabilities};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -992,6 +993,7 @@ where
     let capability = core.capability_snapshot()?;
     let route = network_executor_request(&capability, &call)?;
     require_local_network_authority(&capability, route, &call)?;
+    require_capture_destination(&call)?;
     let execution_id = new_uuid()?;
     let payload = ExecutionPayload::NetworkCall(call.clone());
     if is_network_task(&call) {
@@ -1049,6 +1051,40 @@ where
     )
     .await
     .map_err(crate::ToolFailure::Settled)
+}
+
+/// The file is written when the capture ends, too late to choose another place. The host that
+/// captures is this process, so it sees the folder as the capture will.
+fn require_capture_destination(call: &NetworkCall) -> Result<(), DomainError> {
+    let NetworkCall::Capture(NetworkCaptureInput::Start {
+        persist_to: Some(target),
+        ..
+    }) = call
+    else {
+        return Ok(());
+    };
+    if target.target_type != FileTargetType::Path {
+        return Err(DomainError::invalid(
+            "network.capture persist_to requires a path target",
+        ));
+    }
+    let destination = std::path::Path::new(&target.value);
+    if !destination.is_absolute() || destination.is_dir() {
+        return Err(DomainError::invalid(
+            "network.capture persist_to must be the absolute path of a file",
+        ));
+    }
+    if !destination
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| ancestor.exists())
+        .is_some_and(std::path::Path::is_dir)
+    {
+        return Err(DomainError::invalid(
+            "network.capture persist_to leads through something that is not a folder",
+        ));
+    }
+    Ok(())
 }
 
 /// S-NET-003 keeps one Contract response inside the S-CONTRACT-002 frame limit, so one

@@ -1,5 +1,51 @@
 # Changelog / 更新日志
 
+## 0.9.4
+
+### English
+Everything here came from letting small models do everyday tasks through DroidBridge alone. Both editions, unless noted.
+
+New
+- Agents find an app by the name on its icon, install an APK, send you a notification, and see the battery level.
+- An app left open in the background opens on the second screen right away, and goes back afterwards. The app in front of you is still not taken.
+- Agents scroll to a text in one step, and follow a running download or command.
+- Automations can open a web address, send a notification, and run only by hand. They show the next run, and which step failed and why.
+- Missing folders are created when an agent saves, copies, moves, downloads or unpacks a file.
+- Fewer retries: a refused value is answered with the range that is allowed, and keys go by name, such as back or enter.
+
+Fixed
+- An agent on the main screen no longer gets the small window in its pictures, and its taps reach the app underneath.
+- Two agents sharing the second screen: a tap by a button's text is refused once the other agent has opened an app there, instead of pressing the same text in the wrong app.
+- Web pages are read completely the first time. When a page still shows nothing, the agent is told so.
+- Long text is read page by page without broken characters, which mostly affected Chinese and Japanese. Command output too long for one answer can now be read in full.
+- App edition with Shizuku: commands run as shell have the same network and system access as in adb shell.
+- App edition without Shizuku: agents are told what is missing and what to ask you to turn on, when they read the screen, list apps, or open an app that does not exist.
+- A wrong or outdated reference to a control is reported as such, no longer as a missing permission.
+- Agents know that starting an automation does not mean it succeeded, and where to look up the result.
+- Root edition: a packet capture saved to a folder that does not exist is no longer lost.
+
+### 中文
+本次改动均来自让小模型只凭 DroidBridge 完成日常任务的测试。未注明的两版均适用。
+
+新增
+- 智能体可按图标下的名称查找应用、安装 APK、向你发送通知，并查看电量。
+- 留在后台的应用可直接在副屏打开，用完归还；你正在前台使用的应用仍不会被占用。
+- 智能体可一步滚动到指定文字，并可跟进下载和命令的进度。
+- 自动化可打开网址、发送通知，并可设为仅手动运行；会显示下次运行时间，以及失败的步骤和原因。
+- 智能体保存、复制、移动、下载或解压文件时，自动创建缺少的文件夹。
+- 减少重试：数值超出范围时告知允许的范围；按键可直接用名称，如 back、enter。
+
+修复
+- 智能体操作主屏时，截图中不再出现小窗，点击也能到达小窗下方的应用。
+- 两个智能体共用副屏时，若对方已打开其他应用，按文字点击会被拒绝，不再误点其他应用中的同名按钮。
+- 首次读取网页即可获得完整内容；页面仍无内容时会告知智能体。
+- 分页读取长文本不再出现残缺字符（主要影响中文和日文）；过长的命令输出现可完整读取。
+- 免 Root 版（使用 Shizuku）：以 shell 身份执行的命令，网络和系统访问范围与 adb shell 一致。
+- 免 Root 版（未使用 Shizuku）：读取屏幕、列出应用或打开不存在的应用时，智能体会得知缺少哪项权限，以及应请你开启什么。
+- 控件编号错误或已过期时如实说明，不再误报为缺少权限。
+- 智能体会得知启动自动化不等于执行成功，以及在何处查看结果。
+- Root 版：抓包保存到不存在的文件夹时，结果不再丢失。
+
 ## 0.9.3
 
 ### English

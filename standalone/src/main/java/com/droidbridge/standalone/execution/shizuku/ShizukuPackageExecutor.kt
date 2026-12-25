@@ -39,6 +39,7 @@ internal class ShizukuPackageExecutor(
         return when (requiredString(input, "operation")) {
             "inventory" -> inventory(candidate, request, input)
             "force_stop" -> forceStop(candidate, request, input)
+            "install" -> install(candidate, request, input)
             "launch" -> launch(candidate, request)
             "start_intent" -> startIntent(candidate, request)
             "clipboard_read" -> clipboardRead(candidate, request, input)
@@ -220,6 +221,30 @@ internal class ShizukuPackageExecutor(
             throw ShizukuExecutionException("EXECUTION_FAILED")
         }
         return AndroidExecutionResult("{\"completed\":true}".toByteArray())
+    }
+
+    /** How Android's installer ended and what it printed, which the Runtime reads. */
+    private suspend fun install(
+        candidate: ShizukuSessionLease,
+        request: AndroidExecutionRequest,
+        input: JSONObject,
+    ): AndroidExecutionResult {
+        requireJsonKeys(input, setOf("operation", "path"))
+        val result = guardExecutor.execute(
+            candidate,
+            request,
+            UUID.randomUUID().toString(),
+            "package_install",
+            JSONObject().put("path", requiredString(input, "path")).toString().toByteArray(),
+        )
+        requireExited(result)
+        return AndroidExecutionResult(
+            JSONObject()
+                .put("exit_code", result.optInt("exit_code", -1))
+                .put("output", output(result, "stdout") + "\n" + output(result, "stderr"))
+                .toString()
+                .toByteArray(),
+        )
     }
 
     private suspend fun inventoryPart(

@@ -204,6 +204,10 @@ fn activate_app_host(
         runtime_instance_id.clone(),
     )?)?;
     let capabilities = runtime.capability_port(runtime_instance_id.clone());
+    let battery_port = capabilities.clone();
+    runtime.set_battery_source(Arc::new(move || {
+        crate::automation_wake::battery(&AndroidFrameworkFilesystemDispatcher, &battery_port)
+    }))?;
     let host_control = AppHostControl {
         store: Arc::clone(&store),
         lease: Arc::clone(&lease),

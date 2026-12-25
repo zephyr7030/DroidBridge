@@ -80,6 +80,7 @@ internal object ShizukuGuardedPlanCodec {
             "package_list_third_party" -> packageList(objectValue, system = false)
             "package_list_system" -> packageList(objectValue, system = true)
             "package_force_stop" -> packageForceStop(objectValue, currentPackage)
+            "package_install" -> packageInstall(objectValue)
             "activity_launcher_query" -> activityLauncherQuery(objectValue)
             "activity_start" -> activityStart(objectValue)
             "clipboard_read" -> {
@@ -192,6 +193,19 @@ internal object ShizukuGuardedPlanCodec {
             "/",
             15_000,
             8_192,
+        )
+    }
+
+    /**
+     * Hands an APK to Android's installer through a pipe: the system may open neither a file in
+     * shared storage nor one passed on to it.
+     */
+    private fun packageInstall(value: JsonObject): ShizukuGuardedPlan {
+        requireKeys(value, "path")
+        val path = value.requiredString("path")
+        requireAbsoluteValue(path, 4_096)
+        return ShizukuGuardedPlan(
+            "/system/bin/sh", listOf("-c", INSTALL_SCRIPT, "sh", path), "/", INSTALL_TIMEOUT_MS, 65_536,
         )
     }
 
@@ -313,6 +327,12 @@ internal object ShizukuGuardedPlanCodec {
     private const val MAX_PAYLOAD_BYTES = 65_536
     private const val MAX_OUTPUT_BYTES = 8 * 1_024 * 1_024
     private const val COMMAND_PROGRAM = "/system/bin/sh"
+
+    /** The same as the Runtime runs as root, with exit codes it knows. `$1` is the path. */
+    private const val INSTALL_SCRIPT =
+        "[ -f \"\$1\" ] || exit 44; [ -r \"\$1\" ] || exit 45; " +
+            "cat \"\$1\" | /system/bin/cmd package install -r --user 0 -S \"\$(stat -L -c %s \"\$1\")\""
+    private const val INSTALL_TIMEOUT_MS = 120_000L
     private const val COMMAND_MAX_BYTES = 32_768
     private const val COMMAND_MIN_TIMEOUT_MS = 1_000
     private const val COMMAND_MAX_TIMEOUT_MS = 150_000

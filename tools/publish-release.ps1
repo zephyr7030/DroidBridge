@@ -56,7 +56,7 @@ foreach ($tag in $apkTag, $moduleTag) {
 }
 Pass "$apkTag and $moduleTag are unreleased"
 
-# 3. Release notes: the bilingual CHANGELOG entry under a line naming each release's artifact.
+# 3. Release notes: the CHANGELOG entry under a line naming each release's artifact.
 $changelog = (Get-Content -Raw CHANGELOG.md).Replace("`r", '')
 $entry = [regex]::Match($changelog, "(?ms)^## $([regex]::Escape($version))\n(.*?)(?=^## |\z)")
 if (-not $entry.Success) { Fail "CHANGELOG.md has a $version entry" }

@@ -28,6 +28,8 @@ sealed interface PlanTrigger {
     data class Every(val minutes: Long) : PlanTrigger
     data class Once(val at: LocalDateTime) : PlanTrigger
     data object RuntimeStarted : PlanTrigger
+    /** Only when the user or an agent runs it. */
+    data object Manual : PlanTrigger
     /** A default-network change; a null transport accepts every network. */
     data class NetworkChanged(val transport: String?) : PlanTrigger
     /** A notification of one app; an empty text accepts every title or body. */
@@ -79,6 +81,12 @@ sealed interface PlanStep {
         override val continueOnFailure: Boolean = false,
     ) : PlanStep
     data class CopyText(val text: String, override val continueOnFailure: Boolean = false) : PlanStep
+    data class OpenUrl(val url: String, override val continueOnFailure: Boolean = false) : PlanStep
+    data class Notify(
+        val title: String,
+        val text: String,
+        override val continueOnFailure: Boolean = false,
+    ) : PlanStep
 
     companion object {
         const val DEFAULT_WAIT_SECONDS = 10
@@ -147,6 +155,7 @@ object AutomationPlans {
                 put("type", "at")
                 put("at", trigger.at.atZone(zone).toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
             }
+            PlanTrigger.Manual -> put("type", "manual")
             PlanTrigger.RuntimeStarted -> {
                 put("type", "event")
                 put("name", RUNTIME_READY)
@@ -170,6 +179,7 @@ object AutomationPlans {
 
     /** A schedule kept in another zone than the device's is not one the template can show. */
     fun decodeTrigger(trigger: JsonObject, zone: ZoneId = ZoneId.systemDefault()): PlanTrigger? = when (trigger.str("type")) {
+        "manual" -> PlanTrigger.Manual
         "interval" -> trigger.long("every_ms")?.takeIf { it % 60_000 == 0L }?.let { PlanTrigger.Every(it / 60_000) }
         "at" -> trigger.str("at")?.let { at ->
             try {
@@ -273,6 +283,16 @@ object AutomationPlans {
                     put("operation", "write")
                     put("text", step.text)
                 }
+                is PlanStep.OpenUrl -> call("android", "intent") {
+                    put("operation", "view")
+                    val url = step.url.trim()
+                    put("data_uri", if (SCHEME.containsMatchIn(url)) url else "https://$url")
+                }
+                is PlanStep.Notify -> call("android", "notification") {
+                    put("operation", "post")
+                    put("title", step.title)
+                    put("text", step.text)
+                }
                 is PlanStep.Wait -> error("handled above")
             }
             if (step.continueOnFailure) put("on_failure", "continue")
@@ -313,6 +333,13 @@ object AutomationPlans {
                 ?.takeIf { it.str("operation") == "write" }
                 ?.str("text")
                 ?.let { PlanStep.CopyText(it, continueOnFailure) }
+            "android.intent" -> args.only("operation", "data_uri")
+                ?.takeIf { it.str("operation") == "view" }
+                ?.str("data_uri")
+                ?.let { PlanStep.OpenUrl(it, continueOnFailure) }
+            "android.notification" -> args.only("operation", "title", "text")
+                ?.takeIf { it.str("operation") == "post" }
+                ?.let { PlanStep.Notify(it.str("title") ?: return null, it.str("text") ?: return null, continueOnFailure) }
             "command.run" -> decodeCommand(args, continueOnFailure)
             "visual.element" -> decodeElement(args, continueOnFailure)
             "visual.interact" -> when (args.str("operation")) {
@@ -362,6 +389,8 @@ object AutomationPlans {
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
     private fun JsonObject.only(vararg keys: String): JsonObject? = takeIf { this.keys == keys.toSet() }
 
+    /** `localhost:8080` begins like one as well. */
+    private val SCHEME = Regex("^([A-Za-z][A-Za-z0-9+.-]*://|(tel|sms|smsto|mailto|geo|market|intent):)")
     private val DTSTART: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
     private val COMMAND_KEYS = setOf("command", "run_as", "timeout_ms", "max_output_bytes", "as_task")
     private const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L

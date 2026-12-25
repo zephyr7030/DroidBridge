@@ -50,9 +50,9 @@ class I8_SecondScreenPolicyTest {
     }
 
     @Test
-    fun a_background_app_moves_only_when_borrowing_is_asked_for() {
+    fun an_app_open_in_the_background_is_borrowed() {
         val background = listOf(task(APP, 0, visible = false))
-        assertEquals(Opening.Refuse("APP_RUNNING"), opening(background))
+        assertEquals(Opening.Allow(borrowed = true), opening(background))
         assertEquals(Opening.Allow(borrowed = true), opening(background, borrow = true))
     }
 
@@ -68,7 +68,7 @@ class I8_SecondScreenPolicyTest {
     @Test
     fun an_app_handed_to_the_user_can_be_taken_back_on_request_only() {
         val inFront = listOf(task(APP, 0, visible = true))
-        assertEquals(Opening.Refuse("APP_RUNNING"), opening(inFront, handedOver = true))
+        assertEquals(Opening.Refuse("WITH_USER"), opening(inFront, handedOver = true))
         assertEquals(Opening.Allow(borrowed = true), opening(inFront, borrow = true, handedOver = true))
     }
 

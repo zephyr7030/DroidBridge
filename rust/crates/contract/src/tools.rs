@@ -2,7 +2,7 @@ use crate::common::string_enum;
 use crate::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 fn d1() -> u32 {
     1
 }
@@ -187,9 +187,17 @@ pub struct ContextCatalogInput {
     #[serde(default)]
     pub detail: ContextDetail,
 }
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceCompact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
     pub sdk_int: u32,
     pub abi: String,
     pub timezone: String,
@@ -200,6 +208,8 @@ pub struct DeviceCompact {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceFull {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
     pub sdk_int: u32,
     pub abi: String,
     pub timezone: String,
@@ -428,8 +438,13 @@ pub struct FilesystemInspectResult {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum ReadSource {
-    Target { target: FileTarget },
-    DataRef { data_ref: String },
+    Target {
+        target: FileTarget,
+    },
+    DataRef {
+        /// A data_ref, stdout_ref or stderr_ref from a result, read in pages like a file.
+        data_ref: String,
+    },
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -439,11 +454,11 @@ pub struct FilesystemReadInput {
     /// Byte offset in the source. Advance by returned_bytes, not by decoded text length.
     #[serde(default)]
     pub offset: u64,
-    /// Maximum source bytes returned in this page. Continue reading while truncated is true.
+    /// Maximum source bytes returned in this page. Continue reading while truncated is true. A page too long for one result comes as data_ref; read that in smaller pages.
     #[serde(default = "d64k")]
     #[schemars(range(min = 1, max = 1048576))]
     pub max_bytes: u64,
-    /// Encoding of returned data. Use base64 for binary files or byte-accurate paging; UTF-8 characters may span pages.
+    /// Encoding of returned data. Use base64 for binary files. A utf8 page ends with a whole character, so it may be a few bytes shorter than max_bytes.
     #[serde(default)]
     pub encoding: DataEncoding,
 }
@@ -668,7 +683,7 @@ pub struct CommandRunInput {
     #[serde(default = "d30s")]
     #[schemars(range(min = 1000, max = 3600000))]
     pub timeout_ms: u64,
-    /// Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.
+    /// Maximum bytes collected for each of stdout and stderr; stdout_truncated and stderr_truncated tell that there was more. More than 65536 bytes come as stdout_ref or stderr_ref, which filesystem read takes as data_ref.
     #[serde(default = "d64k")]
     #[schemars(range(min = 1024, max = 1048576))]
     pub max_output_bytes: u64,
@@ -746,6 +761,20 @@ pub struct TaskSummary {
 pub struct TaskListResult {
     pub tasks: Vec<TaskSummary>,
 }
+/// What a running Task has done so far.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskProgress {
+    /// Bytes a download has received.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_bytes: Option<u64>,
+    /// Absent when the server does not tell the size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// The newest output of a command, at most 2000 bytes of both streams.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSnapshot {
@@ -763,6 +792,8 @@ pub struct TaskSnapshot {
     pub waiting_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_class: Option<ExecutionClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<TaskTerminalResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1157,12 +1188,12 @@ string_enum!(HandOverLease{Paused=>"paused",Resumed=>"resumed",Ended=>"ended",No
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum VisualSecondScreenInput {
-    /// Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has in front is refused; one open in the background needs `borrow`.
+    /// Open an app on the second screen, creating the screen when needed, and return what it shows in `observation`. Apps you opened before stay there: open one again to go back to its page, without closing in between. An app the user has open in the background comes with their page (`borrowed` in the result) and goes back when you close; one they have in front is refused.
     #[serde(rename = "open")]
     Open {
         /// The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one.
         package_name: String,
-        /// Set true for an app that is already open in the background on the main screen: you continue from the user's own page, and it goes back when you close. An app you handed over comes back by itself when the user presses Done; set this to take it back if they only tell you they are done.
+        /// Only for an app you handed over: it comes back by itself when the user presses Done; set this true to take it back if they only tell you they are done.
         #[serde(default)]
         borrow: bool,
     },
@@ -1326,7 +1357,7 @@ pub enum PointTarget {
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "operation")]
-#[schemars(deny_unknown_fields, transform = flatten_target_alternatives)]
+#[schemars(deny_unknown_fields, transform = flatten_target_alternatives, transform = offer_key_names)]
 pub enum VisualInteractInput {
     #[serde(rename = "tap")]
     Tap {
@@ -1473,7 +1504,7 @@ pub enum VisualInteractInput {
     },
     #[serde(rename = "key")]
     Key {
-        /// Android key code. 4 Back, 3 Home, 187 Recents and 19 to 23 (D-pad up, down, left, right, center) need no Shizuku; other keys, such as 224 Wake Up, need Shizuku or the root edition.
+        /// Android key code, for a key that `key` does not name, such as 224 Wake Up.
         key_code: i32,
         #[serde(default)]
         meta_state: i32,
@@ -1597,6 +1628,55 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         }
     }
     *alternatives = flat;
+}
+
+string_enum!(VisualKey{Back=>"back",Home=>"home",Recents=>"recents",Enter=>"enter",Tab=>"tab",Space=>"space",Backspace=>"backspace",Escape=>"escape",Up=>"up",Down=>"down",Left=>"left",Right=>"right",Center=>"center",PageUp=>"page_up",PageDown=>"page_down",VolumeUp=>"volume_up",VolumeDown=>"volume_down"});
+const KEY_NAME_DOC: &str = "The key by its name. back, home, recents and the D-pad keys up, down, left, right and center need no Shizuku; the others need Shizuku or the root edition.";
+
+impl VisualKey {
+    const fn code(self) -> i32 {
+        match self {
+            Self::Back => 4,
+            Self::Home => 3,
+            Self::Recents => 187,
+            Self::Enter => 66,
+            Self::Tab => 61,
+            Self::Space => 62,
+            Self::Backspace => 67,
+            Self::Escape => 111,
+            Self::Up => 19,
+            Self::Down => 20,
+            Self::Left => 21,
+            Self::Right => 22,
+            Self::Center => 23,
+            Self::PageUp => 92,
+            Self::PageDown => 93,
+            Self::VolumeUp => 24,
+            Self::VolumeDown => 25,
+        }
+    }
+}
+
+/// `key` is another way to write `key_code`, which is what every stored and executed input carries.
+fn offer_key_names(schema: &mut schemars::Schema) {
+    let key = schemars::SchemaGenerator::default().root_schema_for::<VisualKey>();
+    let alternatives = schema
+        .get_mut("oneOf")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("visual interaction schema is a oneOf");
+    let alternative = alternatives
+        .iter_mut()
+        .find(|alternative| alternative["properties"]["key_code"].is_object())
+        .expect("a key alternative");
+    alternative["properties"]["key"] = serde_json::json!({
+        "description": KEY_NAME_DOC,
+        "type": "string",
+        "enum": key.get("enum").expect("key names"),
+    });
+    alternative["required"]
+        .as_array_mut()
+        .expect("key fields")
+        .retain(|name| name != "key_code");
 }
 
 /// Connector importers drop a property declared as `anyOf: [schema, null]` and then refuse the
@@ -1968,6 +2048,21 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
             };
             object.insert("target".to_owned(), target.into());
         }
+        if value.get("operation").and_then(serde_json::Value::as_str) == Some("key")
+            && let Some(object) = value.as_object_mut()
+        {
+            match (object.remove("key"), object.contains_key("key_code")) {
+                (None, true) => {}
+                (None, false) => return Err(de::Error::custom("give key or key_code")),
+                (Some(_), true) => {
+                    return Err(de::Error::custom("give key or key_code, not both"));
+                }
+                (Some(name), false) => {
+                    let key: VisualKey = serde_json::from_value(name).map_err(de::Error::custom)?;
+                    object.insert("key_code".to_owned(), key.code().into());
+                }
+            }
+        }
         // A node reference carries its observation, so naming that one again says nothing else.
         if value.get("target").and_then(serde_json::Value::as_str) == Some("node")
             && let (Some(node), Some(observation)) = (
@@ -1976,7 +2071,9 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                     .get("observation_id")
                     .and_then(serde_json::Value::as_str),
             )
-            && node.split(':').nth(1) == Some(observation)
+            && node
+                .split_once(':')
+                .is_some_and(|(owner, _)| observation.starts_with(owner))
             && let Some(object) = value.as_object_mut()
         {
             object.remove("observation_id");
@@ -2122,8 +2219,8 @@ pub struct VisualInteractResult {
 }
 
 pub const VISUAL_SEQUENCE_STEPS: usize = 30;
-string_enum!(VisualStepOperation{Tap=>"tap",LongPress=>"long_press",MultiTap=>"multi_tap",Swipe=>"swipe",Drag=>"drag",Pinch=>"pinch",Rotate=>"rotate",Text=>"text",Key=>"key"});
-/// One input of a sequence. tap and long_press need `label`, or `node_ref`, or `observation_id` with `x` and `y`; multi_tap needs `count` and one of the last two; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key_code` and `observation_id`.
+string_enum!(VisualStepOperation{Tap=>"tap",LongPress=>"long_press",ScrollTo=>"scroll_to",MultiTap=>"multi_tap",Swipe=>"swipe",Drag=>"drag",Pinch=>"pinch",Rotate=>"rotate",Text=>"text",Key=>"key"});
+/// One input of a sequence. tap and long_press need `node_ref`, or `observation_id` with `label` or with `x` and `y`; scroll_to scrolls the page until the control with `label` is on the screen; multi_tap needs `count` with `node_ref`, or with `observation_id`, `x` and `y`; swipe and drag need `observation_id`, `from_x`, `from_y`, `to_x` and `to_y`; pinch needs `observation_id`, `x`, `y` and `scale`, and rotate `degrees` instead of `scale`; text needs `text` with `node_ref` or `observation_id`; key needs `key`, or `key_code`, and `observation_id`. An `observation_id` that all steps share can be given once, beside `steps`.
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields, rename = "VisualSequenceStep")]
 #[allow(dead_code)]
@@ -2132,10 +2229,13 @@ struct VisualSequenceStepSchema {
     /// The whole text or description of the control, as the screen shows it. It is looked for when the step runs, for up to 5 seconds, so it may be on a page that an earlier step opens.
     #[schemars(default, length(min = 1, max = 1024))]
     label: Option<String>,
+    /// scroll_to only: `down`, the default, looks further towards the end of the page, `up` towards its start.
+    #[schemars(default)]
+    direction: Option<ReadDirection>,
     /// A control from an observation.
     #[schemars(default)]
     node_ref: Option<String>,
-    /// The observation that the coordinates, or the app to type into, were chosen from. With `label`, the step is sent only while that app is in front; required on the main screen.
+    /// The observation that the coordinates, or the app to type into, were chosen from. A step with `label` needs it, so that no other app is pressed; on the second screen one in any step of the sequence is enough.
     #[schemars(default)]
     observation_id: Option<UuidV4>,
     #[schemars(default)]
@@ -2165,27 +2265,64 @@ struct VisualSequenceStepSchema {
     /// Text to enter. On the second screen it replaces what the editor holds.
     #[schemars(default)]
     text: Option<String>,
-    /// Android key code; 4 is Back.
+    /// The key by its name.
+    #[schemars(default)]
+    key: Option<VisualKey>,
+    /// Android key code, for a key that `key` does not name.
     #[schemars(default)]
     key_code: Option<i32>,
     #[schemars(default)]
     meta_state: Option<i32>,
 }
 
-/// Several inputs in one call, for when you know the next ones: pressing a row of keys, filling in a form, opening a menu and choosing from it, or using controls that soon hide again. Each step is checked like a single interact and waits for its control to appear; the sequence stops at the first one that cannot be delivered, for example because the page changed or the user took over.
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "VisualSequenceWire")]
 pub struct VisualSequenceInput {
-    /// The inputs in order, at most 30, for example [{"operation":"tap","node_ref":"..."},{"operation":"tap","label":"Full screen"}]. All of them act on one screen; references may come from different observations of it.
-    #[serde(deserialize_with = "sequence_steps")]
-    #[schemars(with = "Vec<VisualSequenceStepSchema>", length(min = 1, max = 30))]
     pub steps: Vec<VisualSequenceStep>,
-    /// Lease taken with `visual.lease`; required while a lease is held.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_id: Option<UuidV4>,
+    pub observe: bool,
+}
+
+impl JsonSchema for VisualSequenceInput {
+    fn schema_name() -> Cow<'static, str> {
+        VisualSequenceWire::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        VisualSequenceWire::json_schema(generator)
+    }
+}
+
+/// Several inputs in one call, for when you know the next ones: pressing a row of keys, filling in a form, opening a menu and choosing from it, or using controls that soon hide again. Each step is checked like a single interact and waits for its control to appear, and scroll_to brings one onto the screen that is further along the page; the sequence stops at the first one that cannot be delivered, for example because the page changed or the user took over.
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "VisualSequenceInput")]
+struct VisualSequenceWire {
+    /// The inputs in order, at most 30, for example [{"operation":"tap","label":"More"},{"operation":"scroll_to","label":"Full screen"},{"operation":"tap","label":"Full screen"}]. All of them act on one screen; references may come from different observations of it.
+    #[schemars(with = "Vec<VisualSequenceStepSchema>", length(min = 1, max = 30))]
+    steps: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// The observation of every step that names neither its own nor a node_ref.
+    #[serde(default)]
+    observation_id: Option<UuidV4>,
+    /// Lease taken with `visual.lease`; required while a lease is held.
+    #[serde(default)]
+    lease_id: Option<UuidV4>,
     /// Return the screen's controls as they are after the last step, in `observation`. It brings no screenshot.
     #[serde(default = "yes")]
-    pub observe: bool,
+    observe: bool,
+}
+
+impl TryFrom<VisualSequenceWire> for VisualSequenceInput {
+    type Error = String;
+
+    fn try_from(wire: VisualSequenceWire) -> Result<Self, String> {
+        Ok(Self {
+            steps: sequence_steps(wire.steps, wire.observation_id.as_ref())?,
+            lease_id: wire.lease_id,
+            observe: wire.observe,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -2194,28 +2331,43 @@ pub enum VisualSequenceStep {
     Label(VisualLabelStep),
     Interact(VisualInteractInput),
 }
-string_enum!(VisualLabelOperation{Tap=>"tap",LongPress=>"long_press"});
+string_enum!(VisualLabelOperation{Tap=>"tap",LongPress=>"long_press",ScrollTo=>"scroll_to"});
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualLabelStep {
     pub operation: VisualLabelOperation,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<ReadDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_id: Option<UuidV4>,
 }
 
-fn sequence_steps<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<VisualSequenceStep>, D::Error> {
+fn sequence_steps(
+    steps: Vec<serde_json::Map<String, serde_json::Value>>,
+    shared: Option<&UuidV4>,
+) -> Result<Vec<VisualSequenceStep>, String> {
     use serde_json::{Map, Value};
 
-    let steps = Vec::<Map<String, Value>>::deserialize(deserializer)?;
     if !(1..=VISUAL_SEQUENCE_STEPS).contains(&steps.len()) {
-        return Err(de::Error::custom("a sequence has 1 to 30 steps"));
+        return Err("a sequence has 1 to 30 steps".to_owned());
     }
-    let decode = |step: Map<String, Value>| {
+    let decode = |mut step: Map<String, Value>| {
         if step.contains_key("lease_id") || step.contains_key("observe") {
             return Err("lease_id and observe belong to the sequence".to_owned());
+        }
+        if let Some(shared) = shared
+            && !step.contains_key("node_ref")
+        {
+            step.entry("observation_id")
+                .or_insert_with(|| shared.as_str().into());
+        }
+        let scrolls = step.get("operation").and_then(Value::as_str) == Some("scroll_to");
+        if scrolls && !step.contains_key("label") {
+            return Err("scroll_to needs the label to look for".to_owned());
+        }
+        if !scrolls && step.contains_key("direction") {
+            return Err("direction belongs to scroll_to".to_owned());
         }
         if step.contains_key("label") {
             if step.contains_key("node_ref") {
@@ -2234,9 +2386,7 @@ fn sequence_steps<'de, D: Deserializer<'de>>(
     };
     (1..)
         .zip(steps)
-        .map(|(number, step)| {
-            decode(step).map_err(|reason| de::Error::custom(format!("step {number}: {reason}")))
-        })
+        .map(|(number, step)| decode(step).map_err(|reason| format!("step {number}: {reason}")))
         .collect()
 }
 
@@ -2327,8 +2477,14 @@ pub enum AndroidCall {
 pub enum AndroidPackageInput {
     #[serde(rename = "inspect")]
     Inspect { package_name: String },
+    /// List installed apps, each with the name the phone shows under its icon.
     #[serde(rename = "list")]
     List {
+        /// Only the apps whose name contains this, system apps included, or whose package name does when no app has such a name. The name in the phone's language and the English one both work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(min = 1, max = 100))]
+        query: Option<String>,
+        /// Whether a list without `query` includes system apps.
         #[serde(default)]
         include_system: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2337,13 +2493,20 @@ pub enum AndroidPackageInput {
         #[schemars(range(min = 1, max = 200))]
         limit: u32,
     },
+    /// Close an app completely, wherever it is open.
     #[serde(rename = "force_stop")]
     ForceStop { package_name: String },
+    /// Install an app, or update it and keep its data, from an APK file on the phone. The user sees no confirmation, so install only what they asked for. Split packages (.apks, .xapk) are not supported.
+    #[serde(rename = "install")]
+    Install {
+        /// Absolute path of the APK on the phone, for example one that filesystem download saved to /sdcard/Download.
+        path: String,
+    },
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum AndroidLaunchInput {
-    /// Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.
+    /// Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user has open in the background comes with their page and goes back when you close the second screen; one they have in front is refused.
     #[serde(rename = "package")]
     Package {
         /// The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.
@@ -2410,6 +2573,14 @@ pub enum AndroidNotificationInput {
     Get { notification_ref: String },
     #[serde(rename = "dismiss")]
     Dismiss { notification_ref: String },
+    /// Send the user a notification in DroidBridge's name, for example when a long task is done.
+    #[serde(rename = "post")]
+    Post {
+        #[schemars(length(min = 1, max = 100))]
+        title: String,
+        #[schemars(length(min = 1, max = 1000))]
+        text: String,
+    },
     #[serde(rename = "invoke_action")]
     InvokeAction {
         notification_ref: String,
@@ -2426,6 +2597,9 @@ pub enum AndroidNotificationInput {
 #[serde(deny_unknown_fields)]
 pub struct PackageFact {
     pub package_name: String,
+    /// The name under its icon, for an app that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2461,7 +2635,7 @@ pub enum AutomationCall {
     #[serde(rename = "get")]
     Get(AutomationGetInput),
     #[serde(rename = "save")]
-    Save(AutomationSaveInput),
+    Save(Box<AutomationSaveInput>),
     #[serde(rename = "set_enabled")]
     SetEnabled(AutomationSetEnabledInput),
     #[serde(rename = "delete")]
@@ -2629,7 +2803,7 @@ pub const ACTION_SPECS: [ActionSpec; 35] = [
     ActionSpec {
         tool: "android",
         action: "intent",
-        automation_compatible: false,
+        automation_compatible: true,
         capability_requirement: "dynamic",
     },
     ActionSpec {
@@ -2641,7 +2815,7 @@ pub const ACTION_SPECS: [ActionSpec; 35] = [
     ActionSpec {
         tool: "android",
         action: "notification",
-        automation_compatible: false,
+        automation_compatible: true,
         capability_requirement: "android.notification_access",
     },
     ActionSpec {

@@ -210,8 +210,12 @@ pub trait ExecutionPort: Send + Sync {
     /// Whether a visual call is for the second screen. Only the surface that issued a reference
     /// knows which screen it was taken from, and the executor is chosen before the surface runs.
     /// `offered`: this phone can have one, so a call that names no screen goes there.
-    fn is_for_second_screen(&self, _call: &contract::VisualCall, _offered: bool) -> bool {
-        false
+    fn is_for_second_screen(
+        &self,
+        _call: &contract::VisualCall,
+        _offered: bool,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
     }
     /// The user stopped the agent on the main screen: a sequence delivers no further step there.
     fn stop_main_screen(&self) {}

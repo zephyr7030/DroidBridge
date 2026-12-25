@@ -2171,9 +2171,7 @@ fn persist_capture(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| DomainError::invalid("network.capture persist_to has no directory"))?;
-    if !directory.is_dir() {
-        return Err(io_error("capture destination directory does not exist"));
-    }
+    let created = runtime::create_missing_folders(directory)?;
     let temporary = directory.join(format!(".{}.pcap.tmp", capture_id.as_str()));
     let written = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&temporary)?;
@@ -2182,10 +2180,12 @@ fn persist_capture(
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
+        runtime::remove_created_folders(&created);
         return Err(io_error("capture destination write failed"));
     }
     if fs::rename(&temporary, destination).is_err() {
         let _ = fs::remove_file(&temporary);
+        runtime::remove_created_folders(&created);
         return Err(io_error("capture destination rename failed"));
     }
     sync_directory(directory)?;

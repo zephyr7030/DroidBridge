@@ -166,7 +166,7 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
             .iter()
             .filter(|spec| spec.automation_compatible)
             .count(),
-        7
+        9
     );
 
     let coordinate: PublicRequest = serde_json::from_value(request(json!({
@@ -434,7 +434,7 @@ fn a_tap_on_a_node_may_repeat_its_observation_and_a_stray_field_is_named() {
         serde_json::from_value::<contract::VisualInteractInput>(serde_json::json!({
             "operation": "tap",
             "target": "node",
-            "node_ref": format!("dbnode2:{observation}:24"),
+            "node_ref": format!("{}:24", &observation[..8]),
             "observation_id": observation_id,
         }))
     };
@@ -444,4 +444,55 @@ fn a_tap_on_a_node_may_repeat_its_observation_and_a_stray_field_is_named() {
         error.to_string(),
         "observation_id does not belong here; this tap takes operation, target, node_ref, lease_id, observe"
     );
+}
+
+#[test]
+fn a_key_may_be_named_and_is_kept_by_its_code() {
+    let key = |fields: serde_json::Value| {
+        let mut input = json!({
+            "operation": "key", "observation_id": "11111111-1111-4111-8111-111111111111"
+        });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        serde_json::from_value::<contract::VisualInteractInput>(input)
+    };
+    let named = key(json!({"key": "back"})).unwrap();
+    assert_eq!(named, key(json!({"key_code": 4})).unwrap());
+    assert_eq!(serde_json::to_value(&named).unwrap()["key_code"], 4);
+    assert!(key(json!({})).is_err());
+    assert!(key(json!({"key": "back", "key_code": 4})).is_err());
+    assert!(key(json!({"key": "power"})).is_err());
+}
+
+#[test]
+fn a_sequence_takes_its_observation_once_for_every_step() {
+    let shared = "11111111-1111-4111-8111-111111111111";
+    let other = "22222222-2222-4222-8222-222222222222";
+    let input: contract::VisualSequenceInput = serde_json::from_value(json!({
+        "observation_id": shared,
+        "steps": [
+            {"operation": "scroll_to", "label": "About"},
+            {"operation": "tap", "label": "About", "observation_id": other},
+            {"operation": "tap", "node_ref": "33333333:4"},
+            {"operation": "key", "key": "back"},
+        ]
+    }))
+    .unwrap();
+    let steps = serde_json::to_value(&input).unwrap()["steps"].clone();
+    assert_eq!(steps[0]["observation_id"], shared);
+    assert_eq!(steps[1]["observation_id"], other);
+    assert!(steps[2].get("observation_id").is_none(), "{steps}");
+    assert_eq!(steps[3]["observation_id"], shared);
+}
+
+#[test]
+fn an_automation_step_that_names_a_tool_is_a_call() {
+    let action: contract::AutomationAction = serde_json::from_value(json!({
+        "tool": "android", "action": "intent",
+        "args": {"operation": "view", "data_uri": "https://example.com"}
+    }))
+    .unwrap();
+    assert_eq!(serde_json::to_value(&action).unwrap()["type"], "call");
 }

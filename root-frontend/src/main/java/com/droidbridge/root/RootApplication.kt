@@ -2,12 +2,16 @@ package com.droidbridge.root
 
 import android.app.Application
 import com.droidbridge.secondscreen.MainScreenNotice
+import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.ui.diagnostics.DiagnosticsExporter
 import com.droidbridge.ui.product.about.LicenseEntry
 import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.automation.AutomationRepository
 import com.droidbridge.ui.product.settings.AppSettings
 import com.droidbridge.ui.product.tasks.TaskRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -18,7 +22,7 @@ class RootApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
-        graph.connection.start(graph.mainScreenNotice)
+        graph.connection.start(graph.mainScreenNotice, graph.mainScreenWindows)
     }
 }
 
@@ -29,10 +33,11 @@ class AppGraph(application: Application) {
         packageName = application.packageName,
         socketName = "droidbridge.${application.packageName}.u0.v1",
     )
+    val mainScreenWindows = MainScreenWindows(
+        CoroutineScope(SupervisorJob() + Dispatchers.Default), announce = connection::announceMainScreenWindows,
+    )
     val mainScreenNotice =
-        MainScreenNotice(
-            application, MainScreenStopReceiver::class.java, announce = connection::announceMainScreenWindow,
-        )
+        MainScreenNotice(application, MainScreenStopReceiver::class.java, mainScreenWindows)
     val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
     val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
 

@@ -152,6 +152,7 @@ struct PortState {
     node_text: Option<String>,
     second_screen: Vec<runtime::SecondScreenRequest>,
     second_screen_app: &'static str,
+    second_screen_openings: u64,
     second_screen_nodes: Option<Vec<VisualNode>>,
     second_screen_truncated: bool,
     /// What the second screen shows after each input, until they run out.
@@ -184,6 +185,7 @@ impl Default for FixtureVisualPort {
                 node_text: None,
                 second_screen: Vec::new(),
                 second_screen_app: "com.example.food",
+                second_screen_openings: 1,
                 second_screen_nodes: None,
                 second_screen_truncated: false,
                 second_screen_pages: Default::default(),
@@ -447,6 +449,7 @@ impl VisualPrimitivePort for FixtureVisualPort {
             "foreground": {"package": state.second_screen_app},
             "borrowed": false,
             "generation": 21,
+            "openings": state.second_screen_openings,
             "task_id": 5,
             "display": {"width": 1080, "height": 2400, "rotation": 0, "density_dpi": 420},
         });
@@ -2594,6 +2597,8 @@ async fn i8_vis_a_sequence_on_the_main_screen_uses_the_executor_of_each_step() {
 #[tokio::test]
 async fn i8_vis_a_step_names_a_control_by_its_label_even_one_that_appears_later() {
     let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let observed = submit(&core, 739, second_screen_observe(), NOW_MS).await;
+    let observation_id = &observed["result"]["observation_id"];
     let menu = || vec![placed("More", 0, 0, 100, 100)];
     let opened = || {
         let mut row = placed("", 0, 200, 900, 300);
@@ -2611,7 +2616,7 @@ async fn i8_vis_a_step_names_a_control_by_its_label_even_one_that_appears_later(
         &core,
         740,
         sequence(serde_json::json!([
-            {"operation": "tap", "label": "More"},
+            {"operation": "tap", "label": "More", "observation_id": observation_id},
             {"operation": "long_press", "label": " History "},
         ])),
         NOW_MS,
@@ -2643,7 +2648,9 @@ async fn i8_vis_a_step_names_a_control_by_its_label_even_one_that_appears_later(
     let unclear = submit(
         &core,
         741,
-        sequence(serde_json::json!([{"operation": "tap", "label": "Delete"}])),
+        sequence(serde_json::json!([
+            {"operation": "tap", "label": "Delete", "observation_id": observation_id}
+        ])),
         NOW_MS + 1,
     )
     .await;
@@ -2657,7 +2664,9 @@ async fn i8_vis_a_step_names_a_control_by_its_label_even_one_that_appears_later(
     let partial = submit(
         &core,
         742,
-        sequence(serde_json::json!([{"operation": "tap", "label": "Delete"}])),
+        sequence(serde_json::json!([
+            {"operation": "tap", "label": "Delete", "observation_id": observation_id}
+        ])),
         NOW_MS + 2,
     )
     .await;
@@ -2713,4 +2722,139 @@ async fn i8_vis_a_label_on_the_main_screen_is_held_to_the_observed_app() {
     .await;
     assert_eq!(refused["error"]["code"], "INVALID_ARGUMENT", "{refused}");
     assert_eq!(primitive.interactions().len(), 1);
+}
+
+#[tokio::test]
+async fn i8_vis_a_label_is_not_pressed_in_an_app_another_agent_opened() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    primitive.state.lock().unwrap().second_screen_nodes = Some(vec![placed("OK", 0, 0, 100, 100)]);
+    let observed = submit(&core, 770, second_screen_observe(), NOW_MS).await;
+    let press = sequence(serde_json::json!([
+        {"operation": "tap", "label": "OK", "observation_id": observed["result"]["observation_id"]}
+    ]));
+    // A page of another app that the agent's own steps led to is still its work.
+    primitive.state.lock().unwrap().second_screen_app = "com.example.share";
+    let own = submit(&core, 771, press.clone(), NOW_MS + 1).await;
+    assert_eq!(own["result"]["delivered"], 1, "{own}");
+
+    let before = second_screen_inputs(&primitive);
+    primitive.state.lock().unwrap().second_screen_openings += 1;
+    let taken = submit(&core, 772, press, NOW_MS + 2).await;
+    assert_eq!(taken["error"]["code"], "STALE_REFERENCE", "{taken}");
+
+    let unheld = sequence(serde_json::json!([{"operation": "tap", "label": "OK"}]));
+    let refused = submit(&core, 773, unheld, NOW_MS + 3).await;
+    assert_eq!(refused["error"]["code"], "INVALID_ARGUMENT", "{refused}");
+    assert_eq!(second_screen_inputs(&primitive), before);
+}
+
+#[tokio::test]
+async fn i8_vis_an_unknown_reference_is_named_as_such_whatever_can_be_used() {
+    let (core, _) = core(CapabilityState::Unavailable, CapabilityState::Unavailable);
+    let tap = |node_ref: &str| {
+        interact(serde_json::json!({"operation": "tap", "target": "node", "node_ref": node_ref}))
+    };
+    for (id, node_ref) in [(780, ""), (781, "12"), (782, "Settings")] {
+        let refused = submit(&core, id, tap(node_ref), NOW_MS).await;
+        assert_eq!(refused["error"]["code"], "INVALID_ARGUMENT", "{refused}");
+    }
+    let gone = format!("{}:3", &uuid(98).as_str()[..8]);
+    let expired = submit(&core, 783, tap(&gone), NOW_MS).await;
+    assert_eq!(expired["error"]["code"], "STALE_REFERENCE", "{expired}");
+}
+
+#[tokio::test]
+async fn i8_vis_an_observation_id_filled_up_from_a_node_ref_is_not_called_expired() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let observed = submit(&core, 785, second_screen_observe(), NOW_MS).await;
+    let id = observed["result"]["observation_id"].as_str().unwrap();
+    let back = interact(serde_json::json!({"operation": "key", "key": "back",
+        "observation_id": format!("{}-0000-4000-8000-000000000000", &id[..8])}));
+    let refused = submit(&core, 786, back, NOW_MS + 1).await;
+    assert_eq!(refused["error"]["code"], "INVALID_ARGUMENT", "{refused}");
+    assert!(refused.to_string().contains("copy it whole"), "{refused}");
+    assert_eq!(second_screen_inputs(&primitive), 0);
+}
+
+#[tokio::test]
+async fn i8_vis_a_web_page_that_lists_nothing_yet_is_asked_again() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let page = VisualNode {
+        class_name: Some("android.webkit.WebView".to_owned()),
+        ..placed("", 0, 200, 1080, 2300)
+    };
+    let bar = placed("example.com", 0, 0, 1080, 200);
+    // Browsers lay an empty container over the page.
+    let mut over = page.clone();
+    over.class_name = Some("android.widget.FrameLayout".to_owned());
+    over.clickable = Some(false);
+    let empty = vec![bar.clone(), page.clone(), over];
+    let read = vec![bar, page, placed("Story", 0, 400, 1080, 500)];
+    primitive.state.lock().unwrap().second_screen_nodes = Some(empty);
+    let shown = primitive.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        shown.state.lock().unwrap().second_screen_nodes = Some(read);
+    });
+    let observed = submit(&core, 790, second_screen_observe(), NOW_MS).await;
+    assert!(observed.to_string().contains("Story"), "{observed}");
+    assert!(observed["result"].get("notice").is_none(), "{observed}");
+
+    let nodes = primitive.state.lock().unwrap().second_screen_nodes.clone();
+    primitive.state.lock().unwrap().second_screen_nodes =
+        nodes.map(|nodes| nodes.into_iter().take(2).collect());
+    let unread = submit(&core, 791, second_screen_observe(), NOW_MS + 1).await;
+    assert!(
+        unread["result"]["notice"]
+            .as_str()
+            .unwrap()
+            .contains("web page"),
+        "{unread}"
+    );
+}
+
+#[tokio::test]
+async fn i8_vis_a_screen_nothing_can_read_says_what_the_user_has_to_enable() {
+    let (core, _) = core(CapabilityState::Unavailable, CapabilityState::Unavailable);
+    let observed = submit(&core, 795, observe_payload(), NOW_MS).await;
+    let notice = observed["result"]["notice"].as_str().unwrap();
+    assert!(notice.contains("accessibility service"), "{notice}");
+    assert!(notice.contains("Shizuku"), "{notice}");
+}
+
+#[tokio::test]
+async fn i8_vis_a_sequence_scrolls_until_a_control_is_on_the_screen() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let page = |first: i32| {
+        let mut nodes = vec![VisualNode {
+            scrollable: Some(true),
+            ..placed("", 0, 100, 1080, 1100)
+        }];
+        nodes.extend((0..5).map(|row| {
+            let top = 100 + row * 200;
+            placed(&format!("Row {}", first + row), 0, top, 1080, top + 150)
+        }));
+        nodes
+    };
+    primitive.state.lock().unwrap().second_screen_nodes = Some(page(0));
+    let observed = submit(&core, 800, second_screen_observe(), NOW_MS).await;
+    let press = |label: &str| {
+        serde_json::json!({"tool": "visual", "action": "sequence", "input": {
+            "observation_id": observed["result"]["observation_id"],
+            "steps": [
+                {"operation": "scroll_to", "label": label},
+                {"operation": "tap", "label": label},
+            ]
+        }})
+    };
+    primitive.state.lock().unwrap().second_screen_pages = [page(2), page(4)].into();
+    let pressed = submit(&core, 801, press("Row 8"), NOW_MS + 1).await;
+    assert_eq!(pressed["result"]["delivered"], 2, "{pressed}");
+    assert!(pressed["result"].get("stopped").is_none(), "{pressed}");
+    // Two swipes and the tap.
+    assert_eq!(second_screen_inputs(&primitive), 3);
+
+    let absent = submit(&core, 802, press("Row 90"), NOW_MS + 2).await;
+    assert_eq!(absent["error"]["code"], "NOT_FOUND", "{absent}");
+    assert!(absent.to_string().contains("the page ends"), "{absent}");
 }

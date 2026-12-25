@@ -188,6 +188,7 @@ struct PortState {
     framework_visible: Vec<String>,
     clipboard: Option<Result<Option<String>, ErrorCode>>,
     notifications: Vec<AndroidNotificationRecord>,
+    names: runtime::LauncherNames,
     dismissed: Vec<AndroidNotificationIdentity>,
     invoked: Vec<(AndroidNotificationIdentity, u8, Option<String>)>,
     shown: Option<contract::ComponentName>,
@@ -251,6 +252,7 @@ impl AndroidPrimitivePort for FixturePort {
         Ok(if visible {
             FrameworkPackageInspection::Visible(PackageFact {
                 package_name: package_name.to_owned(),
+                name: None,
                 version_name: Some("1.0".to_owned()),
                 version_code: Some(1),
                 enabled: Some(true),
@@ -277,6 +279,47 @@ impl AndroidPrimitivePort for FixturePort {
                 .cloned()
                 .collect()
         }))
+    }
+
+    fn launcher_names(
+        &self,
+        execution: &AdmittedExecution,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<runtime::LauncherNames, ExecutionFailure> {
+        self.record(execution, "names");
+        Ok(self.with(|state| state.names.clone()))
+    }
+
+    fn install(
+        &self,
+        execution: &AdmittedExecution,
+        path: &str,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        self.record(execution, "install");
+        if path.ends_with("refused.apk") {
+            return runtime::install_outcome(
+                Some(1),
+                "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]",
+            )
+            .map_err(|error| ExecutionFailure {
+                error,
+                cleanup_verified: true,
+            });
+        }
+        self.with(|state| state.inventory.push(package("com.example.new", 7, false)));
+        Ok(())
+    }
+
+    fn notification_post(
+        &self,
+        execution: &AdmittedExecution,
+        _title: &str,
+        _text: &str,
+        _claim: &LocalExecutionClaim,
+    ) -> Result<(), ExecutionFailure> {
+        self.record(execution, "notification_post");
+        Ok(())
     }
 
     fn force_stop(
@@ -555,7 +598,7 @@ async fn i8_android_g01_package_list_pages_the_complete_privileged_inventory() {
     assert!(
         port.calls()
             .iter()
-            .all(|call| *call == (ProviderToken::Shizuku, "inventory"))
+            .all(|(_, call)| ["inventory", "names"].contains(call))
     );
 }
 
@@ -683,6 +726,7 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
         vec![
             (ProviderToken::AppFramework, "framework_inspect"),
             (ProviderToken::Shizuku, "inventory"),
+            (ProviderToken::AppFramework, "names"),
             (ProviderToken::AppFramework, "framework_inspect"),
             (ProviderToken::Shizuku, "inventory"),
         ]
@@ -1213,4 +1257,97 @@ async fn i8_android_g09_each_magisk_family_routes_independently_of_a_failed_sibl
         port.calls(),
         vec![(ProviderToken::MagiskFramework, "launch")]
     );
+}
+
+#[tokio::test]
+async fn i8_android_an_app_is_found_by_either_of_its_names() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        port.with(|state| {
+            state.inventory = vec![
+                package("com.example.calc", 1, true),
+                package("com.example.notes", 2, false),
+            ];
+            state.names = [(
+                "com.example.calc".to_owned(),
+                vec!["计算器".to_owned(), "Calculator".to_owned()],
+            )]
+            .into();
+        });
+        for (id, query) in [(90, "计算"), (91, "calculator"), (92, "example.calc")] {
+            let found = submit(
+                &core,
+                id,
+                "package",
+                json!({"operation": "list", "query": query}),
+                NOW_MS,
+            )
+            .await;
+            assert_eq!(
+                success(&found)["packages"],
+                json!([{"package_name": "com.example.calc", "name": "计算器",
+                    "version_code": 1, "system": true}])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        let install = |id, path: &'static str| {
+            submit(
+                &core,
+                id,
+                "package",
+                json!({"operation": "install", "path": path}),
+                NOW_MS,
+            )
+        };
+        let installed = install(93, "/sdcard/Download/new.apk").await;
+        assert_eq!(success(&installed)["installed"], true);
+        assert_eq!(
+            success(&installed)["package"]["package_name"],
+            "com.example.new"
+        );
+        let refused = install(94, "/sdcard/Download/refused.apk").await;
+        assert_eq!(error_code(&refused), "INVALID_ARGUMENT", "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("INSTALL_FAILED_VERSION_DOWNGRADE"),
+            "{refused}"
+        );
+        assert_eq!(
+            error_code(&install(95, "new.apk").await),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            port.calls()
+                .iter()
+                .filter(|(_, call)| *call == "install")
+                .count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn i8_android_a_notification_is_sent_in_both_editions() {
+    for facts in [Facts::apk(), Facts::magisk()] {
+        let (core, port, _) = fixture_core(facts);
+        let post = |id, title: &'static str| {
+            submit(
+                &core,
+                id,
+                "notification",
+                json!({"operation": "post", "title": title, "text": "Download finished"}),
+                NOW_MS,
+            )
+        };
+        assert_eq!(success(&post(96, "Done").await)["posted"], true);
+        assert_eq!(error_code(&post(97, " ").await), "INVALID_ARGUMENT");
+        assert_eq!(port.calls().last().unwrap().1, "notification_post");
+    }
 }

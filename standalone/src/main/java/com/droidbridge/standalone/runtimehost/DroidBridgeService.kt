@@ -244,6 +244,7 @@ class DroidBridgeService : Service() {
             hostController::validatesFence,
             scope,
             keepAliveSettings,
+            graph.mainScreenWindows,
         )
         graph.setShizukuPrimitiveBridge(shizukuController.primitiveBridge())
         graph.setShizukuVolumeDown(shizukuController::watchVolumeDown)

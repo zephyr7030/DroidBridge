@@ -23,6 +23,7 @@ mod network;
 mod notification_events;
 mod oauth;
 mod ports;
+pub mod progress;
 mod release;
 mod remote_store;
 mod state;
