@@ -237,6 +237,18 @@ pub(crate) fn touch_place(input: &VisualInteractInput) -> Option<TouchPlace<'_>>
     }
 }
 
+/// The error reason for text Shizuku has no keys for.
+pub const SHIZUKU_ASCII_ONLY: &str = "Shizuku text input covers printable ASCII only";
+
+/// What the agent should do when the text cannot be typed, found by the reason of the error.
+pub(crate) fn typing_guidance(reason: &str) -> Option<&'static str> {
+    (reason == SHIZUKU_ASCII_ONLY).then_some(concat!(
+        "Nothing was typed. Without DroidBridge's accessibility service, only English letters, ",
+        "digits and symbols can be typed on the main screen. Ask the user to turn it on, or work ",
+        "on the second screen, which takes any text."
+    ))
+}
+
 /// Whether the virtual keyboard has a key for every character: its key character map covers
 /// printable ASCII only.
 pub fn keyboard_types(text: &str) -> bool {

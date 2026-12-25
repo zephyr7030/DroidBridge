@@ -18,8 +18,8 @@ use runtime::{
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown},
+    io::{Read, Seek, Write},
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -28,7 +28,6 @@ const PNG_LIMIT: usize = 8 * 1_024 * 1_024;
 
 #[derive(Clone)]
 pub(crate) struct MagiskVisualPort<C> {
-    canonical_base: PathBuf,
     capabilities: C,
     root: Arc<RootCommandGuard>,
     content: RootContentPort,
@@ -48,7 +47,6 @@ static CLIPBOARD_PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl<C> MagiskVisualPort<C> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        canonical_base: PathBuf,
         capabilities: C,
         root: Arc<RootCommandGuard>,
         content: RootContentPort,
@@ -57,9 +55,7 @@ impl<C> MagiskVisualPort<C> {
         second_screen: ScreenProcess,
         main_screen_input: ScreenProcess,
     ) -> Self {
-        cleanup_visual_temps(&canonical_base);
         Self {
-            canonical_base,
             capabilities,
             helper,
             root,
@@ -139,13 +135,7 @@ where
             return Err(stale("Magisk visual transform has a different provider"));
         }
         let source = self.open_transform_source(execution, source, claim)?;
-        // The helper runs as root, so it reads the open source through this process's descriptor.
-        let path = PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            std::os::fd::AsRawFd::as_raw_fd(&source)
-        ));
-        self.helper_image(execution, &path, region)
+        self.helper_image(&source, region)
     }
 
     fn interact(
@@ -202,40 +192,32 @@ where
         display: &VisualDisplaySnapshot,
         claim: &LocalExecutionClaim,
     ) -> Result<VisualEncodedImage, ExecutionFailure> {
-        let mut temporary = ExecutionTempFile::create(
-            &self.canonical_base,
+        let mut frame = runtime::image_memory_file().map_err(clean_failure)?;
+        self.root.run_visual(
             &execution.execution_id,
-            "visual-frame.png",
-        )
-        .map_err(clean_failure)?;
-        let result = (|| {
-            self.root.run_visual(
-                &execution.execution_id,
-                VisualRootPrimitive::ScreenshotPng,
-                Some(temporary.writer()),
-                claim,
-            )?;
-            let bytes = temporary.read_bounded(PNG_LIMIT).map_err(clean_failure)?;
-            let (width, height) = runtime::png_dimensions(&bytes).map_err(clean_failure)?;
-            if width != display.display.width || height != display.display.height {
-                return Err(clean_failure(DomainError::new(
-                    ErrorCode::StaleAuthority,
-                    "PNG screen capture display changed",
-                )));
-            }
-            let encoded = self.helper_image(execution, &temporary.path, None)?;
-            if encoded.width != width || encoded.height != height {
-                return Err(clean_failure(DomainError::new(
-                    ErrorCode::IoError,
-                    "compressed screen capture changed image dimensions",
-                )));
-            }
-            Ok(VisualEncodedImage {
-                captured_display: Some(display.clone()),
-                ..encoded
-            })
-        })();
-        finish_temp(temporary, result)
+            VisualRootPrimitive::ScreenshotPng,
+            Some(&frame),
+            claim,
+        )?;
+        let bytes = read_from_start(&mut frame, PNG_LIMIT).map_err(clean_failure)?;
+        let (width, height) = runtime::png_dimensions(&bytes).map_err(clean_failure)?;
+        if width != display.display.width || height != display.display.height {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::StaleAuthority,
+                "PNG screen capture display changed",
+            )));
+        }
+        let encoded = self.helper_image(&frame, None)?;
+        if encoded.width != width || encoded.height != height {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::IoError,
+                "compressed screen capture changed image dimensions",
+            )));
+        }
+        Ok(VisualEncodedImage {
+            captured_display: Some(display.clone()),
+            ..encoded
+        })
     }
 
     fn dump_hierarchy(
@@ -363,64 +345,58 @@ where
         }
     }
 
-    /// Encodes the image at [source] as the bounded JPEG the visual result carries, in the root
+    /// Encodes the open image [source] as the bounded JPEG the visual result carries, in the root
     /// framework helper.
     fn helper_image(
         &self,
-        execution: &AdmittedExecution,
-        source: &Path,
+        source: &File,
         region: Option<Region>,
     ) -> Result<VisualEncodedImage, ExecutionFailure> {
-        let output = ExecutionTempFile::create(
-            &self.canonical_base,
-            &execution.execution_id,
-            "visual-encoded.jpg",
-        )
-        .map_err(clean_failure)?;
-        let result = (|| {
-            let wire = self
-                .helper
-                .image_transform(source, &output.path, region.as_ref())
-                .map_err(clean_failure)?;
-            let field = |name: &str| {
-                wire.get(name)
-                    .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| {
-                        clean_failure(DomainError::new(
-                            ErrorCode::IoError,
-                            "framework image result is invalid",
-                        ))
-                    })
-            };
-            let (width, height, size) = (field("width")?, field("height")?, field("size")?);
-            let mut file = open_no_follow(&output.path).map_err(clean_failure)?;
-            let bytes = read_bounded(&mut file, PNG_LIMIT).map_err(clean_failure)?;
-            if bytes.len() as u64 != size {
-                return Err(clean_failure(DomainError::new(
+        let mut output = runtime::image_memory_file().map_err(clean_failure)?;
+        let wire = self
+            .helper
+            .image_transform(
+                &descriptor_path(source),
+                &descriptor_path(&output),
+                region.as_ref(),
+            )
+            .map_err(clean_failure)?;
+        let field = |name: &str| {
+            wire.get(name)
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    clean_failure(DomainError::new(
+                        ErrorCode::IoError,
+                        "framework image result is invalid",
+                    ))
+                })
+        };
+        let (width, height, size) = (field("width")?, field("height")?, field("size")?);
+        let bytes = read_from_start(&mut output, PNG_LIMIT).map_err(clean_failure)?;
+        if bytes.len() as u64 != size {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::IoError,
+                "visual image size is invalid",
+            )));
+        }
+        runtime::validate_encoded_bytes(ImageFormat::Jpeg, &bytes).map_err(clean_failure)?;
+        Ok(VisualEncodedImage {
+            bytes,
+            format: ImageFormat::Jpeg,
+            width: u32::try_from(width).map_err(|_| {
+                clean_failure(DomainError::new(
                     ErrorCode::IoError,
-                    "visual image size is invalid",
-                )));
-            }
-            runtime::validate_encoded_bytes(ImageFormat::Jpeg, &bytes).map_err(clean_failure)?;
-            Ok(VisualEncodedImage {
-                bytes,
-                format: ImageFormat::Jpeg,
-                width: u32::try_from(width).map_err(|_| {
-                    clean_failure(DomainError::new(
-                        ErrorCode::IoError,
-                        "framework image width is invalid",
-                    ))
-                })?,
-                height: u32::try_from(height).map_err(|_| {
-                    clean_failure(DomainError::new(
-                        ErrorCode::IoError,
-                        "framework image height is invalid",
-                    ))
-                })?,
-                captured_display: None,
-            })
-        })();
-        finish_temp(output, result)
+                    "framework image width is invalid",
+                ))
+            })?,
+            height: u32::try_from(height).map_err(|_| {
+                clean_failure(DomainError::new(
+                    ErrorCode::IoError,
+                    "framework image height is invalid",
+                ))
+            })?,
+            captured_display: None,
+        })
     }
 
     fn open_transform_source(
@@ -431,14 +407,9 @@ where
     ) -> Result<File, ExecutionFailure> {
         let file = match source {
             VisualTransformSource::ImmutableArtifact(bytes) => {
-                let temporary = ExecutionTempFile::create(
-                    &self.canonical_base,
-                    &execution.execution_id,
-                    "visual-source.image",
-                )
-                .map_err(clean_failure)?;
-                temporary.writer().write_all(&bytes).map_err(io_failure)?;
-                temporary.persist_for_read().map_err(clean_failure)?
+                let mut source = runtime::image_memory_file().map_err(clean_failure)?;
+                source.write_all(&bytes).map_err(io_failure)?;
+                source
             }
             VisualTransformSource::ContentUri(value) => {
                 crate::content::open_content_image(&self.content, execution, value, claim)
@@ -491,80 +462,6 @@ impl FilesystemPreflightPort for MagiskVisualPathPreflight {
     }
 }
 
-pub(crate) struct ExecutionTempFile {
-    path: PathBuf,
-    writer: Option<File>,
-}
-
-impl ExecutionTempFile {
-    pub(crate) fn create(
-        base: &Path,
-        execution_id: &contract::UuidV4,
-        name: &str,
-    ) -> Result<Self, DomainError> {
-        let directory = scratch_root(base)?.join(execution_id.as_str());
-        fs::create_dir_all(&directory).map_err(io_error)?;
-        let path = directory.join(name);
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(io_error)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(io_error)?;
-        Ok(Self {
-            path,
-            writer: Some(file),
-        })
-    }
-
-    pub(crate) fn writer(&self) -> &File {
-        self.writer
-            .as_ref()
-            .expect("visual temp writer remains open")
-    }
-
-    fn read_bounded(&mut self, limit: usize) -> Result<Vec<u8>, DomainError> {
-        let mut writer = self.writer.take().ok_or_else(|| {
-            DomainError::new(ErrorCode::InternalError, "visual temp writer is closed")
-        })?;
-        writer.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        read_bounded(&mut writer, limit)
-    }
-
-    pub(crate) fn persist_for_read(mut self) -> Result<File, DomainError> {
-        let mut writer = self.writer.take().ok_or_else(|| {
-            DomainError::new(ErrorCode::InternalError, "visual source writer is closed")
-        })?;
-        writer.flush().map_err(io_error)?;
-        writer.sync_all().map_err(io_error)?;
-        drop(writer);
-        let reader = open_no_follow(&self.path)?;
-        self.cleanup()?;
-        Ok(reader)
-    }
-
-    fn cleanup(&mut self) -> Result<(), DomainError> {
-        self.writer.take();
-        match fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::remove_dir(parent);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ExecutionTempFile {
-    fn drop(&mut self) {
-        let _ = self.cleanup();
-    }
-}
-
 /// The root path has no display-change callback. Its geometry names the display state instead, so
 /// an observation and an interaction agree exactly when the display they saw is the same.
 fn geometry_generation(display: &contract::DisplayGeometry) -> u64 {
@@ -572,20 +469,6 @@ fn geometry_generation(display: &contract::DisplayGeometry) -> u64 {
         | (u64::from(display.height) << 16)
         | (u64::from((display.rotation / 90) & 3) << 14)
         | u64::from(display.density_dpi.unwrap_or(0).min(0x3FFF))
-}
-
-fn finish_temp<T>(
-    mut temporary: ExecutionTempFile,
-    result: Result<T, ExecutionFailure>,
-) -> Result<T, ExecutionFailure> {
-    match (result, temporary.cleanup()) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(failure), Ok(())) => Err(failure),
-        (_, Err(error)) => Err(ExecutionFailure {
-            error,
-            cleanup_verified: false,
-        }),
-    }
 }
 
 fn open_no_follow(path: &Path) -> Result<File, DomainError> {
@@ -598,6 +481,20 @@ fn open_no_follow(path: &Path) -> Result<File, DomainError> {
         return Err(io_domain("visual source is not a regular file"));
     }
     Ok(file)
+}
+
+/// The path by which the root helper opens [file], which stays open here meanwhile.
+fn descriptor_path(file: &File) -> PathBuf {
+    PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ))
+}
+
+fn read_from_start(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
+    file.rewind().map_err(io_error)?;
+    read_bounded(file, limit)
 }
 
 fn read_bounded(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
@@ -619,46 +516,6 @@ fn remove_if_present(path: &Path) -> Result<(), DomainError> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io_error(error)),
-    }
-}
-
-/// The scratch root every visual execution writes through, owned by whoever created it. Both hosts
-/// share it, so a root host that creates it must hand it to the store's owner: the app identity
-/// cannot chown a root-owned directory, and every app-hosted transform would then fail EACCES until
-/// someone deleted the directory by hand.
-fn scratch_root(base: &Path) -> Result<PathBuf, DomainError> {
-    let scratch = base.join("tmp");
-    fs::create_dir_all(&scratch).map_err(io_error)?;
-    let owner = fs::metadata(base).map_err(io_error)?;
-    let current = fs::metadata(&scratch).map_err(io_error)?;
-    if (current.uid(), current.gid()) == (owner.uid(), owner.gid()) {
-        return Ok(scratch);
-    }
-    chown(&scratch, Some(owner.uid()), Some(owner.gid())).map_err(io_error)?;
-    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
-    Ok(scratch)
-}
-
-fn cleanup_visual_temps(base: &Path) {
-    let Ok(entries) = fs::read_dir(base.join("tmp")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            continue;
-        }
-        for name in [
-            "visual-frame.raw",
-            "visual-frame.png",
-            "visual-source.image",
-        ] {
-            let _ = fs::remove_file(path.join(name));
-        }
-        let _ = fs::remove_dir(path);
     }
 }
 

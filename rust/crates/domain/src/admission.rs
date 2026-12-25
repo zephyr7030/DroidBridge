@@ -355,9 +355,11 @@ pub fn resolve_executor(
             (facts.accessibility, Provider::Accessibility),
             (facts.shizuku, Provider::Shizuku),
         ],
-        (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::FocusedText)) => {
-            vec![(facts.accessibility, Provider::Accessibility)]
-        }
+        // Shizuku types printable ASCII only; accessibility enters any text.
+        (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::FocusedText)) => vec![
+            (facts.accessibility, Provider::Accessibility),
+            (facts.shizuku, Provider::Shizuku),
+        ],
         // Accessibility presses only the keys Android offers a service as global actions.
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::KeyInput)) => vec![
             (facts.shizuku, Provider::Shizuku),

@@ -29,7 +29,6 @@ import com.droidbridge.standalone.execution.android.NetworkDefaultCallbackAdapte
 import com.droidbridge.standalone.execution.android.RegisteredCapabilityState
 import com.droidbridge.standalone.execution.android.VisualDisplayTracker
 import com.droidbridge.standalone.execution.android.VisualFrameworkAdapter
-import com.droidbridge.standalone.execution.android.VisualImageEncoder
 import com.droidbridge.standalone.execution.android.VisualSceneActivity
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -40,7 +39,6 @@ internal class RuntimeProcessGraph(application: Application) {
     val keepAliveSettings: KeepAliveSettings
     val androidExecutionRegistry: AndroidExecutionRegistry
     val visualDisplay: VisualDisplayTracker
-    val visualEncoder: VisualImageEncoder
     val visualSceneActivity = VisualSceneActivity()
 
     /** While Android has it connected. */
@@ -74,7 +72,6 @@ internal class RuntimeProcessGraph(application: Application) {
         ) { "agent connections failed to open" }
         keepAliveSettings = KeepAliveSettings(settingsDirectory)
         visualDisplay = VisualDisplayTracker(application)
-        visualEncoder = VisualImageEncoder(application)
         androidExecutionRegistry = AndroidExecutionRegistry { key, state, reason, generation, hasExecutor ->
             if (key == ANDROID_FRAMEWORK_KEY) {
                 state == RegisteredCapabilityState.Available.wireValue &&
@@ -111,7 +108,7 @@ internal class RuntimeProcessGraph(application: Application) {
             ),
             networkDefault,
             ExactAlarmAdapter(exactAlarms, hostController::validatesFence),
-            VisualFrameworkAdapter(visualDisplay, visualEncoder, hostController::validatesFence, visualSceneActivity),
+            VisualFrameworkAdapter(visualDisplay, hostController::validatesFence, visualSceneActivity),
             AndroidMotherToolAdapter(
                 AndroidMotherToolPlatformAccess(application),
                 hostController::validatesFence,

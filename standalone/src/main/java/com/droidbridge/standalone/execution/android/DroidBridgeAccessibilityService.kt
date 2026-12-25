@@ -136,7 +136,6 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
                         sceneRevision = sceneRevision,
                         scenes = scenes,
                         display = graph.visualDisplay,
-                        encoder = graph.visualEncoder,
                         validatesFence = graph.hostController::validatesFence,
                         onSceneStored = ::scheduleSceneExpiry,
                     ),
@@ -243,7 +242,6 @@ private class AccessibilityVisualAdapter(
     private val sceneRevision: AtomicLong,
     private val scenes: AccessibilitySceneStore<ObservedNode>,
     private val display: VisualDisplayTracker,
-    private val encoder: VisualImageEncoder,
     private val validatesFence: (String, Long, String) -> Boolean,
     private val onSceneStored: () -> Unit,
 ) : AndroidExecutionBridge {
@@ -366,7 +364,7 @@ private class AccessibilityVisualAdapter(
             if (captured != admitted || software.width != admitted.width || software.height != admitted.height) {
                 throw AndroidExecutionException("STALE_AUTHORITY")
             }
-            val encoded = encoder.encodeAuto(software)
+            val encoded = EncodedVisualImage.encode(software)
             try {
                 val completed = display.snapshot()
                 if (completed != admitted || encoded.width != admitted.width || encoded.height != admitted.height) {

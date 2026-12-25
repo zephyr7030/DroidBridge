@@ -6,7 +6,7 @@
 //! text, so a row is split only at the exact `, <next column>=` boundary of the requested
 //! projection, and a row in which that boundary is ambiguous is refused instead of guessed.
 
-use crate::{command::RootCommandGuard, visual::ExecutionTempFile};
+use crate::command::RootCommandGuard;
 use contract::{ErrorCode, FileEntry, FileTarget, FileTargetType, FileType};
 use contract::{FilesystemInspectInput, FilesystemInspectResult};
 use domain::DomainError;
@@ -14,7 +14,12 @@ use runtime::{
     AdmittedExecution, CommandProcessOutcome, ExecutionFailure, FilesystemFrameworkPort,
     FilesystemFrameworkSource, LocalExecutionClaim, ProviderToken,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    fs::{self, File, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const MAX_URI_BYTES: usize = 4_096;
 const MAX_DOCUMENT_NAME_BYTES: usize = 4_096;
@@ -221,15 +226,11 @@ impl FilesystemFrameworkPort for RootContentPort {
     ) -> Result<FilesystemFrameworkSource, DomainError> {
         require_root_provider(execution)?;
         let uri = ContentUri::parse(target)?;
-        let output = ExecutionTempFile::create(
-            &self.canonical_base,
-            &execution.execution_id,
-            "content-read",
-        )?;
+        let output = ContentSpool::create(&self.canonical_base, &execution.execution_id)?;
         let outcome = self.run(
             execution,
             vec!["read".to_owned(), "--uri".to_owned(), uri.value.clone()],
-            Some(output.writer()),
+            Some(&output.file),
             READ_LIMIT_BYTES,
             claim,
         )?;
@@ -240,7 +241,7 @@ impl FilesystemFrameworkPort for RootContentPort {
                 "content stream exceeds the root read bound",
             ));
         }
-        let file = output.persist_for_read()?;
+        let file = output.into_reader()?;
         let total_size = file
             .metadata()
             .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot stat content", &error))?
@@ -250,6 +251,42 @@ impl FilesystemFrameworkPort for RootContentPort {
             total_size: Some(total_size),
         })
     }
+}
+
+/// One content stream on disk while the command writes it: it may be too long to hold in memory.
+struct ContentSpool {
+    path: PathBuf,
+    file: File,
+}
+
+impl ContentSpool {
+    fn create(base: &Path, execution_id: &contract::UuidV4) -> Result<Self, DomainError> {
+        let directory = base.join("tmp");
+        fs::create_dir_all(&directory).map_err(spool_error)?;
+        let path = directory.join(format!("content-{}", execution_id.as_str()));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(spool_error)?;
+        Ok(Self { path, file })
+    }
+
+    /// Only the returned descriptor keeps the stream.
+    fn into_reader(self) -> Result<File, DomainError> {
+        File::open(&self.path).map_err(spool_error)
+    }
+}
+
+impl Drop for ContentSpool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn spool_error(error: std::io::Error) -> DomainError {
+    DomainError::os(ErrorCode::IoError, "content spool failed", &error)
 }
 
 /// Opens [source] for the visual transform, which reads it through its own path.

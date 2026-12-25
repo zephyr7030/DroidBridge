@@ -17,8 +17,8 @@ use runtime::{
     shizuku_filesystem_preflight,
 };
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    fs::File,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -26,17 +26,14 @@ const HIERARCHY_READ: &str = "hierarchy_read";
 
 #[derive(Clone)]
 pub(crate) struct ApkVisualPort<C> {
-    canonical_base: PathBuf,
     capabilities: C,
     framework: AndroidFrameworkFilesystemPort<AndroidFrameworkFilesystemDispatcher>,
     shizuku: AndroidShizukuFilesystemPort,
 }
 
 impl<C> ApkVisualPort<C> {
-    pub(crate) fn new(canonical_base: PathBuf, capabilities: C) -> Self {
-        cleanup_visual_temps(&canonical_base);
+    pub(crate) fn new(capabilities: C) -> Self {
         Self {
-            canonical_base,
             capabilities,
             framework: AndroidFrameworkFilesystemPort::new(AndroidFrameworkFilesystemDispatcher),
             shizuku: AndroidShizukuFilesystemPort,
@@ -342,52 +339,44 @@ where
         display: &VisualDisplaySnapshot,
         claim: &LocalExecutionClaim,
     ) -> Result<VisualEncodedImage, ExecutionFailure> {
-        let mut temporary = ExecutionTempFile::create(
-            &self.canonical_base,
-            &execution.execution_id,
-            "visual-frame.png",
+        let mut frame = runtime::image_memory_file().map_err(clean_failure)?;
+        self.run_shizuku_output(
+            execution,
+            claim,
+            "screen_capture",
+            &serde_json::json!({}),
+            &frame,
+        )?;
+        let bytes = read_from_start(&mut frame, 8 * 1_024 * 1_024).map_err(clean_failure)?;
+        let (width, height) = runtime::png_dimensions(&bytes).map_err(clean_failure)?;
+        if width != display.display.width || height != display.display.height {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::StaleAuthority,
+                "PNG screen capture display changed",
+            )));
+        }
+        frame
+            .rewind()
+            .map_err(|error| clean_failure(io_error(error)))?;
+        let encoded = dispatch_encoded_image(
+            "android.framework",
+            "VisualImageTransform",
+            &serde_json::json!({"region":null}),
+            &self.codec_execution(execution).map_err(clean_failure)?,
+            Some(("visual_source_image", &frame)),
+            false,
         )
         .map_err(clean_failure)?;
-        let result = (|| {
-            self.run_shizuku_output(
-                execution,
-                claim,
-                "screen_capture",
-                &serde_json::json!({}),
-                temporary.writer(),
-            )?;
-            let bytes = temporary
-                .read_bounded(8 * 1_024 * 1_024)
-                .map_err(clean_failure)?;
-            let (width, height) = runtime::png_dimensions(&bytes).map_err(clean_failure)?;
-            if width != display.display.width || height != display.display.height {
-                return Err(clean_failure(DomainError::new(
-                    ErrorCode::StaleAuthority,
-                    "PNG screen capture display changed",
-                )));
-            }
-            let reader = temporary.read_only().map_err(clean_failure)?;
-            let encoded = dispatch_encoded_image(
-                "android.framework",
-                "VisualImageTransform",
-                &serde_json::json!({"region":null}),
-                &self.codec_execution(execution).map_err(clean_failure)?,
-                Some(("visual_source_image", &reader)),
-                false,
-            )
-            .map_err(clean_failure)?;
-            if encoded.width != width || encoded.height != height {
-                return Err(clean_failure(DomainError::new(
-                    ErrorCode::IoError,
-                    "compressed screen capture changed image dimensions",
-                )));
-            }
-            Ok(VisualEncodedImage {
-                captured_display: Some(display.clone()),
-                ..encoded
-            })
-        })();
-        finish_temp(temporary, result)
+        if encoded.width != width || encoded.height != height {
+            return Err(clean_failure(DomainError::new(
+                ErrorCode::IoError,
+                "compressed screen capture changed image dimensions",
+            )));
+        }
+        Ok(VisualEncodedImage {
+            captured_display: Some(display.clone()),
+            ..encoded
+        })
     }
 
     fn dump_shizuku_hierarchy(
@@ -468,7 +457,7 @@ where
         if matches!(&input, ScreenInput::Type { text } if !runtime::keyboard_types(text)) {
             return Err(clean_failure(DomainError::new(
                 ErrorCode::Unsupported,
-                "Shizuku text input covers printable ASCII only",
+                runtime::SHIZUKU_ASCII_ONLY,
             )));
         }
         claim.checkpoint().map_err(clean_failure)?;
@@ -591,13 +580,10 @@ where
     ) -> Result<File, DomainError> {
         match source {
             VisualTransformSource::ImmutableArtifact(bytes) => {
-                let temporary = ExecutionTempFile::create(
-                    &self.canonical_base,
-                    &execution.execution_id,
-                    "visual-source.image",
-                )?;
-                temporary.writer().write_all(&bytes).map_err(io_error)?;
-                temporary.persist_for_read()
+                let mut source = runtime::image_memory_file()?;
+                source.write_all(&bytes).map_err(io_error)?;
+                source.rewind().map_err(io_error)?;
+                Ok(source)
             }
             VisualTransformSource::ContentUri(value) => self
                 .framework
@@ -666,7 +652,7 @@ where
 
 #[cfg(unix)]
 fn open_no_follow(path: impl AsRef<Path>) -> Result<File, DomainError> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
     OpenOptions::new()
         .read(true)
@@ -834,101 +820,9 @@ fn primitive_execution(execution: &AdmittedExecution) -> Result<AdmittedExecutio
     })
 }
 
-struct ExecutionTempFile {
-    path: PathBuf,
-    writer: Option<File>,
-}
-
-impl ExecutionTempFile {
-    fn create(
-        base: &Path,
-        execution_id: &contract::UuidV4,
-        name: &str,
-    ) -> Result<Self, DomainError> {
-        let directory = base.join("tmp").join(execution_id.as_str());
-        fs::create_dir_all(&directory).map_err(io_error)?;
-        let path = directory.join(name);
-        let file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(io_error)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(io_error)?;
-        }
-        Ok(Self {
-            path,
-            writer: Some(file),
-        })
-    }
-
-    fn writer(&self) -> &File {
-        self.writer
-            .as_ref()
-            .expect("visual temp writer remains open")
-    }
-
-    fn read_bounded(&mut self, limit: usize) -> Result<Vec<u8>, DomainError> {
-        let mut writer = self.writer.take().ok_or_else(|| {
-            DomainError::new(ErrorCode::InternalError, "visual temp writer is closed")
-        })?;
-        writer.flush().map_err(io_error)?;
-        writer.sync_all().map_err(io_error)?;
-        writer.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        read_bounded(&mut writer, limit)
-    }
-
-    fn read_only(&self) -> Result<File, DomainError> {
-        File::open(&self.path).map_err(io_error)
-    }
-
-    fn persist_for_read(mut self) -> Result<File, DomainError> {
-        let mut writer = self.writer.take().ok_or_else(|| {
-            DomainError::new(ErrorCode::InternalError, "visual source writer is closed")
-        })?;
-        writer.flush().map_err(io_error)?;
-        writer.sync_all().map_err(io_error)?;
-        drop(writer);
-        let reader = File::open(&self.path).map_err(io_error)?;
-        self.cleanup()?;
-        Ok(reader)
-    }
-
-    fn cleanup(&mut self) -> Result<(), DomainError> {
-        self.writer.take();
-        match fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::remove_dir(parent);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ExecutionTempFile {
-    fn drop(&mut self) {
-        let _ = self.cleanup();
-    }
-}
-
-fn finish_temp<T>(
-    mut temporary: ExecutionTempFile,
-    result: Result<T, ExecutionFailure>,
-) -> Result<T, ExecutionFailure> {
-    match (result, temporary.cleanup()) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(failure), Ok(())) => Err(failure),
-        (_, Err(error)) => Err(ExecutionFailure {
-            error,
-            cleanup_verified: false,
-        }),
-    }
+fn read_from_start(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
+    file.rewind().map_err(io_error)?;
+    read_bounded(file, limit)
 }
 
 fn read_bounded(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
@@ -943,29 +837,6 @@ fn read_bounded(file: &mut File, limit: usize) -> Result<Vec<u8>, DomainError> {
         ));
     }
     Ok(bytes)
-}
-
-fn cleanup_visual_temps(base: &Path) {
-    let Ok(entries) = fs::read_dir(base.join("tmp")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            continue;
-        }
-        for name in [
-            "visual-frame.raw",
-            "visual-frame.png",
-            "visual-source.image",
-        ] {
-            let _ = fs::remove_file(path.join(name));
-        }
-        let _ = fs::remove_dir(path);
-    }
 }
 
 fn clean_failure(error: DomainError) -> ExecutionFailure {

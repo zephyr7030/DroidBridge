@@ -35,7 +35,6 @@ internal class MediaProjectionVisualController(
     private val service: Service,
     private val registry: AndroidExecutionRegistry,
     private val display: VisualDisplayTracker,
-    private val encoder: VisualImageEncoder,
     private val validatesFence: (String, Long, String) -> Boolean,
     private val setForeground: (Boolean) -> Unit,
 ) {
@@ -67,7 +66,6 @@ internal class MediaProjectionVisualController(
             MediaProjectionVisualSession.create(
                 projection = projection,
                 display = display,
-                encoder = encoder,
                 onStopped = { stopped(created) },
             ).also { created = it }
         } catch (_: Exception) {
@@ -171,7 +169,6 @@ private class MediaProjectionVisualAdapter(
 private class MediaProjectionVisualSession private constructor(
     private val projection: MediaProjection,
     private val display: VisualDisplayTracker,
-    private val encoder: VisualImageEncoder,
     private val virtualDisplay: VirtualDisplay,
     private val callback: MediaProjection.Callback,
     private val thread: HandlerThread,
@@ -196,7 +193,7 @@ private class MediaProjectionVisualSession private constructor(
             image.close()
         }
         try {
-            val encoded = encoder.encodeAuto(bitmap)
+            val encoded = EncodedVisualImage.encode(bitmap)
             try {
                 val completed = display.snapshot()
                 if (completed != admitted || encoded.width != admitted.width || encoded.height != admitted.height) {
@@ -305,7 +302,6 @@ private class MediaProjectionVisualSession private constructor(
         fun create(
             projection: MediaProjection,
             display: VisualDisplayTracker,
-            encoder: VisualImageEncoder,
             onStopped: () -> Unit,
         ): MediaProjectionVisualSession {
             val thread = HandlerThread("DroidBridgeProjection").apply { start() }
@@ -334,7 +330,6 @@ private class MediaProjectionVisualSession private constructor(
                 return MediaProjectionVisualSession(
                     projection,
                     display,
-                    encoder,
                     virtualDisplay,
                     callback,
                     thread,

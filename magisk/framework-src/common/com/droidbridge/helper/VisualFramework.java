@@ -103,13 +103,11 @@ final class VisualFramework {
                 if (!kept.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) {
                     throw new HelperException("IO_ERROR");
                 }
-                stream.getFD().sync();
             } catch (IOException error) {
                 throw new HelperException("IO_ERROR");
             }
             long size = target.length();
             if (size < 1 || size > MAX_ENCODED_BYTES) {
-                target.delete();
                 throw new HelperException("RESOURCE_LIMIT");
             }
             return new JSONObject()

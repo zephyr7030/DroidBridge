@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.9.3
+
+### English
+- Remote connection now shows how to add Meta Muse, through muse.ai in a browser.
+- The App edition can type English letters, digits and symbols on the main screen through Shizuku when accessibility is off.
+- Agents are told to open apps on the main screen by package name, so they no longer fail with a misleading error.
+
+### 中文
+- 远程连接新增 Meta Muse 接入指引，请在浏览器打开 muse.ai 添加。
+- 免 Root 版未开启无障碍时，可通过 Shizuku 在主屏输入英文、数字和符号。
+- 智能体在主屏打开应用时会得知须使用包名，不再收到误导性报错。
+
 ## 0.9.2
 
 ### English

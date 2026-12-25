@@ -110,7 +110,7 @@
                   "const": "package"
                 },
                 "package_name": {
-                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
+                  "description": "The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 },
                 "screen": {
@@ -1532,7 +1532,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
                   "type": "string"
                 }
               },
@@ -1944,7 +1944,7 @@
                   "const": "package"
                 },
                 "package_name": {
-                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
+                  "description": "The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 },
                 "screen": {
@@ -5175,7 +5175,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
                   "type": "string"
                 }
               },
@@ -6455,7 +6455,7 @@
                   "const": "package"
                 },
                 "package_name": {
-                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
+                  "description": "The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 },
                 "screen": {
@@ -7979,7 +7979,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
                   "type": "string"
                 }
               },
@@ -8306,7 +8306,7 @@
                   "const": "package"
                 },
                 "package_name": {
-                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
+                  "description": "The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 },
                 "screen": {
@@ -9728,7 +9728,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
                   "type": "string"
                 }
               },
@@ -9910,7 +9910,7 @@
                   "const": "package"
                 },
                 "package_name": {
-                  "description": "The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.",
+                  "description": "The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.",
                   "type": "string"
                 },
                 "screen": {
@@ -11332,7 +11332,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
                   "type": "string"
                 }
               },

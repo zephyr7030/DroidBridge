@@ -9,7 +9,6 @@ import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
 import com.droidbridge.standalone.execution.android.AndroidExecutionResult
 import com.droidbridge.standalone.execution.android.EncodedVisualImage
 import java.io.DataInputStream
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Forwards second screen steps to the host in the Shizuku user service. */
-internal class ShizukuSecondScreenExecutor(private val context: Context, scope: CoroutineScope) {
+internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineScope) {
     private val presenter =
         SecondScreenPresenter(context, scope, windowAllowed = { Settings.canDrawOverlays(context) })
 
@@ -78,20 +77,10 @@ internal class ShizukuSecondScreenExecutor(private val context: Context, scope: 
 
     private fun transfer(facts: JsonObject, image: ByteArray) =
         facts.getValue("display").jsonObject.let { display ->
-            val file = File.createTempFile("droidbridge-visual-", ".jpg", context.cacheDir)
-            try {
-                file.writeBytes(image)
-                EncodedVisualImage(
-                    file,
-                    "jpeg",
-                    "image/jpeg",
-                    requireNotNull(display["width"]?.jsonPrimitive?.intOrNull),
-                    requireNotNull(display["height"]?.jsonPrimitive?.intOrNull),
-                ).transfer().descriptors
-            } catch (error: Exception) {
-                file.delete()
-                throw error
-            }
+            EncodedVisualImage.of(
+                requireNotNull(display["width"]?.jsonPrimitive?.intOrNull),
+                requireNotNull(display["height"]?.jsonPrimitive?.intOrNull),
+            ) { it.write(image) }.transfer().descriptors
         }
 
     private companion object {

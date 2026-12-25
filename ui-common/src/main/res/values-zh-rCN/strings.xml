@@ -535,12 +535,14 @@
     <string name="remote_step_pair">第 %1$d 步 · 在授权页输入配对码</string>
     <string name="remote_agent_path_claude">探索 → 插件 → 添加 → 添加自定义连接器</string>
     <string name="remote_agent_path_gemini">在电脑浏览器打开 Gemini 网页版，或把手机浏览器标识（UA）设为桌面标识：更多 → 自定义 → 关联应用 → + 自定义，粘贴网址后点「下一步」</string>
+    <string name="remote_agent_path_muse">在浏览器登录 muse.ai（请勿使用 Muse App），发送以下消息，再点击卡片上的 Connect</string>
     <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path，打开该文件加到 mcpServers 里，再点 Authenticate</string>
     <string name="remote_agent_path_claude_code">在终端运行，再在会话里用 /mcp 登录</string>
     <string name="remote_agent_path_codex">在终端运行，第二条命令会打开登录页</string>
     <string name="remote_agent_path_other">添加远程 MCP 服务器（Streamable HTTP，OAuth 登录）</string>
     <string name="remote_agent_value_name">名称</string>
     <string name="remote_agent_value_command">终端命令</string>
+    <string name="remote_agent_value_message">发给 Muse 的消息</string>
     <string name="remote_agent_value_config">配置</string>
     <string name="remote_external_target">隧道指向 %1$s，不要改写 Host 请求头。</string>
     <string name="agent_notice_channel">智能体操作</string>

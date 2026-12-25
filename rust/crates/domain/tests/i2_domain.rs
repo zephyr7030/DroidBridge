@@ -498,6 +498,42 @@ fn apk_runtime_admits_root_only_when_shizuku_root_guard_is_available() {
 }
 
 #[test]
+fn shizuku_types_only_when_accessibility_cannot() {
+    use CapabilityState::{Available, Unavailable};
+
+    let mut granted = grants(Unavailable);
+    granted.shizuku_shell = availability(Available);
+    let effective = derive_capabilities(
+        &granted,
+        CapabilityContext {
+            sdk_int: 35,
+            host: RuntimeHost::ApkRuntime,
+            readiness: RuntimeReadiness::Ready,
+            app_execution_surface: Available,
+        },
+    )
+    .unwrap();
+    assert_eq!(effective.visual_text_input.state, Available);
+
+    let mut facts = resolver_facts(Unavailable);
+    let provider = |facts| {
+        resolve_executor(
+            RuntimeHost::ApkRuntime,
+            fence(),
+            facts,
+            ExecutorRequest::Visual(VisualRoute::FocusedText),
+        )
+        .map(|admitted| admitted.provider())
+        .map_err(|error| error.code)
+    };
+    assert_eq!(provider(facts), Err(ErrorCode::CapabilityUnavailable));
+    facts.shizuku = Available;
+    assert_eq!(provider(facts), Ok(Provider::Shizuku));
+    facts.accessibility = Available;
+    assert_eq!(provider(facts), Ok(Provider::Accessibility));
+}
+
+#[test]
 fn accessibility_presses_keys_only_when_shizuku_cannot() {
     use CapabilityState::{Available, Unavailable};
 

@@ -242,7 +242,7 @@ fn activate_app_host(
     ))
     .with_visual(
         NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
-            .with_primitives(ApkVisualPort::new(base.clone(), capabilities.clone())),
+            .with_primitives(ApkVisualPort::new(capabilities.clone())),
     )
     .with_android(
         runtime::NativeAndroidExecutionSurface::new(

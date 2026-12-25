@@ -429,7 +429,6 @@ impl MagiskHost {
         .with_visual(
             NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
                 .with_primitives(MagiskVisualPort::new(
-                    canonical_base.to_path_buf(),
                     capabilities.clone(),
                     command_root,
                     content,

@@ -900,11 +900,18 @@ private data class AgentValue(@StringRes val label: Int, val value: String)
 
 /**
  * Where each agent takes this phone, as its menu path and the values it asks for. An agent set up
- * by a command or a file gets that text, with the address already in it.
+ * by a command, a file or a message gets that text, with the address already in it.
  */
 private enum class RemoteAgent(val label: String?, @StringRes val path: Int, val values: (String) -> List<AgentValue>) {
     Claude("Claude", R.string.remote_agent_path_claude, { nameAndAddress(it) }),
     Gemini("Gemini", R.string.remote_agent_path_gemini, { listOf(AgentValue(R.string.remote_endpoint, it)) }),
+    Muse("Muse", R.string.remote_agent_path_muse, {
+        listOf(AgentValue(
+            R.string.remote_agent_value_message,
+            "Create a custom connector named $CONNECTOR_NAME for my remote MCP server: $it\n" +
+                "Use Streamable HTTP and OAuth with dynamic client registration, then show me the Connect card.",
+        ))
+    }),
     Antigravity("Antigravity", R.string.remote_agent_path_antigravity, {
         listOf(AgentValue(R.string.remote_agent_value_config, "\"droidbridge\": {\"serverUrl\": \"$it\"}"))
     }),

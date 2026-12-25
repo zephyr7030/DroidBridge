@@ -133,7 +133,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Android apps",
             concat!(
                 "- Inspect packages, launch apps/intents, access clipboard and notifications.\n",
-                "- launch package opens the app, by the name the phone shows or its package name, on the second screen and returns its screen, for you to work in with visual; screen=\"main\" puts it in front of the user. Component launches and intents always open in front of the user.\n",
+                "- launch package opens the app, by the name the phone shows or its package name, on the second screen and returns its screen, for you to work in with visual. screen=\"main\" puts it in front of the user and takes only the package name: look it up with package list first. Component launches and intents always open in front of the user.\n",
                 "- What opens in front of the user reports `foreground`: only `confirmed` means it is on screen. `phone_locked`: ask the user to unlock. Otherwise observe before continuing."
             ),
             false,
@@ -1587,11 +1587,13 @@ fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
             crate::visual::second_screen_guidance(reason)
                 .or_else(|| crate::visual::lease_guidance(reason))
                 .or_else(|| crate::visual::unread_guidance(reason))
+                .or_else(|| crate::visual_input::typing_guidance(reason))
                 .or_else(|| (reason == crate::filesystem::NO_EXCHANGE).then_some(KEEP_OR_REPLACE))
         })
         .or_else(|| second_screen_step(code, arguments))
         .or_else(|| clipboard_step(code, arguments))
         .or_else(|| notification_step(code, arguments))
+        .or_else(|| launch_step(code, arguments))
         .or_else(|| path_step(code, arguments));
     if let Some(step) = named
         .or_else(|| text_step(code, arguments))
@@ -1678,6 +1680,21 @@ fn path_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str>
     let target = arguments.get("input")?.get("target")?;
     (code == "NOT_FOUND" && target.get("type")?.as_str()? == "path")
         .then_some("Nothing exists at this path.")
+}
+
+/// Neither a package nor an activity is a reference that could have expired.
+fn launch_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
+    if code != "NOT_FOUND" || arguments.get("action")?.as_str()? != "launch" {
+        return None;
+    }
+    match arguments.get("input")?.get("operation")?.as_str()? {
+        "package" => Some(concat!(
+            "No app with that package name can be opened. The main screen takes only a package ",
+            "name, not the name under the icon: find it with android package list."
+        )),
+        "component" => Some("No activity with that package_name and class_name can be opened."),
+        _ => None,
+    }
 }
 
 fn notification_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
@@ -2524,6 +2541,31 @@ mod next_step_tests {
         };
         assert!(message("notification").contains("List the notifications again"));
         assert!(message("interact").contains("Call visual observe again"));
+    }
+
+    #[test]
+    fn text_shizuku_cannot_type_names_what_can() {
+        let arguments =
+            json!({"action": "interact", "input": {"operation": "text", "text": "中文"}});
+        let error = with_next_step(
+            json!({"code": "UNSUPPORTED", "details": {"reason": crate::SHIZUKU_ASCII_ONLY}}),
+            arguments.as_object().unwrap(),
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("accessibility service") && message.contains("second screen"));
+    }
+
+    #[test]
+    fn an_app_that_was_not_found_is_not_called_an_expired_reference() {
+        let message = |action: &str, operation: &str| {
+            let arguments = json!({"action": action, "input": {"operation": operation}});
+            let error =
+                with_next_step(json!({"code": "NOT_FOUND"}), arguments.as_object().unwrap());
+            error["message"].as_str().unwrap().to_owned()
+        };
+        assert!(message("launch", "package").contains("android package list"));
+        assert!(message("launch", "component").contains("class_name"));
+        assert!(message("notification", "get").contains("has expired"));
     }
 
     #[test]

@@ -539,12 +539,14 @@
     <string name="remote_step_pair">Step %1$d · Enter the pairing code on its sign-in page</string>
     <string name="remote_agent_path_claude">Customize → Connectors → Add custom connector</string>
     <string name="remote_agent_path_gemini">On the Gemini website in a computer browser, or in a phone browser set to a desktop user agent: More → Customize → Connected apps → + Custom, paste the address, then Next</string>
+    <string name="remote_agent_path_muse">Sign in at muse.ai in a browser, not in the Muse app. Send this message, then select Connect on the card</string>
     <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path; add this under mcpServers, then tap Authenticate</string>
     <string name="remote_agent_path_claude_code">Run in a terminal, then sign in with /mcp in a session</string>
     <string name="remote_agent_path_codex">Run in a terminal; the second command opens sign-in</string>
     <string name="remote_agent_path_other">Add a remote MCP server (Streamable HTTP, OAuth)</string>
     <string name="remote_agent_value_name">Name</string>
     <string name="remote_agent_value_command">Terminal command</string>
+    <string name="remote_agent_value_message">Message to Muse</string>
     <string name="remote_agent_value_config">Configuration</string>
     <string name="remote_external_target">Point the tunnel to %1$s and keep the Host header.</string>
     <string name="agent_notice_channel">Agent activity</string>

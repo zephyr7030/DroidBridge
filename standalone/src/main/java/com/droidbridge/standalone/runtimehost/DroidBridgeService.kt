@@ -228,7 +228,6 @@ class DroidBridgeService : Service() {
             service = this,
             registry = graph.androidExecutionRegistry,
             display = graph.visualDisplay,
-            encoder = graph.visualEncoder,
             validatesFence = hostController::validatesFence,
             setForeground = { active ->
                 foregroundReasons.set(ForegroundReason.MediaProjection, active)

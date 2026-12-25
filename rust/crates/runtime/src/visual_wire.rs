@@ -1,12 +1,13 @@
 //! The one reading of what an Android visual primitive answers. Both hosts speak the same wire
-//! shapes to the same platform code, so the decoding and the validation live here once; each host
-//! keeps only its own transport and its own temporary files.
+//! shapes to the same platform code, so the decoding, the validation and the memory file image bytes
+//! pass through live here once; each host keeps only its own transport.
 
 use crate::VisualSceneProof;
 use crate::{VISUAL_MAX_IMAGE_BYTES, VisualDisplaySnapshot, VisualHierarchySnapshot};
 use contract::{DisplayGeometry, ErrorCode, ForegroundFact, ImageFormat, VisualNode};
 use domain::DomainError;
 use serde::Deserialize;
+use std::fs::File;
 
 /// The largest width or height a captured or transformed image may report.
 const MAX_IMAGE_EDGE: u32 = 16_384;
@@ -46,6 +47,29 @@ pub struct EncodedImageWire {
     pub display: Option<DisplayGeometry>,
     #[serde(default)]
     pub display_generation: Option<u64>,
+}
+
+/// A file in memory for the image bytes one step hands to the next. It has no name on disk, and its
+/// memory is freed with the last descriptor.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn image_memory_file() -> Result<File, DomainError> {
+    rustix::fs::memfd_create("droidbridge-visual", rustix::fs::MemfdFlags::CLOEXEC)
+        .map(File::from)
+        .map_err(|error| {
+            DomainError::os(
+                ErrorCode::IoError,
+                "cannot create an image memory file",
+                &error.into(),
+            )
+        })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn image_memory_file() -> Result<File, DomainError> {
+    Err(DomainError::new(
+        ErrorCode::Unsupported,
+        "image memory files need Linux",
+    ))
 }
 
 pub fn decode_display(payload: &[u8]) -> Result<VisualDisplaySnapshot, DomainError> {

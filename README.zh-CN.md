@@ -100,7 +100,7 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 
 | 你用的智能体 | 选这个 | 需要准备 |
 |---|---|---|
-| Gemini、Claude、Antigravity，以及不在手机旁边的 Claude Code、Codex | [远程连接](#远程连接) | 免费的 Tailscale 账号，或自有域名 |
+| Gemini、Claude、Muse、Antigravity，以及不在手机旁边的 Claude Code、Codex | [远程连接](#远程连接) | 免费的 Tailscale 账号，或自有域名 |
 | 网页版 ChatGPT | [ChatGPT 官方隧道](#chatgpt-官方隧道) | 支持开发者模式的套餐（Plus 及以上）和 OpenAI API Key |
 | 同一台手机上的智能体，或用数据线连着手机的电脑 | [本地 MCP](#本地-mcp) | 无 |
 
@@ -150,6 +150,8 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 
 > [!NOTE]
 > Gemini 只能在网页版里添加连接，请用电脑浏览器，或把手机浏览器切换为桌面版网站。加好之后，手机上的 Gemini App 就能直接用。
+>
+> Muse 请在浏览器打开 [muse.ai](https://muse.ai) 添加。有用户反馈，用它的安卓 App 添加会提示 “Unknown client”。
 
 已授权的智能体会列在同一页，可以改名，也可以随时吊销。
 

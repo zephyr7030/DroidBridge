@@ -1456,7 +1456,7 @@ pub enum VisualInteractInput {
     },
     #[serde(rename = "text")]
     Text {
-        /// Text to enter. On the second screen it replaces what the editor holds.
+        /// Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.
         text: String,
         /// Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2346,7 +2346,7 @@ pub enum AndroidLaunchInput {
     /// Open an app. It opens on the second screen, where you work without taking the user's screen, and returns what it shows in `observation`; a phone without one opens it on the main screen. An app the user already has open in the background is opened with `visual.second_screen` and `borrow` instead.
     #[serde(rename = "package")]
     Package {
-        /// The app's name as the phone shows it under its icon, or its exact package name. Package names differ between phones, so do not guess one. The main screen and automations take only a package name.
+        /// The app's exact package name or, on the second screen only, its name as the phone shows it under its icon. Package names differ between phones, so do not guess one.
         package_name: String,
         /// Set `main` when the user wants the app in front of them. In an automation, apps always open on the main screen.
         #[serde(default, skip_serializing_if = "Option::is_none")]

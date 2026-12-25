@@ -7,11 +7,15 @@ import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
-import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,36 +78,23 @@ internal class VisualDisplayTracker(context: Context) {
     }
 }
 
-internal data class EncodedVisualImage(
-    val file: File,
-    val format: String,
-    val mime: String,
+/** One JPEG in a memory file, owned until [transfer] hands it over or [discard] closes it. */
+internal class EncodedVisualImage private constructor(
+    private val descriptor: ParcelFileDescriptor,
     val width: Int,
     val height: Int,
 ) {
-    fun discard() {
-        if (file.exists() && !file.delete()) throw AndroidExecutionException("IO_ERROR")
-    }
+    fun discard() = descriptor.close()
 
     fun transfer(display: VisualDisplaySnapshot? = null): AndroidExecutionResult {
-        val size = file.length()
+        val size = descriptor.statSize
         if (size !in 1..MAX_ENCODED_BYTES || width !in 1..16_384 || height !in 1..16_384) {
-            file.delete()
+            descriptor.close()
             throw AndroidExecutionException("RESOURCE_LIMIT")
         }
-        val descriptor = try {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        } catch (_: Exception) {
-            file.delete()
-            throw AndroidExecutionException("IO_ERROR")
-        }
-        if (!file.delete()) {
-            descriptor.close()
-            throw AndroidExecutionException("IO_ERROR")
-        }
         val payload = buildJsonObject {
-            put("format", format)
-            put("mime", mime)
+            put("format", "jpeg")
+            put("mime", "image/jpeg")
             put("size", size)
             put("width", width)
             put("height", height)
@@ -119,57 +110,47 @@ internal data class EncodedVisualImage(
     }
 
     companion object {
-        const val MAX_ENCODED_BYTES = 8_388_608L
-    }
-}
+        private const val MAX_ENCODED_BYTES = 8_388_608L
+        private const val PHASE_TIMEOUT_MS = 10_000L
+        private const val JPEG_QUALITY = 85
 
-internal class VisualImageEncoder(private val context: Context) {
-    init {
-        val leftovers = context.cacheDir.listFiles { file ->
-            file.isFile && file.name.startsWith(OUTPUT_PREFIX)
-        } ?: throw AndroidExecutionException("IO_ERROR")
-        if (leftovers.any { file -> !file.delete() }) {
-            throw AndroidExecutionException("IO_ERROR")
-        }
-    }
-
-    suspend fun encodeAuto(bitmap: Bitmap): EncodedVisualImage {
-        var ownedFile: File? = null
-        return try {
-            withTimeout(PHASE_TIMEOUT_MS) {
-                withContext(Dispatchers.IO) {
-                    val file = File.createTempFile(OUTPUT_PREFIX, ".jpg", context.cacheDir)
-                    ownedFile = file
-                    try {
-                        FileOutputStream(file).use { output ->
+        suspend fun encode(bitmap: Bitmap): EncodedVisualImage {
+            var owned: EncodedVisualImage? = null
+            return try {
+                withTimeout(PHASE_TIMEOUT_MS) {
+                    withContext(Dispatchers.Default) {
+                        of(bitmap.width, bitmap.height) { output ->
                             if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
                                 throw AndroidExecutionException("IO_ERROR")
                             }
-                            output.fd.sync()
-                        }
-                        EncodedVisualImage(file, "jpeg", "image/jpeg", bitmap.width, bitmap.height)
-                    } catch (error: Throwable) {
-                        file.delete()
-                        throw error
+                        }.also { owned = it }
                     }
                 }
-            }.also { ownedFile = null }
-        } catch (error: Throwable) {
-            ownedFile?.delete()
-            throw error
+            } catch (error: Throwable) {
+                owned?.discard()
+                throw error
+            }
         }
-    }
 
-    private companion object {
-        const val PHASE_TIMEOUT_MS = 10_000L
-        const val JPEG_QUALITY = 85
-        const val OUTPUT_PREFIX = "droidbridge-visual-"
+        fun of(width: Int, height: Int, write: (OutputStream) -> Unit): EncodedVisualImage = try {
+            val memory = Os.memfd_create("droidbridge-visual", OsConstants.MFD_CLOEXEC)
+            try {
+                write(FileOutputStream(memory))
+                Os.lseek(memory, 0, OsConstants.SEEK_SET)
+                EncodedVisualImage(ParcelFileDescriptor.dup(memory), width, height)
+            } finally {
+                Os.close(memory)
+            }
+        } catch (_: ErrnoException) {
+            throw AndroidExecutionException("IO_ERROR")
+        } catch (_: IOException) {
+            throw AndroidExecutionException("IO_ERROR")
+        }
     }
 }
 
 internal class VisualFrameworkAdapter(
     private val display: VisualDisplayTracker,
-    private val encoder: VisualImageEncoder,
     private val validatesFence: (String, Long, String) -> Boolean,
     private val sceneActivity: VisualSceneActivity,
 ) : AndroidExecutionBridge {
@@ -246,7 +227,7 @@ internal class VisualFrameworkAdapter(
             throw error
         }
         return try {
-            encoder.encodeAuto(transformed).transfer()
+            EncodedVisualImage.encode(transformed).transfer()
         } finally {
             if (transformed !== decoded) transformed.recycle()
             decoded.recycle()

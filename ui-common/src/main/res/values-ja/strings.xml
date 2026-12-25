@@ -535,12 +535,14 @@
     <string name="remote_step_pair">ステップ %1$d · 認証ページでコードを入力</string>
     <string name="remote_agent_path_claude">カスタマイズ → コネクタ → カスタムコネクタを追加</string>
     <string name="remote_agent_path_gemini">パソコンのブラウザー、またはユーザーエージェントをデスクトップに設定したスマートフォンのブラウザーで Gemini のウェブ版を開き、その他 → カスタマイズ → 接続済みアプリ → + カスタム の順に進み、アドレスを貼り付けて「次へ」を選択</string>
+    <string name="remote_agent_path_muse">Muse アプリではなくブラウザーで muse.ai にログインし、次のメッセージを送信してから、カードの Connect を選択</string>
     <string name="remote_agent_path_antigravity">Customizations → Installed → MCP Servers → Copy Config File Path の順に進み、ファイルの mcpServers に次の内容を追加してから、Authenticate をタップ</string>
     <string name="remote_agent_path_claude_code">ターミナルで実行し、セッション内で /mcp からログイン</string>
     <string name="remote_agent_path_codex">ターミナルで実行。2 つ目のコマンドでログインページが開きます</string>
     <string name="remote_agent_path_other">リモート MCP サーバーを追加（Streamable HTTP、OAuth）</string>
     <string name="remote_agent_value_name">名前</string>
     <string name="remote_agent_value_command">ターミナルのコマンド</string>
+    <string name="remote_agent_value_message">Muse に送るメッセージ</string>
     <string name="remote_agent_value_config">設定</string>
     <string name="remote_external_target">トンネルの転送先を %1$s にし、Host ヘッダーは書き換えないでください。</string>
     <string name="agent_notice_channel">エージェントの操作</string>

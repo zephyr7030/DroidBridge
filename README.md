@@ -100,7 +100,7 @@ Open **Agent connection** in the app and choose by the agent you use:
 
 | Your agent | Choose | You need |
 |---|---|---|
-| Gemini, Claude, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
+| Gemini, Claude, Muse, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
 | ChatGPT on the web | [ChatGPT official tunnel](#chatgpt-official-tunnel) | A plan with developer mode (Plus or higher) and an OpenAI API key |
 | An agent on the same phone, or on a computer connected to it by USB | [Local MCP](#local-mcp) | Nothing else |
 
@@ -150,6 +150,8 @@ Then add that address to your agent:
 
 > [!NOTE]
 > Gemini connections can only be added on its website. Use a computer browser, or switch your phone's browser to the desktop site. After that, the Gemini app on your phone can use the connection too.
+>
+> Add Muse at [muse.ai](https://muse.ai) in a browser. A user reports that its Android app fails with "Unknown client".
 
 Approved agents are listed on the same page, where you can rename or revoke them.
 

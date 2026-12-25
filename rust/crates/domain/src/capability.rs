@@ -77,9 +77,10 @@ pub fn derive_capabilities(
         RuntimeHost::MagiskBackend => {
             all_required(&[grants.magisk_root.state, grants.execution_root_guard.state])
         }
-        RuntimeHost::ApkRuntime => {
-            all_required(&[grants.shizuku_shell.state, grants.execution_root_guard.state])
-        }
+        RuntimeHost::ApkRuntime => all_required(&[
+            grants.shizuku_shell.state,
+            grants.execution_root_guard.state,
+        ]),
     };
     let network_local = if context.sdk_int <= 36 {
         CapabilityState::Available
@@ -91,7 +92,6 @@ pub fn derive_capabilities(
         grants.shizuku_shell.state,
         grants.visual_accessibility.state,
     ]);
-    let visual_text = any(&[grants.magisk_root.state, grants.visual_accessibility.state]);
     let visual_image = any(&[
         grants.magisk_root.state,
         grants.shizuku_shell.state,
@@ -120,7 +120,7 @@ pub fn derive_capabilities(
         visual_hierarchy: gated(visual_base),
         visual_coordinate_input: gated(visual_base),
         visual_key_input: gated(visual_base),
-        visual_text_input: gated(visual_text),
+        visual_text_input: gated(visual_base),
         automation_persistent_time: gated(persistent_time),
         android_notification_access: gated(notifications),
     })
