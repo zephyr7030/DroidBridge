@@ -23,6 +23,9 @@ const SETTLE_ATTEMPTS: usize = 5;
 /// Set for a daemon whose supervisor could not apply a staged version.
 pub const UPDATE_AT_BOOT: &str = "DROIDBRIDGE_UPDATE_AT_BOOT";
 
+/// Left in the replaced version once the new one's Runtime works.
+const PROVED: &str = "replacement-works";
+
 pub struct StagedModule {
     live: PathBuf,
     staged: PathBuf,
@@ -42,6 +45,23 @@ impl StagedModule {
                 .join(live.file_name()?),
             live: live.to_path_buf(),
         })
+    }
+
+    /// Where the replaced version waits until the new one is known to work.
+    pub fn replaced(state_base: &Path) -> PathBuf {
+        state_base.join("replaced-module")
+    }
+
+    /// Said by the new version once its Runtime works, not merely its process.
+    pub fn prove(state_base: &Path) {
+        let replaced = Self::replaced(state_base);
+        if replaced.is_dir() {
+            let _ = fs::write(replaced.join(PROVED), "");
+        }
+    }
+
+    pub fn proved(replaced: &Path) -> bool {
+        replaced.join(PROVED).exists()
     }
 
     /// Whether the manager announced a new version, which also replaced the live `module.prop`.
@@ -118,9 +138,14 @@ impl StagedModule {
         let _ = fs::remove_dir_all(replaced);
     }
 
-    /// The new version did not start: it waits for the next boot again, and the old one is back.
+    /// The new version did not start: it waits for the next boot again, and the old one is back. An
+    /// installer that has staged another version meanwhile takes its turn.
     pub fn undo(&self, replaced: &Path) -> io::Result<()> {
-        fs::rename(&self.live, &self.staged)?;
+        if self.staged.exists() {
+            fs::remove_dir_all(&self.live)?;
+        } else {
+            fs::rename(&self.live, &self.staged)?;
+        }
         fs::rename(replaced, &self.live)
     }
 }
@@ -163,6 +188,7 @@ mod tests {
         );
         assert!(!StagedModule::announced(&live) && staged.identity().is_none());
         assert!(replaced.join("module.prop").exists());
+        assert!(!StagedModule::proved(&replaced));
 
         // One that does not start gives its place back and waits for the next boot.
         staged.undo(&replaced).unwrap();
@@ -172,9 +198,35 @@ mod tests {
         );
         assert!(staged.identity().is_some() && !replaced.exists());
 
+        let replaced = StagedModule::replaced(&root);
+        StagedModule::prove(&root);
+        assert!(!replaced.exists());
         staged.apply(&replaced).unwrap();
+        StagedModule::prove(&root);
+        assert!(StagedModule::proved(&replaced));
         StagedModule::keep(&replaced);
         assert!(!replaced.exists() && staged.identity().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_old_version_comes_back_although_another_one_was_staged_meanwhile() {
+        let (root, live, staged) = module("restaged");
+        let replaced = StagedModule::replaced(&root);
+        staged.apply(&replaced).unwrap();
+        let next = root.join("modules_update/droidbridge");
+        fs::create_dir_all(&next).unwrap();
+        fs::write(next.join("module.prop"), "newer").unwrap();
+
+        staged.undo(&replaced).unwrap();
+        assert_eq!(
+            fs::read_to_string(live.join("bin/droidbridged")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(next.join("module.prop")).unwrap(),
+            "newer"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

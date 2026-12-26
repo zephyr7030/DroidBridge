@@ -13,6 +13,11 @@ if [ -z "$INSTALLED" ] || ! cmp -s "$INSTALLED" "$APK"; then
     STATUS=$?
     rm -f "$STAGED"
     [ $STATUS -eq 0 ] || exit $STATUS
+    # Android compiles an App only once the phone is idle and charging, and until then its pages drop
+    # frames. The App has to store the profile it carries first: without one nothing is compiled.
+    am broadcast --include-stopped-packages -a androidx.profileinstaller.action.INSTALL_PROFILE \
+        "$PACKAGE/androidx.profileinstaller.ProfileInstallReceiver" >/dev/null 2>&1 &&
+        cmd package compile -m speed-profile -f "$PACKAGE" >/dev/null 2>&1
 fi
 # Only while nobody has decided: a user who turned it off in Settings keeps it off. Without it the
 # App says so and leads to the setting, so a failure here is no failed installation.

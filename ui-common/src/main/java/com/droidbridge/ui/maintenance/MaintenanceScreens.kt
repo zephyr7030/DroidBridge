@@ -19,6 +19,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.answer
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,10 +67,16 @@ class MaintenanceViewModel(
     val state: StateFlow<MaintenanceUiState> = mutableState.asStateFlow()
 
     fun load() {
-        viewModelScope.launch {
-            val reply = runCatching { client.maintenanceState() }.getOrNull()?.let(MaintenanceReplies::state)
-            mutableState.update { it.copy(maintenance = reply ?: it.maintenance, loadFailed = reply == null && it.maintenance == null) }
-        }
+        viewModelScope.launch { read() }
+    }
+
+    suspend fun poll() {
+        if (state.value.maintenance == null) read()
+    }
+
+    private suspend fun read() {
+        val reply = answer { client.maintenanceState() }?.let(MaintenanceReplies::state)
+        mutableState.update { it.copy(maintenance = reply ?: it.maintenance, loadFailed = reply == null && it.maintenance == null) }
     }
 
     fun fileName(): String = exporter.fileName()
@@ -107,7 +115,7 @@ fun MaintenanceRecoveryRoute(viewModel: MaintenanceViewModel, onRecovered: () ->
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MIME)) { uri ->
         viewModel.export(uri, resolver)
     }
-    LaunchedEffect(Unit) { viewModel.load() }
+    KeepCurrent { viewModel.poll() }
     LaunchedEffect(state.recovered) { if (state.recovered) onRecovered() }
     Scaffold(
         modifier = Modifier.testTag("route:MaintenanceRecovery"),

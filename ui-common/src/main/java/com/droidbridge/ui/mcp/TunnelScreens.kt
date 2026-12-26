@@ -112,13 +112,10 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
 
     /** [complete] says whether the credentials were saved, which a tunnel that then fails to start keeps. */
     fun configureAndEnable(tunnelId: String, apiKey: String, complete: (Boolean) -> Unit) = change {
-        val reply = answer { client.configureTunnel(tunnelId, apiKey) }
-        val configured = reply?.let(TunnelSettingsReplies::settings)
-        val connected = if (configured == null || configured.enabled) {
-            configured
-        } else {
-            answer { client.setTunnelEnabled(true) }?.let(TunnelSettingsReplies::settings)
-        }
+        val saved = answer { client.configureTunnel(tunnelId, apiKey) }
+        val configured = saved?.let(TunnelSettingsReplies::settings)
+        val reply = if (configured == null || configured.enabled) saved else answer { client.setTunnelEnabled(true) }
+        val connected = reply?.let(TunnelSettingsReplies::settings)
         settle(reply, connected ?: configured, done = connected != null)
         complete(configured != null)
     }
@@ -148,7 +145,7 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
             unread = reply == null,
             loading = false,
             failed = !done,
-            error = if (settings == null) reply?.let(TunnelSettingsReplies::error) else null,
+            error = if (done) null else reply?.let(TunnelSettingsReplies::error),
         )
     }
 }
@@ -158,6 +155,7 @@ class TunnelViewModel(private val client: RuntimeConnection) : ViewModel() {
 fun TunnelRoute(
     viewModel: TunnelViewModel,
     runtimeReady: Boolean,
+    runtimeUnavailable: Boolean,
     notificationsUnavailable: Boolean,
     shouldRequestNotifications: () -> Boolean,
     done: () -> Unit,
@@ -430,7 +428,11 @@ fun TunnelRoute(
                     TunnelStatusRow(
                         R.string.tunnel_status_runtime,
                         R.drawable.ic_monitor_heart,
-                        if (runtimeReady) R.string.state_ready else R.string.state_starting,
+                        when {
+                            runtimeReady -> R.string.state_ready
+                            runtimeUnavailable -> R.string.state_unavailable
+                            else -> R.string.state_starting
+                        },
                         "tunnel:status:runtime",
                     )
                     TunnelStatusRow(
@@ -680,8 +682,18 @@ internal fun ExternalLinkRow(
     }
 }
 
+/**
+ * Opens a page in the default browser, also when an installed app takes its address: the ChatGPT app
+ * takes the plugins page and cannot add a server there. Without a browser the tap has no effect.
+ */
 internal fun android.content.Context.openWebPage(url: String) {
-    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    val page = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    page.selector = Intent(Intent.ACTION_VIEW, Uri.fromParts("http", "", null))
+        .addCategory(Intent.CATEGORY_BROWSABLE)
+    try {
+        startActivity(page)
+    } catch (_: android.content.ActivityNotFoundException) {
+    }
 }
 
 internal fun android.content.Context.copyText(value: String) {

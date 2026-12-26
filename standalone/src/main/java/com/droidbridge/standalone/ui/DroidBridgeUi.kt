@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -48,8 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -82,6 +79,7 @@ import com.droidbridge.ui.client.checkingCapabilityStates
 import com.droidbridge.ui.common.AppIcon
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.LoadingCircle
 import com.droidbridge.ui.common.SectionTitle
 import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.common.setupSummary
@@ -89,7 +87,7 @@ import com.droidbridge.ui.home.HomeDestination
 import com.droidbridge.ui.home.HomeRoute
 import com.droidbridge.ui.home.HomeViewModel
 import com.droidbridge.ui.home.KeepHomeCurrent
-import com.droidbridge.ui.home.agentSummary
+import com.droidbridge.ui.home.agentConnections
 import com.droidbridge.ui.navigation.About
 import com.droidbridge.ui.navigation.ActivityHistory
 import com.droidbridge.ui.navigation.AgentConnections
@@ -100,6 +98,7 @@ import com.droidbridge.ui.navigation.Data
 import com.droidbridge.ui.navigation.Diagnostics
 import com.droidbridge.ui.navigation.MCP
 import com.droidbridge.ui.navigation.Main
+import com.droidbridge.ui.navigation.OperationPreferences
 import com.droidbridge.ui.navigation.PrimaryShell
 import com.droidbridge.ui.navigation.PrimaryTab
 import com.droidbridge.ui.navigation.ProductNavigation
@@ -115,10 +114,10 @@ import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.settings.AgentType
 import com.droidbridge.ui.product.settings.ThemePreference
 import com.droidbridge.ui.settings.BackButton
+import com.droidbridge.ui.settings.ConnectionPortViewModel
 import com.droidbridge.ui.settings.SettingsDestination
 import com.droidbridge.ui.settings.SettingsRoute
 import com.droidbridge.ui.settings.SettingsStatus
-import com.droidbridge.ui.settings.StopControlsViewModel
 import com.droidbridge.ui.theme.DroidBridgeTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -189,12 +188,9 @@ fun DroidBridgeUi(viewModel: AppViewModel, graph: AppGraph) {
 
 @Composable
 private fun LoadingRoute(@StringRes title: Int, tag: String) {
-    val loadingDescription = stringResource(R.string.state_loading)
     RouteFrame(title, tag) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(
-                modifier = Modifier.semantics { contentDescription = loadingDescription },
-            )
+            LoadingCircle()
         }
     }
 }
@@ -352,7 +348,7 @@ private fun PrimaryPage(
     navigation: ProductNavigation,
     setup: DeviceSetupState,
 ) {
-    val home = viewModel { HomeViewModel(graph.client, graph.tasks) }
+    val home = viewModel { HomeViewModel(graph.client, graph.feed) }
     val homeState by home.state.collectAsStateWithLifecycle()
     val updateState by graph.updates.state.collectAsStateWithLifecycle()
     val available = state.clientState is ClientState.Available
@@ -400,18 +396,19 @@ private fun PrimaryPage(
                     status = SettingsStatus(
                         pendingSetup = steps.pending.size,
                         checking = checking,
-                        agent = homeState.agentSummary(),
+                        agents = homeState.agentConnections(),
                         versionName = graph.versionName,
                         newerVersionAvailable = updateState.newerVersionAvailable,
                         offersSetupGuide = true,
                     ),
-                    stopControls = viewModel { StopControlsViewModel(graph.client) },
+                    port = viewModel { ConnectionPortViewModel(graph.connection) },
                 ) { destination ->
                     navigation.open(
                         when (destination) {
                             SettingsDestination.Capabilities -> Capabilities
                             SettingsDestination.AgentConnections -> AgentConnections
                             SettingsDestination.Activity -> ActivityHistory
+                            SettingsDestination.OperationPreferences -> OperationPreferences
                             SettingsDestination.Diagnostics -> Diagnostics
                             SettingsDestination.Updates -> Updates
                             SettingsDestination.Data -> Data

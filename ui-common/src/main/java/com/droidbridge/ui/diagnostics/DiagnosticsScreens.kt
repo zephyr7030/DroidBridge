@@ -23,7 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import com.droidbridge.ui.common.KeepCurrent
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +38,7 @@ import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileRead
+import com.droidbridge.ui.product.diagnostics.FaultFileStatus
 import com.droidbridge.ui.common.RefreshIndicator
 import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.settings.BackButton
@@ -99,19 +100,23 @@ data class DiagnosticsUiState(
     val faults: Map<String, FaultFileRead>? = null,
     val exporting: Boolean = false,
     val exportFailed: Boolean = false,
-)
+) {
+    val faultsRead: Boolean
+        get() = faults?.values?.all { it.status == FaultFileStatus.Ok || it.status == FaultFileStatus.Missing } == true
+}
 
 class DiagnosticsViewModel(private val exporter: DiagnosticsExporter) : ViewModel() {
     private val mutableState = MutableStateFlow(DiagnosticsUiState())
     val state: StateFlow<DiagnosticsUiState> = mutableState.asStateFlow()
 
-    fun load() {
-        viewModelScope.launch {
-            val faults = exporter.faultFiles()
-            mutableState.update { it.copy(faults = faults) }
-            val live = exporter.liveSnapshot()?.let { reply -> runCatching { Json.parseToJsonElement(reply).jsonObject }.getOrNull() }
-            mutableState.update { it.copy(live = live, liveLoaded = true) }
-        }
+    /** Reads until everything has been read once: the host may come up while the page is open. */
+    suspend fun poll() {
+        val shown = state.value
+        if (shown.live?.get("status") is JsonObject && shown.faultsRead) return
+        val faults = exporter.faultFiles()
+        mutableState.update { it.copy(faults = faults) }
+        val live = exporter.liveSnapshot()?.let { reply -> runCatching { Json.parseToJsonElement(reply).jsonObject }.getOrNull() }
+        mutableState.update { it.copy(live = live, liveLoaded = true) }
     }
 
     fun fileName(): String = exporter.fileName()
@@ -134,7 +139,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MIME)) { uri ->
         viewModel.export(uri, resolver)
     }
-    LaunchedEffect(Unit) { viewModel.load() }
+    KeepCurrent { viewModel.poll() }
     Scaffold(
         modifier = Modifier.testTag("route:Diagnostics"),
         topBar = {
@@ -154,6 +159,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
                 .flatMap { read -> read.records.orEmpty().mapNotNull { it as? JsonObject } }
                 .sortedByDescending { it.text("at") }
         }
+        val absent = stringResource(if (state.liveLoaded) R.string.state_unavailable else R.string.state_loading)
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             // Exporting is what most people open this page for, so it comes before the facts.
             item {
@@ -169,22 +175,22 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
                 }
             }
             item { GroupCard(Modifier.padding(top = 16.dp)) {
-                Fact(R.string.diag_apk_version, apkVersion, "apk_version", R.drawable.ic_android)
-                Fact(R.string.diag_runtime_host, runtimeHost.text("host") ?: session.text("host"), "runtime_host", R.drawable.ic_memory)
-                Fact(R.string.diag_component_version, runtimeHost.text("component_version"), "component_version", R.drawable.ic_extension)
-                magisk.text("daemon_version")?.let { Fact(R.string.diag_daemon_version, it, "daemon_version", R.drawable.ic_terminal) }
-                magisk.text("module_version")?.let { Fact(R.string.diag_module_version, it, "module_version", R.drawable.ic_extension) }
-                Fact(R.string.mcp_protocol_version, runtimeHost.text("protocol_version"), "protocol", R.drawable.ic_tag)
-                Fact(R.string.diag_store_schema, runtimeHost.text("store_schema_version"), "store_schema", R.drawable.ic_storage)
+                Fact(R.string.diag_apk_version, apkVersion, absent, "apk_version", R.drawable.ic_android)
+                Fact(R.string.diag_runtime_host, runtimeHost.text("host") ?: session.text("host"), absent, "runtime_host", R.drawable.ic_memory)
+                Fact(R.string.diag_component_version, runtimeHost.text("component_version"), absent, "component_version", R.drawable.ic_extension)
+                magisk.text("daemon_version")?.let { Fact(R.string.diag_daemon_version, it, absent, "daemon_version", R.drawable.ic_terminal) }
+                magisk.text("module_version")?.let { Fact(R.string.diag_module_version, it, absent, "module_version", R.drawable.ic_extension) }
+                Fact(R.string.mcp_protocol_version, runtimeHost.text("protocol_version"), absent, "protocol", R.drawable.ic_tag)
+                Fact(R.string.diag_store_schema, runtimeHost.text("store_schema_version"), absent, "store_schema", R.drawable.ic_storage)
                 run {
                     val runtime = status.child("runtime")
                     val readiness = runtime.text("readiness")?.let { value -> runtime.text("reason")?.let { "$value $it" } ?: value }
-                    Fact(R.string.diag_runtime_readiness, readiness ?: session.text("start_failure"), "runtime_readiness", R.drawable.ic_monitor_heart)
+                    Fact(R.string.diag_runtime_readiness, readiness ?: session.text("start_failure"), absent, "runtime_readiness", R.drawable.ic_monitor_heart)
                 }
                 run {
                     val compatibility = status.child("compatibility")
                     val value = compatibility?.entries?.joinToString { (key, fact) -> "$key=${(fact as? JsonPrimitive)?.contentOrNull}" }
-                    Fact(R.string.diag_ipc_compatibility, value, "ipc_compatibility", R.drawable.ic_link)
+                    Fact(R.string.diag_ipc_compatibility, value, absent, "ipc_compatibility", R.drawable.ic_link)
                 }
                 run {
                     val facts = listOfNotNull(status.child("grants"), status.child("capabilities"))
@@ -193,7 +199,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
                             val entry = fact as? JsonObject
                             listOfNotNull(key, entry.text("state"), entry.text("reason")).joinToString(" ")
                         }
-                    Fact(R.string.diag_capability_facts, facts.ifEmpty { null }, "capability_facts", R.drawable.ic_verified_user)
+                    Fact(R.string.diag_capability_facts, facts.ifEmpty { null }, absent, "capability_facts", R.drawable.ic_verified_user)
                 }
             } }
             item { SectionTitle(R.string.diag_recent_failures, Modifier.padding(top = 16.dp).testTag("diagnostics:recent_failures")) }
@@ -201,8 +207,12 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
                 item {
                     GroupCard {
                         GroupItem(
-                            headlineContent = { Text(stringResource(R.string.diagnostics_no_failures)) },
-                            leadingContent = { RowIcon(R.drawable.ic_status_success) },
+                            headlineContent = {
+                                Text(stringResource(if (state.faultsRead) R.string.diagnostics_no_failures else R.string.state_unavailable))
+                            },
+                            leadingContent = {
+                                RowIcon(if (state.faultsRead) R.drawable.ic_status_success else R.drawable.ic_status_unknown)
+                            },
                             modifier = Modifier.testTag("diagnostics:empty"),
                         )
                     }
@@ -225,13 +235,13 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
     }
 }
 
-/** A technical fact row; an absent live value shows `state_unavailable` rather than a guess. */
+/** A technical fact row; a missing live value shows [absent] rather than a guess. */
 @Composable
-private fun Fact(@StringRes title: Int, value: String?, tag: String, @DrawableRes icon: Int) {
+private fun Fact(@StringRes title: Int, value: String?, absent: String, tag: String, @DrawableRes icon: Int) {
     GroupItem(
         headlineContent = { Text(stringResource(title)) },
         leadingContent = { RowIcon(icon) },
-        supportingContent = { Text(value ?: stringResource(R.string.state_unavailable)) },
+        supportingContent = { Text(value ?: absent) },
         modifier = Modifier.testTag("diagnostics:$tag"),
     )
 }

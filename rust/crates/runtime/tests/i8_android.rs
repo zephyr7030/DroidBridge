@@ -188,7 +188,7 @@ struct PortState {
     framework_visible: Vec<String>,
     clipboard: Option<Result<Option<String>, ErrorCode>>,
     notifications: Vec<AndroidNotificationRecord>,
-    names: runtime::LauncherNames,
+    launcher: runtime::LauncherFacts,
     dismissed: Vec<AndroidNotificationIdentity>,
     invoked: Vec<(AndroidNotificationIdentity, u8, Option<String>)>,
     shown: Option<contract::ComponentName>,
@@ -281,13 +281,13 @@ impl AndroidPrimitivePort for FixturePort {
         }))
     }
 
-    fn launcher_names(
+    fn launcher_facts(
         &self,
         execution: &AdmittedExecution,
         _claim: &LocalExecutionClaim,
-    ) -> Result<runtime::LauncherNames, ExecutionFailure> {
+    ) -> Result<runtime::LauncherFacts, ExecutionFailure> {
         self.record(execution, "names");
-        Ok(self.with(|state| state.names.clone()))
+        Ok(self.with(|state| state.launcher.clone()))
     }
 
     fn install(
@@ -297,6 +297,14 @@ impl AndroidPrimitivePort for FixturePort {
         _claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         self.record(execution, "install");
+        if path.ends_with("no-room.xapk") {
+            return runtime::install_outcome(Some(47), "Success").map_err(|error| {
+                ExecutionFailure {
+                    error,
+                    cleanup_verified: true,
+                }
+            });
+        }
         if path.ends_with("refused.apk") {
             return runtime::install_outcome(
                 Some(1),
@@ -317,6 +325,10 @@ impl AndroidPrimitivePort for FixturePort {
                 }
             } else {
                 state.inventory.push(package("com.example.new", 7, false));
+                state
+                    .launcher
+                    .versions
+                    .insert("com.example.new".to_owned(), "7.1".to_owned());
             }
             if path.ends_with("crowded.apk") {
                 state
@@ -1285,11 +1297,12 @@ async fn i8_android_an_app_is_found_by_either_of_its_names() {
                 package("com.example.calc", 1, true),
                 package("com.example.notes", 2, false),
             ];
-            state.names = [(
+            state.launcher.names = [(
                 "com.example.calc".to_owned(),
                 vec!["计算器".to_owned(), "Calculator".to_owned()],
             )]
             .into();
+            state.launcher.versions = [("com.example.calc".to_owned(), "15.0.2".to_owned())].into();
         });
         for (id, query) in [(90, "计算"), (91, "calculator"), (92, "example.calc")] {
             let found = submit(
@@ -1303,7 +1316,7 @@ async fn i8_android_an_app_is_found_by_either_of_its_names() {
             assert_eq!(
                 success(&found)["packages"],
                 json!([{"package_name": "com.example.calc", "name": "计算器",
-                    "version_code": 1, "system": true}])
+                    "version_name": "15.0.2", "version_code": 1, "system": true}])
             );
         }
     }
@@ -1328,6 +1341,7 @@ async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
             success(&installed)["package"]["package_name"],
             "com.example.new"
         );
+        assert_eq!(success(&installed)["package"]["version_name"], "7.1");
         assert_eq!(
             success(&install(96, "/sdcard/Download/again.apk").await)["package"]["package_name"],
             "com.example.new"
@@ -1340,6 +1354,12 @@ async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
                 .contains("INSTALL_FAILED_VERSION_DOWNGRADE"),
             "{refused}"
         );
+        let partly = install(98, "/sdcard/Download/no-room.xapk").await;
+        assert_eq!(error_code(&partly), "IO_ERROR", "{partly}");
+        assert!(
+            partly.to_string().contains("not its data files"),
+            "{partly}"
+        );
         assert_eq!(
             error_code(&install(95, "new.apk").await),
             "INVALID_ARGUMENT"
@@ -1349,7 +1369,7 @@ async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
                 .iter()
                 .filter(|(_, call)| *call == "install")
                 .count(),
-            3
+            4
         );
         // Two apps changed, so which one this APK was is not known.
         let crowded = install(97, "/sdcard/Download/crowded.apk").await;

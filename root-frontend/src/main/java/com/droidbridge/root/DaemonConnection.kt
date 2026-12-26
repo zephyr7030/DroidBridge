@@ -6,6 +6,7 @@ import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
+import com.droidbridge.ui.client.connected
 import com.droidbridge.ui.client.resolveContextRefresh
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileRead
@@ -28,14 +29,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -69,8 +68,7 @@ class DaemonConnection(
     private val requestIds = AtomicLong(0)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonObject>>()
 
-    @Volatile
-    private var link: Link? = null
+    private val link = MutableStateFlow<Link?>(null)
     private var absenceTimer: Job? = null
     private val refreshing = Mutex()
 
@@ -96,7 +94,10 @@ class DaemonConnection(
                     continue
                 }
                 windows.stepAside(move.aside)
-                runCatching { request("main_screen_window_moved", buildJsonObject { put("move", move.number) }) }
+                // Another daemon than the one that asked knows nothing of this move.
+                link.value?.let { current ->
+                    runCatching { ask(current, "main_screen_window_moved", buildJsonObject { put("move", move.number) }) }
+                }
             }
         }
         // The daemon the notice belongs to can no longer move it or stop the agent through it; a new
@@ -111,7 +112,7 @@ class DaemonConnection(
         scope.launch {
             while (true) {
                 delay(REFRESH_MILLIS)
-                if (link != null && mutableState.subscriptionCount.value > 0) refresh()
+                if (mutableState.subscriptionCount.value > 0) refresh()
             }
         }
     }
@@ -144,22 +145,22 @@ class DaemonConnection(
 
     /** See [MainScreenWindows]. */
     suspend fun announceMainScreenWindows(shown: Boolean): Boolean {
-        // The call that shows a window can have started this process.
-        if (shown) withTimeoutOrNull(STOP_TIMEOUT_MILLIS) { daemon.first { it != null } }
         val reply = request("main_screen_window", buildJsonObject { put("shown", shown) })
         return (reply["aside"] as? JsonPrimitive)?.booleanOrNull ?: throw IOException("the daemon refused the window")
     }
 
-    /** A press can have started this process, so the daemon is given time to connect first. */
     suspend fun stopMainScreenAgent() = withTimeout(STOP_TIMEOUT_MILLIS) {
-        daemon.first { it != null }
         val reply = request("stop_main_screen_agent")
         if ("error" in reply) throw IOException("the daemon did not stop the agent")
     }
 
-    /** The daemon's S-SEC-005 fault files, which only root can read. */
+    /** The daemon's S-SEC-005 fault files, which only root can read: none of them without a daemon. */
     suspend fun faultFiles(): Map<String, FaultFileRead> {
-        val reply = request("fault_files")
+        val reply = try {
+            request("fault_files")
+        } catch (_: IOException) {
+            JsonObject(emptyMap())
+        }
         return DiagnosticsExport.ROLES.associateWith { role ->
             val file = reply[role] as? JsonObject
             val content = (file?.get("content") as? JsonPrimitive)?.contentOrNull
@@ -179,8 +180,10 @@ class DaemonConnection(
         }.toString()
     }
 
-    private suspend fun request(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
-        val current = link ?: throw IOException("the root daemon is not connected")
+    private suspend fun request(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject =
+        ask(link.connected(mutableState), operation, payload)
+
+    private suspend fun ask(current: Link, operation: String, payload: JsonObject): JsonObject {
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
         pending[id] = answer
@@ -216,8 +219,8 @@ class DaemonConnection(
                 runCatching { socket.close() }
                 continue
             }
-            link?.let { previous -> runCatching { previous.socket.close() } }
-            link = connected
+            link.value?.let { previous -> runCatching { previous.socket.close() } }
+            link.value = connected
             absenceTimer?.cancel()
             scope.launch { refresh() }
             readLoop(connected)
@@ -268,8 +271,8 @@ class DaemonConnection(
         } catch (_: IllegalArgumentException) {
         } finally {
             runCatching { current.socket.close() }
-            if (link === current) {
-                link = null
+            if (link.value === current) {
+                link.value = null
                 pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }
                 mutableDaemon.value = null
                 mutableState.value = ClientState.Connecting
@@ -283,15 +286,15 @@ class DaemonConnection(
         absenceTimer?.cancel()
         absenceTimer = scope.launch {
             delay(ABSENT_AFTER_MILLIS)
-            if (link == null) mutableState.value = ClientState.Unavailable(BACKEND_NOT_CONNECTED)
+            if (link.value == null) mutableState.value = ClientState.Unavailable(BACKEND_NOT_CONNECTED)
         }
     }
 
     /** One at a time, and only for the connection it asked: an older answer never replaces a newer one. */
     private suspend fun refresh() = refreshing.withLock {
-        val asked = link
+        val asked = link.value ?: return@withLock
         val status = runCatching { request("status") }.getOrNull()
-        if (link !== asked) return@withLock
+        if (link.value !== asked) return@withLock
         mutableDaemon.value = status?.let(::daemonStatus)
         val reply = runCatching {
             submit(
@@ -306,7 +309,7 @@ class DaemonConnection(
                 }.toString().encodeToByteArray(),
             )
         }.getOrNull()
-        if (asked != null && link === asked) mutableState.value = resolveContextRefresh(reply)
+        if (link.value === asked) mutableState.value = resolveContextRefresh(reply)
     }
 
     private fun daemonStatus(value: JsonObject): DaemonStatus? = runCatching {

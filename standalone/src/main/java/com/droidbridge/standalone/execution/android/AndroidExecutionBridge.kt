@@ -25,7 +25,7 @@ enum class AndroidPrimitive {
     NotificationDismiss,
     NotificationAction,
     NotificationPost,
-    LauncherNames,
+    LauncherFacts,
     BatteryStatus,
     AccessibilityObserve,
     VisualDisplaySnapshot,

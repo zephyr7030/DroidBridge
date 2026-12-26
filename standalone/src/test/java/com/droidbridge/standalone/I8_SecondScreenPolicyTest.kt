@@ -9,6 +9,8 @@ import com.droidbridge.secondscreen.SecondScreenPlacement.Side
 import com.droidbridge.secondscreen.SecondScreenPresenter
 import com.droidbridge.secondscreen.SecondScreenWindow.State
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +56,10 @@ class I8_SecondScreenPolicyTest {
         assertFalse(losses.report("observe"))
 
         losses.onAnswer(6, open)
+        losses.onAnswer(5, closed)
+        losses.onSessionLost(6)
+        assertTrue(losses.report("observe"))
+        losses.onAnswer(6, open)
         losses.onSessionLost(6)
         assertFalse(losses.report("open"))
         assertFalse(losses.report("observe"))
@@ -95,6 +101,22 @@ class I8_SecondScreenPolicyTest {
         assertTrue(SecondScreenPolicy.expired(idleMs = 2 * minute, unusedMs = 2 * minute))
         assertTrue(!SecondScreenPolicy.expired(idleMs = 0, unusedMs = 29 * minute))
         assertTrue(SecondScreenPolicy.expired(idleMs = 0, unusedMs = 30 * minute))
+    }
+
+    @Test
+    fun the_window_goes_before_the_screen_does() {
+        assertTrue(!SecondScreenPolicy.rests(sinceMs = 9_999))
+        assertTrue(SecondScreenPolicy.rests(sinceMs = 10_000))
+        assertTrue(!SecondScreenPolicy.expired(idleMs = 10_000, unusedMs = 10_000))
+        val open = mapOf("open" to JsonPrimitive(true), "app" to JsonPrimitive(APP))
+        assertEquals(State.Working(returned = false, agent = null), State.of(JsonObject(open)))
+        assertEquals(State.Resting, State.of(JsonObject(open + ("resting" to JsonPrimitive(true)))))
+    }
+
+    @Test
+    fun a_stop_ends_only_the_turn_it_was_pressed_in() {
+        assertTrue(SecondScreenPolicy.stopStands(sinceMs = 29_999))
+        assertTrue(!SecondScreenPolicy.stopStands(sinceMs = 30_000))
     }
 
     @Test
@@ -170,6 +192,11 @@ class I8_SecondScreenPolicyTest {
         assertEquals(State.Working(returned = true, agent = null), state("""{"open":true,"app":"a","returned":true}"""))
         assertEquals(State.UserTurn("请输入密码", closes = false), state("""{"open":true,"waiting":true,"message":"请输入密码。"}"""))
         assertEquals(State.UserTurn(null, closes = true), state("""{"open":true,"waiting":true,"closes":true}"""))
+        // Their own app stays open, so nothing says that it closes.
+        assertEquals(
+            State.UserTurn(null, closes = false),
+            state("""{"open":true,"waiting":true,"closes":true,"borrowed":true}"""),
+        )
     }
 
     private companion object {

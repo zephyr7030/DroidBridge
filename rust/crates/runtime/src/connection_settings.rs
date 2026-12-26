@@ -37,6 +37,9 @@ pub(crate) struct McpSettings {
     schema_version: u32,
     pub(crate) enabled: bool,
     pub(crate) token: String,
+    /// The user's own port; none for the edition's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) port: Option<u16>,
 }
 
 /// Holds either the API key or its sealed form.
@@ -114,6 +117,7 @@ impl ConnectionSettings {
                     schema_version: SCHEMA_VERSION,
                     enabled: false,
                     token: crate::random_token(),
+                    port: None,
                 };
                 self.commit_mcp(&settings)?;
                 Ok(settings)

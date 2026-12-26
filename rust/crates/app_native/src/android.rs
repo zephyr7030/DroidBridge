@@ -5,7 +5,7 @@ use domain::DomainError;
 use runtime::{
     ActivityShown, AdmittedExecution, AndroidExecutionDispatch, AndroidNotificationIdentity,
     AndroidNotificationRecord, AndroidPrimitivePort, AndroidPrimitiveResult, ExecutionFailure,
-    FrameworkPackageInspection, LauncherNames, LocalExecutionClaim, PrivilegedPackageRecord,
+    FrameworkPackageInspection, LauncherFacts, LocalExecutionClaim, PrivilegedPackageRecord,
     ProviderToken,
 };
 
@@ -99,16 +99,16 @@ impl AndroidPrimitivePort for ApkAndroidPort {
         .map_err(clean_failure)
     }
 
-    fn launcher_names(
+    fn launcher_facts(
         &self,
         execution: &AdmittedExecution,
         claim: &LocalExecutionClaim,
-    ) -> Result<LauncherNames, ExecutionFailure> {
+    ) -> Result<LauncherFacts, ExecutionFailure> {
         claim.checkpoint().map_err(clean_failure)?;
         // The App itself answers this, whoever lists the packages.
         let mut execution = execution.clone();
         execution.executor.capability_generation = execution.executor.fence.host_generation;
-        runtime::bridge_launcher_names(&KeyedDispatch(FRAMEWORK_KEY), &execution)
+        runtime::bridge_launcher_facts(&KeyedDispatch(FRAMEWORK_KEY), &execution)
             .map_err(clean_failure)
     }
 

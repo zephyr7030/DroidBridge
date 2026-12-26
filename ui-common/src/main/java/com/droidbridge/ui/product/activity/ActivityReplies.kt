@@ -21,10 +21,17 @@ data class ActivityEntry(
     val taskId: String? = null,
 )
 
+/** The calls, newest first, and when the user last cleared them. */
+data class ActivityLog(val entries: List<ActivityEntry>, val clearedAtEpochMs: Long? = null)
+
 object ActivityReplies {
-    /** The entries, newest first, or null for `{error}` or a malformed reply. */
-    fun entries(reply: String): List<ActivityEntry>? = runCatching {
-        Json.parseToJsonElement(reply).jsonObject.getValue("entries").jsonArray.map { it.jsonObject.entry() }
+    /** Null for `{error}` or a malformed reply. */
+    fun log(reply: String): ActivityLog? = runCatching {
+        val facts = Json.parseToJsonElement(reply).jsonObject
+        ActivityLog(
+            facts.getValue("entries").jsonArray.map { it.jsonObject.entry() },
+            facts["cleared_at_epoch_ms"]?.let { requireNotNull((it as JsonPrimitive).longOrNull) },
+        )
     }.getOrNull()
 
     private fun JsonObject.entry(): ActivityEntry {

@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,8 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.droidbridge.ui.R
 import com.droidbridge.ui.client.CapabilityAction
@@ -37,7 +34,6 @@ fun CapabilityListItem(
 ) {
     val action = row.action
     val reason = rowReason(row)
-    val loadingDescription = stringResource(R.string.state_loading)
     val headline: @Composable () -> Unit = { Text(stringResource(rowTitle(row.key))) }
     val supporting: @Composable () -> Unit = {
         Column {
@@ -49,11 +45,7 @@ fun CapabilityListItem(
         RowIcon(statusIcon(row.state), if (row.state in settledCapabilityStates) RowTone.Accent else RowTone.Neutral)
     }
     val trailing: (@Composable () -> Unit)? = when {
-        refreshing -> ({
-            CircularProgressIndicator(
-                modifier = Modifier.size(24.dp).semantics { contentDescription = loadingDescription },
-            )
-        })
+        refreshing -> ({ LoadingCircle(size = 24.dp) })
         action != null -> ({
             val tag = Modifier.testTag("cap:${rowTag(row.key)}:${action.name.lowercase()}")
             if (emphasized) {

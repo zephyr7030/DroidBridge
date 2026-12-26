@@ -42,8 +42,8 @@ internal interface AndroidMotherToolAccess {
 
     fun clearClipboard()
 
-    /** `{"names":{"<package>":["<name on the phone>","<English name>"]}}` */
-    fun launcherNames(): JsonObject
+    /** `{"names":{"<package>":["<name on the phone>","<English name>"]},"versions":{"<package>":"<version>"}}` */
+    fun launcherFacts(): JsonObject
 
     /** Answers false when the user does not let it appear. */
     fun postNotification(title: String, text: String): Boolean
@@ -92,9 +92,9 @@ internal class AndroidMotherToolAdapter(
                     access.clearClipboard()
                     completed()
                 }
-                AndroidPrimitive.LauncherNames -> {
+                AndroidPrimitive.LauncherFacts -> {
                     input.requireKeys(emptySet())
-                    AndroidExecutionResult(access.launcherNames().toString().encodeToByteArray())
+                    AndroidExecutionResult(access.launcherFacts().toString().encodeToByteArray())
                 }
                 AndroidPrimitive.NotificationPost -> {
                     input.requireKeys(setOf("title", "text"))

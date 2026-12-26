@@ -39,6 +39,21 @@ pub(crate) struct Activity {
     task_id: Option<String>,
 }
 
+/// The calls, the newest first, and when the user last cleared them. Tasks outlive the log, and those
+/// from before are no longer listed with it.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct Recorded {
+    entries: Vec<Activity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleared_at_epoch_ms: Option<u64>,
+}
+
+/// The first line of a log that was cleared.
+#[derive(Serialize, Deserialize)]
+struct Cleared {
+    cleared_at_epoch_ms: u64,
+}
+
 pub struct ActivityLog {
     path: PathBuf,
     /// How many lines the file has, once it was read.
@@ -80,17 +95,21 @@ pub(crate) fn begin<'a>(
     ActivityEntry {
         log,
         activity: Activity {
-            at_epoch_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| {
-                    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-                }),
+            at_epoch_ms: now_ms(),
             agent: caller.agent.as_deref().map(str::to_owned),
             operation: operation.to_owned(),
             outcome: ActivityOutcome::Unknown,
             task_id: None,
         },
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 impl ActivityLog {
@@ -102,21 +121,24 @@ impl ActivityLog {
     }
 
     /// The newest first, by when they began: a call is recorded as it ends.
-    pub(crate) fn recent(&self) -> Result<Vec<Activity>, DomainError> {
+    pub(crate) fn recent(&self) -> Result<Recorded, DomainError> {
         let _lines = self.lines();
         let recorded = self.read().map_err(|error| failed(&error))?;
-        Ok(newest(&recorded))
+        Ok(Recorded {
+            entries: newest(&recorded),
+            cleared_at_epoch_ms: cleared(&recorded).map(|mark| mark.cleared_at_epoch_ms),
+        })
     }
 
     pub fn clear(&self) -> Result<(), DomainError> {
         let mut lines = self.lines();
-        match fs::remove_file(&self.path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(&error)),
-            _ => {
-                *lines = Some(0);
-                Ok(())
-            }
-        }
+        let mark = Cleared {
+            cleared_at_epoch_ms: now_ms(),
+        };
+        self.replace(Some(&mark), &[])
+            .map_err(|error| failed(&error))?;
+        *lines = Some(1);
+        Ok(())
     }
 
     fn append(&self, activity: &Activity) -> io::Result<()> {
@@ -132,24 +154,35 @@ impl ActivityLog {
             .write_all(line.as_bytes())?;
         *lines = Some(known + 1);
         if known + 1 >= REWRITTEN_AT {
-            let kept = newest(&self.read()?)
-                .iter()
-                .rev()
-                .map(serde_json::to_string)
-                .collect::<Result<Vec<_>, _>>()?;
-            let temporary = self.path.with_extension("tmp");
-            owner_only(
-                fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true),
-            )
-            .open(&temporary)?
-            .write_all(format!("{}\n", kept.join("\n")).as_bytes())?;
-            replace_file(&temporary, &self.path)?;
-            *lines = Some(kept.len());
+            let recorded = self.read()?;
+            let (mark, kept) = (cleared(&recorded), newest(&recorded));
+            self.replace(mark.as_ref(), &kept)?;
+            *lines = Some(kept.len() + usize::from(mark.is_some()));
         }
         Ok(())
+    }
+
+    /// Writes the file anew with these calls, given the newest first.
+    fn replace(&self, mark: Option<&Cleared>, calls: &[Activity]) -> io::Result<()> {
+        let mut text = String::new();
+        for line in mark
+            .map(serde_json::to_string)
+            .into_iter()
+            .chain(calls.iter().rev().map(serde_json::to_string))
+        {
+            text.push_str(&line?);
+            text.push('\n');
+        }
+        let temporary = self.path.with_extension("tmp");
+        owner_only(
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true),
+        )
+        .open(&temporary)?
+        .write_all(text.as_bytes())?;
+        replace_file(&temporary, &self.path)
     }
 
     fn read(&self) -> io::Result<Vec<String>> {
@@ -181,6 +214,10 @@ fn newest(recorded: &[String]) -> Vec<Activity> {
     calls
 }
 
+fn cleared(recorded: &[String]) -> Option<Cleared> {
+    serde_json::from_str(recorded.first()?).ok()
+}
+
 fn failed(error: &io::Error) -> DomainError {
     DomainError::os(ErrorCode::IoError, "the activity log failed", error)
 }
@@ -207,7 +244,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let log = ActivityLog::new(&base);
-        assert_eq!(log.recent().unwrap(), []);
+        assert_eq!(log.recent().unwrap().entries, []);
         for index in 0..REWRITTEN_AT + 3 {
             let mut entry = begin(
                 Some(&log),
@@ -219,6 +256,8 @@ mod tests {
             }
         }
         let recent = ActivityLog::new(&base).recent().unwrap();
+        assert_eq!(recent.cleared_at_epoch_ms, None);
+        let recent = recent.entries;
         assert_eq!(recent.len(), KEPT);
         assert_eq!(recent[0].operation, format!("tool.{}", REWRITTEN_AT + 2));
         assert_eq!(recent[0].agent.as_deref(), Some("ChatGPT"));
@@ -229,17 +268,22 @@ mod tests {
         let mut started = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "command.run");
         started.started("task");
         drop(started);
-        assert_eq!(log.recent().unwrap()[0].task_id.as_deref(), Some("task"));
+        assert_eq!(
+            log.recent().unwrap().entries[0].task_id.as_deref(),
+            Some("task")
+        );
 
         log.clear().unwrap();
-        assert_eq!(log.recent().unwrap(), []);
+        let emptied = log.recent().unwrap();
+        assert_eq!(emptied.entries, []);
+        assert!(emptied.cleared_at_epoch_ms.is_some());
         drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.after"));
-        assert_eq!(log.recent().unwrap().len(), 1);
+        assert_eq!(log.recent().unwrap().entries.len(), 1);
 
         let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
         long.activity.at_epoch_ms = 1;
         drop(long);
-        assert_eq!(log.recent().unwrap()[1].operation, "tool.long");
+        assert_eq!(log.recent().unwrap().entries[1].operation, "tool.long");
 
         // One that began before all the others does not push a newer one out by ending last.
         for index in 0..KEPT - 1 {
@@ -253,8 +297,21 @@ mod tests {
         long.activity.at_epoch_ms = 1;
         drop(long);
         let recent = log.recent().unwrap();
-        assert_eq!(recent.len(), KEPT);
-        assert_eq!(recent[KEPT - 1].operation, "tool.after");
+        assert_eq!(recent.entries.len(), KEPT);
+        assert_eq!(recent.entries[KEPT - 1].operation, "tool.after");
+
+        // Written anew, the file still tells when it was cleared.
+        for index in 0..KEPT {
+            drop(begin(
+                Some(&log),
+                &McpCaller::CHATGPT_TUNNEL,
+                &format!("tool.{index}"),
+            ));
+        }
+        assert!(log.read().unwrap().len() < REWRITTEN_AT);
+        let rewritten = ActivityLog::new(&base).recent().unwrap();
+        assert_eq!(rewritten.entries.len(), KEPT);
+        assert_eq!(rewritten.cleared_at_epoch_ms, emptied.cleared_at_epoch_ms);
         fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -5,6 +5,7 @@ import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.diagnostics.DiagnosticsExporter
 import com.droidbridge.ui.product.about.LicenseEntry
 import com.droidbridge.ui.product.about.ProductInfo
+import com.droidbridge.ui.product.activity.ActivityFeedReader
 import com.droidbridge.ui.product.automation.AutomationRepository
 import com.droidbridge.ui.product.automation.PlanRunAs
 import com.droidbridge.ui.product.tasks.TaskRepository
@@ -24,6 +25,7 @@ abstract class ProductGraph(application: Application) {
 
     val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
     val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
+    val feed by lazy { ActivityFeedReader(connection, tasks) }
 
     val versionName: String =
         application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()

@@ -1,4 +1,4 @@
-use crate::{ProtocolVersion, PublicError, PublicPayload, RequestId};
+use crate::{ProtocolVersion, PublicError, PublicPayload, RequestId, VisualObserveResult};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,6 +34,10 @@ pub enum PublicResponse<T> {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<RequestId>,
         error: PublicError,
+        /// The screen as it is now, for a call that wanted it back and was refused because its
+        /// references belong to an earlier one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observation: Option<Box<VisualObserveResult>>,
     },
 }
 impl<T> PublicResponse<T> {
@@ -49,6 +53,7 @@ impl<T> PublicResponse<T> {
             protocol_version: ProtocolVersion,
             request_id,
             error,
+            observation: None,
         }
     }
 }

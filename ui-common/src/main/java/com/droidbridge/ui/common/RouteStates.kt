@@ -11,7 +11,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,19 +45,13 @@ fun showsRefresh(hasProjection: Boolean, refreshing: Boolean): Boolean = hasProj
 /** S-UI-014: the first authoritative projection is absent, so one centered progress indicator shows. */
 @Composable
 fun RouteLoading(tag: String) {
-    val loading = stringResource(R.string.state_loading)
-    Box(Modifier.fillMaxSize().testTag("$tag:loading"), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.semantics { contentDescription = loading })
-    }
+    Box(Modifier.fillMaxSize().testTag("$tag:loading"), contentAlignment = Alignment.Center) { LoadingCircle() }
 }
 
 /** S-UI-014: a refresh keeps the last projection and shows progress in the owning action area. */
 @Composable
 fun RefreshIndicator(tag: String) {
-    val loading = stringResource(R.string.state_loading)
-    CircularProgressIndicator(
-        Modifier.size(24.dp).semantics { contentDescription = loading }.testTag("$tag:refreshing"),
-    )
+    LoadingCircle(Modifier.testTag("$tag:refreshing"), size = 24.dp)
 }
 
 /** S-UI-014: a query failure with no projection; Retry exists exactly when the same read can repeat. */

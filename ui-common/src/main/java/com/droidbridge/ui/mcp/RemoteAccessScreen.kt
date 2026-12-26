@@ -19,7 +19,6 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -641,11 +640,7 @@ fun RemoteAccessRoute(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                                            }
-                                        },
+                                        onClick = { context.openWebPage(authUrl) },
                                         modifier = Modifier.testTag("remote:tailscale_login"),
                                     ) { Text(stringResource(R.string.remote_tailscale_login_button)) }
                                     OutlinedButton(
@@ -691,13 +686,7 @@ fun RemoteAccessRoute(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)),
-                                                )
-                                            }
-                                        },
+                                        onClick = { context.openWebPage(actionUrl) },
                                         modifier = Modifier.testTag("remote:tailscale_funnel_help"),
                                     ) {
                                         Text(
@@ -910,6 +899,9 @@ fun RemoteAccessRoute(
 /** The name an agent shows for this phone, so the connector is recognizable later. */
 private const val CONNECTOR_NAME = "DroidBridge"
 
+/** A section of the public README. The anchor comes from its heading, so they change together. */
+private const val COMMON_ERRORS = "https://github.com/zephyr7030/DroidBridge#common-errors"
+
 /** One value an agent needs, copied rather than typed. */
 private data class AgentValue(@StringRes val label: Int, val value: String)
 
@@ -924,7 +916,10 @@ private enum class RemoteAgent(val label: String?, @StringRes val path: Int, val
         listOf(AgentValue(
             R.string.remote_agent_value_message,
             "Create a custom connector named $CONNECTOR_NAME for my remote MCP server: $it\n" +
-                "Use Streamable HTTP and OAuth with dynamic client registration, then show me the Connect card.",
+                "Use Streamable HTTP and OAuth with dynamic client registration. " +
+                "Send the header User-Agent: $CONNECTOR_NAME-Connector/1.0 with every request. " +
+                "Then show me the Connect card.\n" +
+                "If a step fails, read $COMMON_ERRORS before you try again, and tell me what to do.",
         ))
     }),
     Antigravity("Antigravity", R.string.remote_agent_path_antigravity, {

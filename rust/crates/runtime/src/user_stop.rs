@@ -1,6 +1,6 @@
 //! The user's Stop, in the second screen's small window or in the notification that stands while an
-//! agent works on the main screen. It ends the agent's turn rather than its approval: every tool
-//! answers that agent the same way until it falls quiet, then all work again.
+//! agent works on the main screen. It ends the agent's turn rather than its approval: the agent is
+//! told once, by whichever tool it calls next, and all tools work again a moment later.
 
 use crate::{
     ArtifactPort, CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
@@ -16,20 +16,22 @@ use std::{collections::BTreeMap, sync::MutexGuard};
 
 pub(crate) const STOPPED: &str = "stopped by the user on the phone";
 
-/// An agent that was told and has made no call for this long has ended its turn.
-const QUIET_MS: u64 = 30_000;
-/// A stop is for the turn it interrupts. An agent silent for longer comes back with a new one.
-const TURN_MS: u64 = 120_000;
-/// The notification is renewed this often while the agent works on.
-const NOTICE_RENEWAL_MS: u64 = 15_000;
-/// No agent says that it has finished, so this is how long the notification outlasts its work. An agent
-/// that only thought for longer brings it back with its next step.
-const NOTICE_LIFETIME_MS: u64 = 60_000;
+/// A stop is for the turn it interrupts. An agent that first calls later than this has a new one. The
+/// second screen keeps the same time for the stop pressed there (`SecondScreenPolicy`).
+const STOP_MS: u64 = 30_000;
+/// Agents send calls side by side, so those that follow the one that was told are refused with it.
+const TOLD_MS: u64 = 3_000;
+/// The notice is renewed at most this often while the agent works on: the root edition starts a process
+/// for each.
+const NOTICE_RENEWAL_MS: u64 = 3_000;
+/// No agent says that it has finished, so this is how long the notice outlasts its work. An agent that
+/// only thought for longer brings it back with its next step.
+const NOTICE_LIFETIME_MS: u64 = 10_000;
 
 #[derive(Default)]
 pub(crate) struct UserStops {
-    /// Who last used the second screen, and when their latest call ended.
-    worker: Option<(String, u64)>,
+    /// Who last used the second screen.
+    worker: Option<String>,
     on_main: Option<MainWorker>,
     stopped: BTreeMap<String, Stop>,
 }
@@ -37,7 +39,6 @@ pub(crate) struct UserStops {
 /// Who last used the main screen.
 struct MainWorker {
     caller: String,
-    last_call_ms: u64,
     /// None when the user has changed since what they want to be told with.
     notified_ms: Option<u64>,
 }
@@ -51,9 +52,11 @@ enum MainNotice {
     Over,
 }
 
-struct Stop {
-    told: bool,
-    last_call_ms: u64,
+enum Stop {
+    /// Pressed then, and the agent does not know yet.
+    Pressed { at_ms: u64 },
+    /// The agent was told then.
+    Told { at_ms: u64 },
 }
 
 /// What a call needs before it may run.
@@ -69,7 +72,9 @@ enum Admission {
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     None,
-    /// Looks or acts on the main screen, or opens something there.
+    /// Only looks at the main screen.
+    Look,
+    /// Acts on the main screen, or opens something there.
     Main,
     /// Opens an app on it, which it would still do after a stop.
     Open,
@@ -81,7 +86,7 @@ enum Use {
 
 impl Use {
     fn reaches_second_screen(self) -> bool {
-        !matches!(self, Self::None | Self::Main)
+        !matches!(self, Self::None | Self::Look | Self::Main)
     }
 }
 
@@ -93,20 +98,14 @@ fn within(then: u64, now: u64, span: u64) -> bool {
 
 impl UserStops {
     fn admit(&mut self, caller: &str, touches: Use, now_ms: u64) -> Admission {
-        if let Some(stop) = self.stopped.get_mut(caller) {
-            let span = if stop.told { QUIET_MS } else { TURN_MS };
-            if within(stop.last_call_ms, now_ms, span) {
-                *stop = Stop {
-                    told: true,
-                    last_call_ms: now_ms,
-                };
-                return Admission::Refuse;
-            }
-            self.stopped.remove(caller);
+        if self.holds_back(caller, now_ms) {
+            self.tell(caller, now_ms);
+            return Admission::Refuse;
         }
+        self.stopped.remove(caller);
         match &self.worker {
-            Some((worker, last)) if worker == caller => {
-                if touches == Use::Act && within(*last, now_ms, TURN_MS) {
+            Some(worker) if worker == caller => {
+                if touches == Use::Act {
                     Admission::Admit
                 } else {
                     Admission::Ask
@@ -117,17 +116,28 @@ impl UserStops {
         }
     }
 
+    fn holds_back(&self, caller: &str, now_ms: u64) -> bool {
+        match self.stopped.get(caller) {
+            Some(Stop::Pressed { at_ms }) => within(*at_ms, now_ms, STOP_MS),
+            Some(Stop::Told { at_ms }) => within(*at_ms, now_ms, TOLD_MS),
+            None => false,
+        }
+    }
+
+    /// The call answered with the stop is the one that counts, not those that follow it closely.
+    fn tell(&mut self, caller: &str, now_ms: u64) {
+        let told = matches!(self.stopped.get(caller), Some(Stop::Told { .. }));
+        if !(told && self.holds_back(caller, now_ms)) {
+            self.stopped
+                .insert(caller.to_owned(), Stop::Told { at_ms: now_ms });
+        }
+    }
+
     /// The second screen answered that the user stopped it: that was for whoever worked there.
-    fn stop_worker(&mut self) -> Option<MainNotice> {
-        let (worker, last_call_ms) = self.worker.take()?;
+    fn stop_worker(&mut self, now_ms: u64) -> Option<MainNotice> {
+        let worker = self.worker.take()?;
         let notice = self.leave_main(&worker);
-        self.stopped.insert(
-            worker,
-            Stop {
-                told: false,
-                last_call_ms,
-            },
-        );
+        self.stopped.insert(worker, Stop::Pressed { at_ms: now_ms });
         notice
     }
 
@@ -138,15 +148,10 @@ impl UserStops {
     }
 
     /// The user pressed Stop in the notification. Returns the agent that was at work there.
-    fn stop_main_worker(&mut self) -> Option<String> {
+    fn stop_main_worker(&mut self, now_ms: u64) -> Option<String> {
         let worker = self.on_main.take()?;
-        self.stopped.insert(
-            worker.caller.clone(),
-            Stop {
-                told: false,
-                last_call_ms: worker.last_call_ms,
-            },
-        );
+        self.stopped
+            .insert(worker.caller.clone(), Stop::Pressed { at_ms: now_ms });
         Some(worker.caller)
     }
 
@@ -168,10 +173,21 @@ impl UserStops {
         };
         self.on_main = Some(MainWorker {
             caller: caller.to_owned(),
-            last_call_ms: now_ms,
             notified_ms: if due.is_some() { Some(now_ms) } else { known },
         });
         due.map(|renewal| MainNotice::Due { renewal })
+    }
+
+    /// A look is no work of its own, so it only keeps the notice that stands.
+    fn looked_at_main(&mut self, caller: &str, now_ms: u64) -> Option<MainNotice> {
+        let notified = self
+            .on_main
+            .as_ref()
+            .filter(|worker| worker.caller == caller)?
+            .notified_ms?;
+        within(notified, now_ms, NOTICE_LIFETIME_MS)
+            .then(|| self.worked_on_main(caller, now_ms))
+            .flatten()
     }
 
     fn settle(
@@ -181,39 +197,20 @@ impl UserStops {
         outcome: Outcome,
         now_ms: u64,
     ) -> Option<MainNotice> {
-        if let Some(worker) = &mut self.on_main
-            && worker.caller == caller
-        {
-            worker.last_call_ms = now_ms;
-        }
         match outcome {
             Outcome::Stopped => {
                 self.worker = None;
-                self.stopped.insert(
-                    caller.to_owned(),
-                    Stop {
-                        told: true,
-                        last_call_ms: now_ms,
-                    },
-                );
-                return self.leave_main(caller);
+                self.tell(caller, now_ms);
+                self.leave_main(caller)
             }
             Outcome::Served if matches!(touches, Use::Open | Use::Act) => {
-                self.worker = Some((caller.to_owned(), now_ms));
-                return self.leave_main(caller);
+                self.worker = Some(caller.to_owned());
+                self.leave_main(caller)
             }
-            Outcome::Served if touches == Use::Main => {
-                return self.worked_on_main(caller, now_ms);
-            }
-            _ => {
-                if let Some((worker, last)) = &mut self.worker
-                    && worker == caller
-                {
-                    *last = now_ms;
-                }
-            }
+            Outcome::Served if touches == Use::Main => self.worked_on_main(caller, now_ms),
+            Outcome::Served if touches == Use::Look => self.looked_at_main(caller, now_ms),
+            _ => None,
         }
-        None
     }
 }
 
@@ -227,7 +224,7 @@ enum Outcome {
 fn is_stop(failure: &ToolFailure) -> bool {
     match failure {
         ToolFailure::Refused(error) => error.reason == STOPPED,
-        ToolFailure::Settled(error) => {
+        ToolFailure::Settled(error) | ToolFailure::ScreenMovedOn { error, .. } => {
             error
                 .details
                 .as_ref()
@@ -285,11 +282,10 @@ where
             Use::Act
         }
         PublicPayload::Visual {
-            call:
-                VisualCall::Observe(_)
-                | VisualCall::Interact(_)
-                | VisualCall::Sequence(_)
-                | VisualCall::ReadList(_),
+            call: VisualCall::Observe(_),
+        } => Use::Look,
+        PublicPayload::Visual {
+            call: VisualCall::Interact(_) | VisualCall::Sequence(_) | VisualCall::ReadList(_),
         } => Use::Main,
         PublicPayload::Android {
             call: AndroidCall::Launch(AndroidLaunchInput::Package { screen, .. }),
@@ -366,7 +362,7 @@ where
         Err(failure) if is_stop(&failure) => {
             let (notice, admission) = {
                 let mut stops = stops(core)?;
-                let notice = stops.stop_worker();
+                let notice = stops.stop_worker(now_ms);
                 (notice, stops.admit(caller, guarded.touches, now_ms))
             };
             if notice.is_some() {
@@ -395,9 +391,11 @@ where
     }
 }
 
-/// Stops the agent that works on the main screen, as the user asked in the notification.
+/// Stops the agent that works on the main screen, as the user asked at `now_ms`, on the clock of the
+/// calls.
 pub fn stop_main_screen_agent<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
+    now_ms: u64,
 ) -> Result<(), DomainError>
 where
     P: PersistencePort + 'static,
@@ -406,11 +404,25 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
-    let stopped = stops(core)?.stop_main_worker();
+    let stopped = stops(core)?.stop_main_worker(now_ms);
     if let Some(caller) = stopped {
         core.execution_port().stop_main_screen(&caller);
     }
     Ok(())
+}
+
+/// Refuses a call that was admitted but has not reached the screen yet, once the user has stopped its
+/// agent: only what runs there can be told by [`stop_main_screen_agent`].
+pub(crate) fn still_wanted<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    caller: Option<&str>,
+) -> Result<(), ToolFailure> {
+    let stops = stops(core)?;
+    // Admission forgets an older stop, so one that is here came later.
+    match caller.and_then(|caller| stops.stopped.get(caller)) {
+        Some(Stop::Pressed { .. }) => Err(refused()),
+        _ => Ok(()),
+    }
 }
 
 /// Has the agent's next step on the main screen follow what the user now wants to stop it with.
@@ -424,6 +436,59 @@ pub fn stop_choice_changed<P, A, E, C, H>(
 }
 
 impl Guarded {
+    /// The notice stands from the beginning of work on the main screen, so that the user can stop the
+    /// first step too, and until its end, however long it takes.
+    pub(crate) async fn accompany<P, A, E, C, H, T>(
+        &self,
+        core: &RuntimeCore<P, A, E, C, H>,
+        work: impl Future<Output = T>,
+    ) -> T
+    where
+        P: PersistencePort + 'static,
+        A: ArtifactPort + 'static,
+        E: ExecutionPort + 'static,
+        C: CapabilityPort + 'static,
+        H: HostControlPort + 'static,
+    {
+        if self.touches != Use::Main {
+            return work.await;
+        }
+        let mut work = std::pin::pin!(work);
+        loop {
+            let notice = core
+                .user_stops
+                .lock()
+                .ok()
+                .and_then(|mut stops| stops.worked_on_main(&self.caller, self.now_ms()));
+            self.tell_user(core.host_control(), notice);
+            tokio::select! {
+                biased;
+                done = &mut work => return done,
+                () = tokio::time::sleep(std::time::Duration::from_millis(NOTICE_RENEWAL_MS)) => {}
+            }
+        }
+    }
+
+    /// On the clock of the calls.
+    fn now_ms(&self) -> u64 {
+        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.now_ms.saturating_add(elapsed)
+    }
+
+    fn tell_user(&self, host: &impl HostControlPort, notice: Option<MainNotice>) {
+        match notice {
+            Some(MainNotice::Due { renewal }) => {
+                host.agent_on_main_screen(Some(MainScreenNotice {
+                    agent: self.agent.clone(),
+                    renewal,
+                    lifetime_ms: NOTICE_LIFETIME_MS,
+                }));
+            }
+            Some(MainNotice::Over) => host.agent_on_main_screen(None),
+            None => {}
+        }
+    }
+
     pub(crate) fn settle<P, A, E, C, H>(
         self,
         core: &RuntimeCore<P, A, E, C, H>,
@@ -440,36 +505,22 @@ impl Guarded {
             Err(failure) if is_stop(failure) => Outcome::Stopped,
             Err(_) => Outcome::Failed,
         };
-        // An observation that named no screen may have waited, and found the other one by then.
+        // Only an observation answers with a screen. One that named none may have waited, and found the
+        // other one by then.
         let screen = result.as_ref().ok().and_then(|result| {
             serde_json::from_value::<contract::VisualScreen>(result.get("screen")?.clone()).ok()
         });
         let touches = match screen {
-            Some(contract::VisualScreen::Main) => Use::Main,
+            Some(contract::VisualScreen::Main) => Use::Look,
             Some(contract::VisualScreen::Second) => Use::Act,
             None => self.touches,
         };
-        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let notice = core.user_stops.lock().ok().and_then(|mut stops| {
-            stops.settle(
-                &self.caller,
-                touches,
-                outcome,
-                self.now_ms.saturating_add(elapsed),
-            )
-        });
-        match notice {
-            Some(MainNotice::Due { renewal }) => {
-                core.host_control()
-                    .agent_on_main_screen(Some(MainScreenNotice {
-                        agent: self.agent,
-                        renewal,
-                        lifetime_ms: NOTICE_LIFETIME_MS,
-                    }));
-            }
-            Some(MainNotice::Over) => core.host_control().agent_on_main_screen(None),
-            None => {}
-        }
+        let notice = core
+            .user_stops
+            .lock()
+            .ok()
+            .and_then(|mut stops| stops.settle(&self.caller, touches, outcome, self.now_ms()));
+        self.tell_user(core.host_control(), notice);
     }
 }
 
@@ -484,26 +535,35 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_agent_is_refused_until_it_falls_quiet() {
+    fn a_stopped_agent_is_told_once_with_the_calls_beside_it() {
         let mut stops = working(1_000);
         assert_eq!(stops.admit("gemini", Use::Act, 2_000), Admission::Admit);
         // A command does not reach the second screen, so the screen is asked first.
         assert_eq!(stops.admit("gemini", Use::None, 2_000), Admission::Ask);
-        stops.stop_worker();
+        stops.stop_worker(2_000);
         assert_eq!(stops.admit("gemini", Use::None, 2_000), Admission::Refuse);
-        // Each further call starts the wait again.
-        assert_eq!(stops.admit("gemini", Use::None, 31_000), Admission::Refuse);
-        assert_eq!(stops.admit("gemini", Use::Open, 60_000), Admission::Refuse);
-        assert_eq!(stops.admit("gemini", Use::None, 90_000), Admission::Admit);
-        assert_eq!(stops.admit("gemini", Use::Act, 90_000), Admission::Ask);
+        // Further calls do not make it last longer.
+        assert_eq!(stops.admit("gemini", Use::None, 3_000), Admission::Refuse);
+        assert_eq!(stops.admit("gemini", Use::Open, 4_999), Admission::Refuse);
+        assert_eq!(stops.admit("gemini", Use::None, 5_000), Admission::Admit);
+        assert_eq!(stops.admit("gemini", Use::Act, 5_000), Admission::Ask);
+
+        // It may first call a while after the stop, and is told then.
+        let mut stops = working(1_000);
+        stops.stop_worker(2_000);
+        assert_eq!(stops.admit("gemini", Use::None, 31_999), Admission::Refuse);
+        assert_eq!(stops.admit("gemini", Use::None, 34_998), Admission::Refuse);
+        assert_eq!(stops.admit("gemini", Use::None, 34_999), Admission::Admit);
     }
 
     #[test]
     fn a_stop_the_second_screen_tells_itself_counts_as_told() {
         let mut stops = working(1_000);
         stops.settle("gemini", Use::Act, Outcome::Stopped, 2_000);
-        assert_eq!(stops.admit("gemini", Use::None, 3_000), Admission::Refuse);
-        assert_eq!(stops.admit("gemini", Use::None, 33_000), Admission::Admit);
+        // A second call that it interrupted ends a little later.
+        stops.settle("gemini", Use::Act, Outcome::Stopped, 4_000);
+        assert_eq!(stops.admit("gemini", Use::None, 4_999), Admission::Refuse);
+        assert_eq!(stops.admit("gemini", Use::None, 5_000), Admission::Admit);
     }
 
     #[test]
@@ -513,7 +573,7 @@ mod tests {
         // Asking about the screen does not make it another agent's.
         stops.settle("chatgpt", Use::Manage, Outcome::Served, 2_000);
         assert_eq!(stops.admit("chatgpt", Use::Act, 2_000), Admission::Ask);
-        stops.stop_worker();
+        stops.stop_worker(3_000);
         assert_eq!(stops.admit("chatgpt", Use::None, 3_000), Admission::Admit);
         assert_eq!(stops.admit("gemini", Use::None, 3_000), Admission::Refuse);
     }
@@ -532,7 +592,7 @@ mod tests {
         );
         assert_eq!(act(&mut stops, 2_000), None);
         assert_eq!(
-            act(&mut stops, 31_000),
+            act(&mut stops, 6_000),
             Some(MainNotice::Due { renewal: true })
         );
         // The user chose another way to stop it.
@@ -549,17 +609,42 @@ mod tests {
 
         // Pressed while a call runs, it holds although that call still succeeds.
         let now = 152_000;
-        assert_eq!(stops.stop_main_worker().as_deref(), Some("gemini"));
+        assert_eq!(stops.stop_main_worker(now).as_deref(), Some("gemini"));
         assert_eq!(
             stops.settle("gemini", Use::Main, Outcome::Served, now),
             None
         );
-        assert_eq!(stops.stop_main_worker(), None);
+        assert_eq!(stops.stop_main_worker(now), None);
         assert_eq!(stops.admit("gemini", Use::None, now + 1), Admission::Refuse);
         assert_eq!(stops.admit("chatgpt", Use::Main, now), Admission::Admit);
         assert_eq!(
-            stops.admit("gemini", Use::Main, now + 1 + QUIET_MS),
+            stops.admit("gemini", Use::Main, now + 1 + TOLD_MS),
             Admission::Admit
+        );
+    }
+
+    #[test]
+    fn looking_at_the_main_screen_is_no_work_there() {
+        let mut stops = UserStops::default();
+        let look = |stops: &mut UserStops, now_ms| {
+            stops.settle("gemini", Use::Look, Outcome::Served, now_ms)
+        };
+        assert_eq!(look(&mut stops, 1_000), None);
+        assert_eq!(stops.stop_main_worker(1_000), None);
+
+        // Between two steps it belongs to the work.
+        stops.settle("gemini", Use::Main, Outcome::Served, 2_000);
+        assert_eq!(look(&mut stops, 3_000), None);
+        assert_eq!(
+            look(&mut stops, 2_000 + NOTICE_RENEWAL_MS),
+            Some(MainNotice::Due { renewal: true })
+        );
+        // Once the notice has gone, it does not bring it back.
+        let gone = 2_000 + NOTICE_RENEWAL_MS + NOTICE_LIFETIME_MS;
+        assert_eq!(look(&mut stops, gone), None);
+        assert_eq!(
+            stops.settle("chatgpt", Use::Look, Outcome::Served, gone),
+            None
         );
     }
 
@@ -583,7 +668,7 @@ mod tests {
             stops.settle("gemini", Use::Open, Outcome::Served, 3_000),
             Some(MainNotice::Over)
         );
-        assert_eq!(stops.stop_main_worker(), None);
+        assert_eq!(stops.stop_main_worker(4_000), None);
 
         // Stopping one agent on the second screen leaves the other one's.
         let mut stops = on_main();
@@ -597,19 +682,15 @@ mod tests {
         );
         let mut stops = working(500);
         stops.settle("gemini", Use::Main, Outcome::Served, 1_000);
-        assert_eq!(stops.stop_worker(), Some(MainNotice::Over));
+        assert_eq!(stops.stop_worker(1_000), Some(MainNotice::Over));
     }
 
     #[test]
     fn a_stop_does_not_reach_a_later_turn() {
         let mut stops = working(1_000);
+        stops.stop_worker(2_000);
         assert_eq!(
-            stops.admit("gemini", Use::Act, 1_000 + TURN_MS),
-            Admission::Ask
-        );
-        stops.stop_worker();
-        assert_eq!(
-            stops.admit("gemini", Use::None, 1_000 + TURN_MS),
+            stops.admit("gemini", Use::None, 2_000 + STOP_MS),
             Admission::Admit
         );
         // Neither does one from before the clock was set back.

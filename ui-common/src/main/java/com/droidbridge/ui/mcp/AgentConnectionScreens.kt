@@ -25,10 +25,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidbridge.ui.R
 import com.droidbridge.ui.common.RowIcon
-import com.droidbridge.ui.product.home.AgentConnectionSummary
+import com.droidbridge.ui.product.home.AgentConnections
 import com.droidbridge.ui.product.home.ConnectedAgent
-import com.droidbridge.ui.product.home.HomeMcpRow
+import com.droidbridge.ui.product.home.ConnectionUse
 import com.droidbridge.ui.product.home.HomeProjection
+import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.common.KeepCurrent
 
@@ -48,7 +49,7 @@ fun AgentConnectionRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings = state.settings
     // Each way is read on its own; one that could not be read says nothing about the others.
-    val mcpLabel = if (state.unread) R.string.state_error else settings?.let { mcpStateLabel(HomeProjection.mcpRow(it)) }
+    val mcpLabel = if (state.unread) R.string.state_error else settings?.let { mcpStateLabel(it) }
     val tunnelLabel = if (state.tunnelFailed) R.string.state_error else state.tunnelSettings?.let(::tunnelStatusLabel)
     val remoteLabel = if (state.remoteFailed) R.string.state_error else state.remoteSettings?.let(::remoteStateLabel)
     Scaffold(
@@ -99,10 +100,10 @@ private fun WayRow(@StringRes title: Int, @DrawableRes icon: Int, @StringRes sta
 }
 
 @StringRes
-internal fun mcpStateLabel(row: HomeMcpRow): Int = when (row) {
-    HomeMcpRow.Off -> R.string.mcp_state_off
-    HomeMcpRow.Running -> R.string.mcp_state_running
-    HomeMcpRow.EnabledNotRunning -> R.string.mcp_state_enabled_not_running
+internal fun mcpStateLabel(settings: McpSettingsView): Int = when (HomeProjection.use(settings)) {
+    ConnectionUse.Off -> R.string.mcp_state_off
+    ConnectionUse.Waiting, ConnectionUse.InUse -> R.string.mcp_state_running
+    else -> R.string.mcp_state_enabled_not_running
 }
 
 @Composable
@@ -123,17 +124,19 @@ private fun agentNames(agents: List<ConnectedAgent>): String = android.icu.text.
  * blocked is always named; what only waits or starts gives way to an agent that is connected.
  */
 @Composable
-internal fun agentConnectionLabel(summary: AgentConnectionSummary): String {
-    val idle = summary.connected.isEmpty()
-    val parts = listOf(
-        R.string.agent_connected to summary.connected,
-        R.string.agent_blocked to summary.blocked,
-        R.string.agent_waiting to summary.waiting.takeIf { idle }.orEmpty(),
-        R.string.agent_starting to summary.starting.takeIf { idle }.orEmpty(),
-    ).filter { it.second.isNotEmpty() }.map { (label, agents) -> stringResource(label, agentNames(agents)) }
+internal fun agentConnectionLabel(agents: AgentConnections): String {
+    val told = listOf(
+        ConnectionUse.InUse to R.string.agent_connected,
+        ConnectionUse.Blocked to R.string.agent_blocked,
+    ) + if (ConnectionUse.InUse in agents) emptyList() else listOf(
+        ConnectionUse.Waiting to R.string.agent_waiting,
+        ConnectionUse.Starting to R.string.agent_starting,
+    )
+    val parts = told.filter { (use, _) -> use in agents }
+        .map { (use, label) -> stringResource(label, agentNames(agents.those(use))) }
     return when {
         parts.isNotEmpty() -> parts.joinToString(" · ")
-        summary.unreadable -> stringResource(R.string.state_error)
+        ConnectionUse.Unread in agents -> stringResource(R.string.state_error)
         else -> stringResource(R.string.agent_connection_idle)
     }
 }

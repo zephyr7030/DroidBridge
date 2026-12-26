@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +50,9 @@ class MainScreenNotice(
 
     private var shown: Shown? = null
 
+    /** Knows where the user left it. */
+    private var lastWindow: Shown? = null
+
     /** A [renewal] does not bring back a notification the user has swiped away. */
     suspend fun show(agent: String?, renewal: Boolean, lifetimeMillis: Long) = changing.withLock {
         if (showWindow(agent, lifetimeMillis)) {
@@ -78,7 +82,9 @@ class MainScreenNotice(
         val service = service()
         if (service == null && !Settings.canDrawOverlays(context)) return false
         if (shown?.service !== service) closeWindow()
-        val current = shown ?: Shown(SecondScreenWindow(context, scope, service, windows), service)
+        val window = lastWindow?.takeIf { it.service === service }?.window
+            ?: SecondScreenWindow(context, scope, service, windows)
+        val current = shown ?: Shown(window, service).also { lastWindow = it }
         try {
             current.window.showMainScreen(agent) { context.sendBroadcast(stopIntent()) }
         } catch (error: Exception) {
@@ -97,8 +103,9 @@ class MainScreenNotice(
             val watched = launch { watch(current) }
             delay(lifetimeMillis)
             watched.cancel()
-            // On its own, since closing ends this one.
-            scope.launch { changing.withLock { if (shown === current) closeWindow() } }
+            // On its own, since closing ends this one. A renewal may have come first.
+            val own = coroutineContext.job
+            scope.launch { changing.withLock { if (shown === current && current.life === own) closeWindow() } }
         }
         return true
     }

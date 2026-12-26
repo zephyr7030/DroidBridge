@@ -2009,7 +2009,11 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     _env: EnvUnowned,
     _class: JClass,
 ) -> jboolean {
-    match with_host(|host| runtime::stop_main_screen_agent(&host.core)) {
+    match with_host(|host| {
+        let now_ms = u64::try_from(Utc::now().timestamp_millis())
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
+        runtime::stop_main_screen_agent(&host.core, now_ms)
+    }) {
         Ok(()) => JNI_TRUE,
         Err(_) => JNI_FALSE,
     }

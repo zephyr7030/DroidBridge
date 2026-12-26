@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +43,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.droidbridge.ui.R
 import com.droidbridge.ui.common.TabPager
+import com.droidbridge.ui.common.Tabs
 import com.droidbridge.ui.common.rememberKeptPage
 import kotlinx.coroutines.launch
 
@@ -58,7 +58,7 @@ enum class PrimaryTab(@StringRes val label: Int, @DrawableRes val icon: Int, val
 }
 
 /** Where the user is: the pages opened one from another, and the tab of the primary one. */
-class ProductNavigation(val backStack: NavBackStack<NavKey>, internal val tabs: PagerState) {
+class ProductNavigation(val backStack: NavBackStack<NavKey>, internal val tabs: Tabs) {
     fun open(page: NavKey) {
         backStack.add(page)
     }
@@ -74,7 +74,7 @@ class ProductNavigation(val backStack: NavBackStack<NavKey>, internal val tabs: 
     }
 
     fun home() {
-        tabs.requestScrollToPage(PrimaryTab.Home.ordinal)
+        tabs.pager.requestScrollToPage(PrimaryTab.Home.ordinal)
         if (backStack.size != 1 || backStack.first() != Main) restart()
     }
 }
@@ -82,8 +82,8 @@ class ProductNavigation(val backStack: NavBackStack<NavKey>, internal val tabs: 
 @Composable
 fun rememberProductNavigation(vararg start: NavKey): ProductNavigation {
     val backStack = rememberNavBackStack(*start)
-    val tabs = rememberPagerState(initialPage = PrimaryTab.Home.ordinal) { PrimaryTab.entries.size }
-    return remember(backStack, tabs) { ProductNavigation(backStack, tabs) }
+    val pager = rememberPagerState(initialPage = PrimaryTab.Home.ordinal) { PrimaryTab.entries.size }
+    return remember(backStack, pager) { ProductNavigation(backStack, Tabs(pager)) }
 }
 
 /** Shows the page the user is on. [primary] is the page with the tabs, [pages] are all others. */
@@ -135,10 +135,10 @@ fun ProductPages(
  */
 @Composable
 fun PrimaryShell(navigation: ProductNavigation, page: @Composable (PrimaryTab) -> Unit) {
-    val pager = navigation.tabs
+    val pager = navigation.tabs.pager
     val scope = rememberCoroutineScope()
     fun select(tab: PrimaryTab) {
-        scope.launch { pager.animateScrollToPage(tab.ordinal) }
+        scope.launch { navigation.tabs.select(tab.ordinal) }
     }
     BackHandler(enabled = navigation.backStack.size == 1 && pager.targetPage != PrimaryTab.Home.ordinal) {
         select(PrimaryTab.Home)
@@ -161,7 +161,7 @@ fun PrimaryShell(navigation: ProductNavigation, page: @Composable (PrimaryTab) -
             }
         },
     ) {
-        TabPager(pager, key = { PrimaryTab.entries[it].tag }) { index ->
+        TabPager(navigation.tabs, key = { PrimaryTab.entries[it].tag }) { index ->
             ReadableWidth { page(PrimaryTab.entries[index]) }
         }
     }

@@ -788,7 +788,9 @@ impl RemoteAccessManager {
         };
         let clients = match running {
             Some((server, _)) => server.clients(),
-            None => crate::client_summaries(&settings.records, &HashMap::new()),
+            None => {
+                crate::client_summaries(&settings.records, &HashMap::new(), crate::oauth::now_ms())
+            }
         };
         let mut reply = json!({
             "schema_version": SCHEMA_VERSION,

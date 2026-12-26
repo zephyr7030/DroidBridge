@@ -126,7 +126,9 @@ impl HostSubmitter {
     }
 
     pub(crate) fn stop_main_screen_agent(&self) -> Result<(), DomainError> {
-        runtime::stop_main_screen_agent(&self.core)
+        let now_ms = u64::try_from(Utc::now().timestamp_millis())
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
+        runtime::stop_main_screen_agent(&self.core, now_ms)
     }
 
     pub(crate) fn stop_choice_changed(&self) -> Result<(), DomainError> {

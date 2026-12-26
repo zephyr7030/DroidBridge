@@ -97,6 +97,7 @@ android {
         jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs").get().asFile)
         jniLibs.srcDir(layout.buildDirectory.dir("generated/tsnetJniLibs").get().asFile)
         assets.srcDir(layout.buildDirectory.dir("generated/productInfoAssets").get().asFile)
+        resources.srcDir(rootProject.file("rust/crates/runtime/resources"))
     }
 }
 

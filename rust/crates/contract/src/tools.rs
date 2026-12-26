@@ -2496,10 +2496,10 @@ pub enum AndroidPackageInput {
     /// Close an app completely, wherever it is open.
     #[serde(rename = "force_stop")]
     ForceStop { package_name: String },
-    /// Install an app, or update it and keep its data, from an APK file on the phone. The user sees no confirmation, so install only what they asked for. Split packages (.apks, .xapk) are not supported.
+    /// Install an app, or update it and keep its data, from an .apk, .xapk, .apks or .apkm file on the phone. The user sees no confirmation, so install only what they asked for.
     #[serde(rename = "install")]
     Install {
-        /// Absolute path of the APK on the phone, for example one that filesystem download saved to /sdcard/Download.
+        /// Absolute path of the file on the phone, for example one that filesystem download saved to /sdcard/Download.
         path: String,
     },
 }

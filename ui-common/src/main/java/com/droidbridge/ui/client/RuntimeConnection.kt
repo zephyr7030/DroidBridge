@@ -1,6 +1,10 @@
 package com.droidbridge.ui.client
 
+import java.io.IOException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -27,6 +31,9 @@ interface RuntimeConnection {
 
     /** Returns only after the listener is live or has failed (S-MCP-004). */
     suspend fun setMcpEnabled(enabled: Boolean): String = connections("mcp_set_enabled", fields("enabled" to enabled))
+
+    /** Moves the listener that Local MCP and remote access share, and restarts every connection. */
+    suspend fun setMcpPort(port: Int): String = connections("mcp_set_port", fields("port" to port))
 
     suspend fun rotateMcpToken(): String = connections("mcp_rotate_token")
 
@@ -98,8 +105,24 @@ interface RuntimeConnection {
     suspend fun clearStrandedExecutions(): String
 }
 
+/**
+ * The host behind this once it can be asked. A page asks as it appears, which after a start is before
+ * the host is connected; only one that [state] reports away, or that does not come, is a failure.
+ */
+suspend fun <T : Any> StateFlow<T?>.connected(state: StateFlow<ClientState>): T =
+    value ?: withTimeoutOrNull(CONNECT_LIMIT_MILLIS) {
+        combine(state) { host, client -> host to (client is ClientState.Unavailable) }
+            .first { (host, away) -> host != null || away }.first
+    } ?: throw IOException("the Runtime host is not connected")
+
+private const val CONNECT_LIMIT_MILLIS = 10_000L
+
 private fun fields(vararg fields: Pair<String, Any>): JsonObject = JsonObject(
     fields.associate { (name, value) ->
-        name to if (value is Boolean) JsonPrimitive(value) else JsonPrimitive(value.toString())
+        name to when (value) {
+            is Boolean -> JsonPrimitive(value)
+            is Number -> JsonPrimitive(value)
+            else -> JsonPrimitive(value.toString())
+        }
     },
 )

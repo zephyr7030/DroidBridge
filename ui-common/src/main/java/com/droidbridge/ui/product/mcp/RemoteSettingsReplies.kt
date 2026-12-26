@@ -144,5 +144,6 @@ object CloudflareSetup {
 fun completedAddress(typed: String, cloudflare: Boolean): String {
     val address = typed.trim().trimEnd('/')
     if (address.isEmpty() || "://" in address) return address
-    return "https://" + if (cloudflare && CloudflareSetup.isBoughtDomain(address)) "phone.$address" else address
+    val name = address.lowercase(Locale.ROOT)
+    return "https://" + if (cloudflare && CloudflareSetup.isBoughtDomain(name)) "phone.$name" else name
 }

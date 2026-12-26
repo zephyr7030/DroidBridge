@@ -37,6 +37,27 @@ pub(crate) fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -
     error
 }
 
+/// Says that the screen had changed and shows it as it is now, in the one field of an error that
+/// every client gives its model.
+pub(crate) fn with_screen(mut error: Value, seen: &contract::VisualObserveResult) -> Value {
+    if let Some(object) = error.as_object_mut() {
+        let shown = crate::visual_text::observation_text(seen);
+        object.insert(
+            "message".to_owned(),
+            Value::from(format!("{SCREEN_MOVED_ON}\n{shown}")),
+        );
+    }
+    error
+}
+
+const SCREEN_MOVED_ON: &str = concat!(
+    "The screen changed after that observation, so this was refused. Below is the screen as it is ",
+    "now: go on from it and its references, without observing again. The step may be done already. ",
+    "If other agents work on this phone too, take turns with visual lease. If the control only hid ",
+    "by itself, as a player's buttons do, send one visual sequence instead: the tap that brings it ",
+    "back, then the control by label."
+);
+
 fn by_reason(reason: &str) -> Option<&'static str> {
     crate::visual::second_screen_guidance(reason)
         .or_else(|| advice(crate::visual::ADVISED, reason))

@@ -65,7 +65,7 @@ internal class SecondScreenWindowProvider : ContentProvider() {
         if (Binder.getCallingUid() != Process.ROOT_UID) throw SecurityException("only the root backend may call this")
         when (method) {
             MAIN_SCREEN -> return showMainScreenNotice(requireNotNull(arg))
-            LAUNCHER_NAMES -> return asThisApp { context ->
+            LAUNCHER_FACTS -> return asThisApp { context ->
                 LauncherLabels(context, context.packageManager).facts()
             }
             NOTIFICATION_POST -> return asThisApp { context ->
@@ -138,7 +138,7 @@ internal class SecondScreenWindowProvider : ContentProvider() {
     companion object {
         const val METHOD = "second_screen"
         const val MAIN_SCREEN = "main_screen"
-        const val LAUNCHER_NAMES = "launcher_names"
+        const val LAUNCHER_FACTS = "launcher_facts"
         const val NOTIFICATION_POST = "notification_post"
         const val HOST = "host"
         const val SESSION = "session"

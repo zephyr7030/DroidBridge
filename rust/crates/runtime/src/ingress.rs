@@ -2,7 +2,10 @@ use crate::{
     ArtifactPort, CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
     PersistencePort, RuntimeCore, public_call::PublicCall,
 };
-use contract::{ACTION_SPECS, ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId};
+use contract::{
+    ACTION_SPECS, ErrorCode, ProtocolVersion, PublicError, PublicRequest, PublicResponse,
+    RequestId, VisualObserveResult,
+};
 use domain::DomainError;
 use serde_json::Value;
 
@@ -15,6 +18,11 @@ pub(crate) const CALL_WAIT: std::time::Duration = std::time::Duration::from_secs
 pub enum ToolFailure {
     Refused(DomainError),
     Settled(PublicError),
+    /// The settled refusal of references to an earlier screen, with the screen as it is now.
+    ScreenMovedOn {
+        error: PublicError,
+        observation: Box<VisualObserveResult>,
+    },
 }
 
 impl From<DomainError> for ToolFailure {
@@ -76,70 +84,76 @@ where
         timestamp: ended_at,
         now_ms,
     };
-    let result: Result<Value, ToolFailure> = match request.payload {
-        contract::PublicPayload::TaskControl { call } => core
-            .handle_task_control(call, public_call.timestamp, now_ms)
-            .await
-            .and_then(|mut answer| {
-                if request.caller.is_none() {
-                    core.describe_tasks(&mut answer)?;
-                }
-                Ok(answer)
-            })
-            .map_err(ToolFailure::from),
-        // The static ToolCatalog is read-only and stays served behind the admission barrier.
-        contract::PublicPayload::Context {
-            call: contract::ContextCall::Catalog(input),
-        } => crate::context_catalog(&input)
-            .and_then(|result| {
-                serde_json::to_value(result).map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "catalog serialization failed")
-                })
-            })
-            .map_err(ToolFailure::from),
-        contract::PublicPayload::Filesystem { .. }
-        | contract::PublicPayload::Command { .. }
-        | contract::PublicPayload::Network { .. }
-        | contract::PublicPayload::Visual { .. }
-        | contract::PublicPayload::Android { .. }
-            if !business_admission_open =>
-        {
-            Err(DomainError::new(
-                ErrorCode::HostTransitionPending,
-                "Runtime maintenance is in progress",
-            )
-            .into())
-        }
-        contract::PublicPayload::Filesystem { call } => {
-            crate::handle_filesystem_public(core, public_call, call).await
-        }
-        contract::PublicPayload::Command { call } => {
-            crate::handle_command_public(core, public_call, call).await
-        }
-        contract::PublicPayload::Network { call } => {
-            crate::handle_network_public(core, public_call, call).await
-        }
-        contract::PublicPayload::Visual { call } => {
-            crate::handle_visual_public(core, public_call, call).await
-        }
-        contract::PublicPayload::Android { call } => {
-            crate::handle_android_public(core, public_call, call).await
-        }
-        // Read-only list/get stay available behind the business-admission barrier; the handler
-        // refuses definition mutations while it is closed (S-AUTH-001).
-        contract::PublicPayload::Automation { call } => {
-            let now = public_call.timestamp.clone();
-            crate::handle_automation_public(core, public_call, call, business_admission_open)
+    let work = async {
+        match request.payload {
+            contract::PublicPayload::TaskControl { call } => core
+                .handle_task_control(call, public_call.timestamp, now_ms)
                 .await
                 .and_then(|mut answer| {
                     if request.caller.is_none() {
-                        core.describe_automation(&mut answer, &now)?;
+                        core.describe_tasks(&mut answer)?;
                     }
                     Ok(answer)
                 })
-                .map_err(ToolFailure::from)
+                .map_err(ToolFailure::from),
+            // The static ToolCatalog is read-only and stays served behind the admission barrier.
+            contract::PublicPayload::Context {
+                call: contract::ContextCall::Catalog(input),
+            } => crate::context_catalog(&input)
+                .and_then(|result| {
+                    serde_json::to_value(result).map_err(|_| {
+                        DomainError::new(ErrorCode::InternalError, "catalog serialization failed")
+                    })
+                })
+                .map_err(ToolFailure::from),
+            contract::PublicPayload::Filesystem { .. }
+            | contract::PublicPayload::Command { .. }
+            | contract::PublicPayload::Network { .. }
+            | contract::PublicPayload::Visual { .. }
+            | contract::PublicPayload::Android { .. }
+                if !business_admission_open =>
+            {
+                Err(DomainError::new(
+                    ErrorCode::HostTransitionPending,
+                    "Runtime maintenance is in progress",
+                )
+                .into())
+            }
+            contract::PublicPayload::Filesystem { call } => {
+                crate::handle_filesystem_public(core, public_call, call).await
+            }
+            contract::PublicPayload::Command { call } => {
+                crate::handle_command_public(core, public_call, call).await
+            }
+            contract::PublicPayload::Network { call } => {
+                crate::handle_network_public(core, public_call, call).await
+            }
+            contract::PublicPayload::Visual { call } => {
+                crate::handle_visual_public(core, public_call, call).await
+            }
+            contract::PublicPayload::Android { call } => {
+                crate::handle_android_public(core, public_call, call).await
+            }
+            // Read-only list/get stay available behind the business-admission barrier; the handler
+            // refuses definition mutations while it is closed (S-AUTH-001).
+            contract::PublicPayload::Automation { call } => {
+                let now = public_call.timestamp.clone();
+                crate::handle_automation_public(core, public_call, call, business_admission_open)
+                    .await
+                    .and_then(|mut answer| {
+                        if request.caller.is_none() {
+                            core.describe_automation(&mut answer, &now)?;
+                        }
+                        Ok(answer)
+                    })
+                    .map_err(ToolFailure::from)
+            }
+            _ => dispatch_installed(request).await.map_err(ToolFailure::from),
         }
-        _ => dispatch_installed(request).await.map_err(ToolFailure::from),
+    };
+    let result: Result<Value, ToolFailure> = match &guarded {
+        Some(guarded) if business_admission_open => guarded.accompany(core, work).await,
+        _ => work.await,
     };
     if let Some(guarded) = guarded {
         guarded.settle(core, &result);
@@ -154,6 +168,12 @@ fn failed(request_id: RequestId, failure: ToolFailure, operation: &str) -> Publi
     match failure {
         ToolFailure::Refused(error) => domain_failure(request_id, &error, operation),
         ToolFailure::Settled(error) => PublicResponse::error(Some(request_id), error),
+        ToolFailure::ScreenMovedOn { error, observation } => PublicResponse::Error {
+            protocol_version: ProtocolVersion,
+            request_id: Some(request_id),
+            error,
+            observation: Some(observation),
+        },
     }
 }
 

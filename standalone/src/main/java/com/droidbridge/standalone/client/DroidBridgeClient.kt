@@ -12,6 +12,7 @@ import com.droidbridge.standalone.runtimehost.IRuntimeEventCallback
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RefreshCoordinator
 import com.droidbridge.ui.client.RuntimeConnection
+import com.droidbridge.ui.client.connected
 import com.droidbridge.ui.client.resolveContextRefresh
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -41,8 +42,7 @@ class DroidBridgeClient(
     private val refresh = RefreshCoordinator()
     private val pendingRequests = ConcurrentHashMap<String, CancellableContinuation<ByteArray>>()
     private val mutableState = MutableStateFlow<ClientState>(ClientState.Disconnected)
-    @Volatile
-    private var runtime: IDroidBridgeRuntime? = null
+    private val runtime = MutableStateFlow<IDroidBridgeRuntime?>(null)
     private var bound = false
 
     /** Who bound it last. An Activity can be cleared after the next one has started. */
@@ -77,7 +77,7 @@ class DroidBridgeClient(
     fun unbind(by: Any = this) {
         if (holder !== by) return
         holder = null
-        val subscribedRuntime = runtime
+        val subscribedRuntime = runtime.value
         val subscribedCallback = subscription
         if (subscribedRuntime != null && subscribedCallback != null) {
             runCatching { subscribedRuntime.unsubscribe(subscribedCallback) }
@@ -85,7 +85,7 @@ class DroidBridgeClient(
         if (bound) connection?.let { applicationContext.unbindService(it) }
         bound = false
         connection = null
-        runtime = null
+        runtime.value = null
         subscription = null
         tokenCounter.incrementAndGet()
         cancelPendingCallbacks()
@@ -94,14 +94,14 @@ class DroidBridgeClient(
     }
 
     override fun recheck() {
-        runtime?.let { service ->
+        runtime.value?.let { service ->
             runCatching { service.requestCapabilityRecheck() }
             requestRefresh(tokenCounter.get())
         } ?: connect()
     }
 
     suspend fun requestShizukuAuthorization(): Boolean {
-        val service = runtime ?: run { connect(); return false }
+        val service = runtime.value ?: run { connect(); return false }
         val requested = withContext(Dispatchers.IO) {
             runCatching { service.requestShizukuAuthorization() }.getOrDefault(false)
         }
@@ -123,7 +123,7 @@ class DroidBridgeClient(
     }
 
     override suspend fun submit(envelope: ByteArray): ByteArray {
-        val service = runtime ?: error("Runtime unavailable")
+        val service = runtime.connected(mutableState)
         val token = tokenCounter.get()
         val requestId = JSONObject(envelope.toString(Charsets.UTF_8)).getString("request_id")
         return suspendCancellableCoroutine { continuation ->
@@ -165,7 +165,7 @@ class DroidBridgeClient(
     override suspend fun resetRuntimeData(): String = serviceCall(IDroidBridgeRuntime::resetRuntimeData)
 
     override suspend fun strandedExecutions(): Int {
-        val service = runtime ?: error("Runtime unavailable")
+        val service = runtime.connected(mutableState)
         return withContext(Dispatchers.IO) { service.strandedExecutions }
     }
 
@@ -186,19 +186,20 @@ class DroidBridgeClient(
     suspend fun setKeepAliveEnabled(enabled: Boolean): Boolean = runtimeCall { it.setKeepAliveEnabled(enabled) }
 
     private suspend fun <T> runtimeCall(call: (IDroidBridgeRuntime) -> T): T {
-        val service = runtime ?: error("Runtime unavailable")
+        val service = runtime.connected(mutableState)
         return withContext(Dispatchers.IO) { call(service) }
     }
 
     private suspend fun serviceCall(call: (IDroidBridgeRuntime) -> String): String {
-        val service = runtime ?: error("Runtime unavailable")
+        val service = runtime.connected(mutableState)
         return withContext(Dispatchers.IO) { call(service) }
     }
 
     private fun connection(token: Long) = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             if (token != tokenCounter.get()) return
-            runtime = IDroidBridgeRuntime.Stub.asInterface(binder)
+            val service = IDroidBridgeRuntime.Stub.asInterface(binder)
+            runtime.value = service
             val eventCallback = object : IRuntimeEventCallback.Stub() {
                 override fun onEvent(projection: String?) {
                     if (token == tokenCounter.get() && projection == CONTEXT_PROJECTION) {
@@ -209,7 +210,7 @@ class DroidBridgeClient(
             subscription = eventCallback
             // A Runtime that dies between binding and this call is reported by the disconnect
             // callback that follows; failing here would take the UI process down with it.
-            if (runCatching { runtime?.subscribe(eventCallback) }.isFailure) return
+            if (runCatching { service.subscribe(eventCallback) }.isFailure) return
             requestRefresh(token)
         }
 
@@ -220,7 +221,7 @@ class DroidBridgeClient(
 
     private fun temporarilyDisconnected(token: Long) {
         if (token != tokenCounter.get()) return
-        runtime = null
+        runtime.value = null
         subscription = null
         cancelPendingCallbacks()
         refresh.disconnected()
@@ -233,7 +234,7 @@ class DroidBridgeClient(
         if (bound) connection?.let { current -> runCatching { applicationContext.unbindService(current) } }
         bound = false
         connection = null
-        runtime = null
+        runtime.value = null
         subscription = null
         tokenCounter.incrementAndGet()
         cancelPendingCallbacks()

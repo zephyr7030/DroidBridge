@@ -9,7 +9,7 @@ use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
 use runtime::{
     ActivityShown, AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
-    AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LauncherNames,
+    AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LauncherFacts,
     LocalExecutionClaim, PrivilegedPackageRecord, ProviderToken,
 };
 use serde_json::{Value, json};
@@ -547,13 +547,13 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         runtime::canonical_inventory(records).map_err(clean)
     }
 
-    fn launcher_names(
+    fn launcher_facts(
         &self,
         execution: &AdmittedExecution,
         claim: &LocalExecutionClaim,
-    ) -> Result<LauncherNames, ExecutionFailure> {
-        let answer = self.ask_frontend(execution, "launcher_names", None, claim)?;
-        runtime::decode_launcher_names(answer.as_bytes()).map_err(clean)
+    ) -> Result<LauncherFacts, ExecutionFailure> {
+        let answer = self.ask_frontend(execution, "launcher_facts", None, claim)?;
+        runtime::decode_launcher_facts(answer.as_bytes()).map_err(clean)
     }
 
     fn install(

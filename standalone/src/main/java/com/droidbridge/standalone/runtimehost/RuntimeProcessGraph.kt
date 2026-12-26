@@ -225,7 +225,7 @@ private class RoutedAndroidExecution(
             AndroidPrimitive.ClipboardWrite,
             AndroidPrimitive.ClipboardClear,
             AndroidPrimitive.NotificationPost,
-            AndroidPrimitive.LauncherNames,
+            AndroidPrimitive.LauncherFacts,
             AndroidPrimitive.BatteryStatus,
             -> motherTool.execute(request)
             AndroidPrimitive.AppProcessStart,

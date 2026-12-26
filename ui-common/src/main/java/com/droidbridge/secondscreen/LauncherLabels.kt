@@ -11,6 +11,7 @@ import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
@@ -38,7 +39,7 @@ class LauncherLabels(private val context: Context, private val packageManager: P
         return translated ?: icon.loadLabel(packageManager).toString()
     }
 
-    /** The names of every launchable package, the one the phone shows first. */
+    /** The names of every launchable package, the one the phone shows first, and its version. */
     fun facts(): JsonObject {
         val languages = languages()
         val names = sortedMapOf<String, LinkedHashSet<String>>()
@@ -49,6 +50,11 @@ class LauncherLabels(private val context: Context, private val packageManager: P
             putJsonObject("names") {
                 names.forEach { (packageName, labels) ->
                     putJsonArray(packageName) { labels.filter(String::isNotEmpty).forEach(::add) }
+                }
+            }
+            putJsonObject("versions") {
+                for (app in packageManager.getInstalledPackages(0)) {
+                    if (app.packageName in names) app.versionName?.let { put(app.packageName, it) }
                 }
             }
         }

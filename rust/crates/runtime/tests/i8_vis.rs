@@ -161,6 +161,7 @@ struct PortState {
     controls_unread: Option<bool>,
     second_screen_refusal: Option<&'static str>,
     second_screen_lent: bool,
+    second_screen_taken: bool,
     /// The user pressed Stop, and nobody has taken note yet.
     second_screen_stopped: bool,
     /// The user has the app and cannot see the small window.
@@ -192,6 +193,7 @@ impl Default for FixtureVisualPort {
                 controls_unread: None,
                 second_screen_refusal: None,
                 second_screen_lent: false,
+                second_screen_taken: false,
                 second_screen_stopped: false,
                 second_screen_unseen: false,
                 second_screen_sight: None,
@@ -459,6 +461,17 @@ impl VisualPrimitivePort for FixtureVisualPort {
         }
         if state.second_screen_stopped {
             facts = serde_json::json!({"open": false, "stopped_by_user": true});
+        }
+        if state.second_screen_taken {
+            facts = serde_json::json!({
+                "open": false, "taken_by_user": true, "main_screen_app": state.second_screen_app,
+            });
+            if !matches!(
+                step.request,
+                runtime::SecondScreenRequest::Status | runtime::SecondScreenRequest::Close
+            ) {
+                facts["refused"] = "TAKEN_BY_USER".into();
+            }
         }
         if let Some((window, notice)) = state.second_screen_sight {
             facts["window_shown"] = window.into();
@@ -1856,6 +1869,33 @@ async fn i8_vis_a_suspended_accessibility_service_is_waited_for_and_then_named()
 }
 
 #[tokio::test]
+async fn i8_vis_a_stop_reaches_a_call_that_still_waits_for_the_screen_reader() {
+    let ready = capability(CapabilityState::Unavailable, CapabilityState::Available);
+    let mut suspended = capability(CapabilityState::Unavailable, CapabilityState::Unavailable);
+    suspended.grants.visual_accessibility.reason = Some("SERVICE_SUSPENDED".to_owned());
+    let capabilities = FakeCapabilities::new(ready.clone());
+    let (core, primitive) = core_on(capabilities.clone());
+    let mut observe = second_screen_observe();
+    observe["input"]["screen"] = "main".into();
+    let observed = submit_as(&core, Some("a"), 953, observe, NOW_MS).await;
+    let tap = interact(serde_json::json!({
+        "operation": "tap", "target": "coordinate", "x": 110, "y": 210,
+        "observation_id": observed["result"]["observation_id"]
+    }));
+    capabilities.set(suspended);
+    let (stopped, ()) = tokio::join!(submit_as(&core, Some("a"), 954, tap, NOW_MS + 1), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        runtime::stop_main_screen_agent(&core, NOW_MS + 2).unwrap();
+        capabilities.set(ready);
+    });
+    assert_eq!(
+        stopped["error"]["details"]["reason"], "stopped by the user on the phone",
+        "{stopped}"
+    );
+    assert!(primitive.interactions().is_empty());
+}
+
+#[tokio::test]
 async fn i8_vis_second_screen_input_is_refused_when_its_target_or_app_changed() {
     let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
     let observed = submit(&core, 310, second_screen_observe(), NOW_MS).await;
@@ -1899,6 +1939,98 @@ async fn i8_vis_second_screen_input_is_refused_when_its_target_or_app_changed() 
                 runtime::SecondScreenRequest::Observe { .. } | runtime::SecondScreenRequest::Status
             ))
     );
+}
+
+#[tokio::test]
+async fn i8_vis_a_refusal_because_the_screen_changed_brings_the_screen_as_it_is() {
+    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let observed = submit(&core, 320, second_screen_observe(), NOW_MS).await;
+    let tap = |node_ref: &serde_json::Value, observe: bool| {
+        interact(serde_json::json!({
+            "operation":"tap","target":"node","node_ref":node_ref,"observe":observe
+        }))
+    };
+    let seen = &observed["result"]["nodes"][0]["node_ref"];
+    primitive.show_text(Some("Pay"));
+
+    let refused = submit(&core, 321, tap(seen, true), NOW_MS + 1).await;
+    assert_eq!(refused["error"]["code"], "STALE_REFERENCE", "{refused}");
+    assert_eq!(refused["observation"]["screen"], "second", "{refused}");
+    let now = &refused["observation"]["nodes"][0];
+    assert_eq!(now["text"], "Pay", "{refused}");
+    let went_on = submit(&core, 322, tap(&now["node_ref"], true), NOW_MS + 2).await;
+    assert_eq!(went_on["outcome"], "success", "{went_on}");
+
+    let steps = serde_json::json!({"tool":"visual","action":"sequence","input":{
+        "steps":[{"operation":"tap","target":"node","node_ref":seen}],"observe":true}});
+    let refused = submit(&core, 323, steps, NOW_MS + 3).await;
+    assert_eq!(refused["error"]["code"], "STALE_REFERENCE", "{refused}");
+    assert_eq!(refused["observation"]["screen"], "second", "{refused}");
+
+    let not_asked = submit(&core, 324, tap(seen, false), NOW_MS + 4).await;
+    assert_eq!(not_asked["error"]["code"], "STALE_REFERENCE", "{not_asked}");
+    assert!(not_asked.get("observation").is_none(), "{not_asked}");
+}
+
+#[tokio::test]
+async fn i8_vis_a_refusal_stands_when_the_screen_cannot_be_shown_or_did_not_change() {
+    let (core, primitive) = core(CapabilityState::Unavailable, CapabilityState::Available);
+    let observed = submit(&core, 330, observe_payload(), NOW_MS).await;
+    let tap = interact(serde_json::json!({
+        "operation":"tap","target":"node","observe":true,
+        "node_ref":observed["result"]["nodes"][0]["node_ref"]
+    }));
+    primitive.fail_scene_proof();
+    let refused = submit(&core, 331, tap.clone(), NOW_MS + 1).await;
+    assert_eq!(refused["error"]["code"], "STALE_REFERENCE", "{refused}");
+    assert_eq!(refused["observation"]["screen"], "main", "{refused}");
+
+    let ended = interact(serde_json::json!({
+        "operation":"key","key_code":4,"observe":true,
+        "lease_id":"88000000-0000-4000-8000-0000000000aa"
+    }));
+    let ended = submit(&core, 332, ended, NOW_MS + 2).await;
+    assert_eq!(ended["error"]["code"], "STALE_REFERENCE", "{ended}");
+    assert!(ended.get("observation").is_none(), "{ended}");
+
+    // The display changes while it is read, so the look itself fails.
+    primitive.state.lock().unwrap().part_display_generation += 1;
+    let unseen = submit(&core, 333, tap, NOW_MS + 3).await;
+    assert_eq!(unseen["error"]["code"], "STALE_REFERENCE", "{unseen}");
+    assert!(unseen.get("observation").is_none(), "{unseen}");
+}
+
+#[tokio::test]
+async fn i8_vis_an_app_the_user_took_is_left_to_them() {
+    let (available, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let call = |input: serde_json::Value| serde_json::json!({"tool":"visual","action":"second_screen","input":input});
+    primitive.state.lock().unwrap().second_screen_taken = true;
+    let looked = submit(&available, 360, second_screen_observe(), NOW_MS).await;
+    assert_eq!(
+        looked["error"]["details"]["reason"], "the user took the app to the main screen",
+        "{looked}"
+    );
+    // Asking about it answers at once: there is no Done to wait for.
+    let waited = submit(
+        &available,
+        361,
+        call(serde_json::json!({"operation":"wait"})),
+        NOW_MS + 1,
+    )
+    .await;
+    assert_eq!(waited["result"]["open"], false, "{waited}");
+    assert_eq!(waited["result"]["handoff"], "kept", "{waited}");
+    assert_eq!(waited["result"]["main_screen_app"], "com.example.food");
+    let next = waited["result"]["next"].as_str().unwrap();
+    assert!(next.contains("Leave that app to them"), "{waited}");
+    let closed = submit(
+        &available,
+        362,
+        call(serde_json::json!({"operation":"close"})),
+        NOW_MS + 2,
+    )
+    .await;
+    assert_eq!(closed["result"]["handoff"], "kept", "{closed}");
 }
 
 #[tokio::test]
@@ -2090,8 +2222,8 @@ async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
     assert_eq!(other["outcome"], "success", "{other}");
     let app = submit(&core, 507, tasks(), NOW_MS + 507).await;
     assert_eq!(app["outcome"], "success", "{app}");
-    // The turn has ended: the same agent works again without anything done on the phone.
-    let later = NOW_MS + 40_000;
+    // It has been told: the same agent works again without anything done on the phone.
+    let later = NOW_MS + 4_000;
     let again = submit_as(&core, Some("a"), 508, open(), later).await;
     assert_eq!(again["outcome"], "success", "{again}");
 
@@ -2101,20 +2233,6 @@ async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
     assert_eq!(reason(&seen), STOPPED, "{seen}");
     let next = submit_as(&core, Some("a"), 510, tasks(), later + 2).await;
     assert_eq!(reason(&next), STOPPED, "{next}");
-
-    // One pressed after the agent's turn does not reach the next one.
-    let new_turn = later + 60_000;
-    submit_as(&core, Some("a"), 511, open(), new_turn).await;
-    stop();
-    let fresh = submit_as(
-        &core,
-        Some("a"),
-        512,
-        second_screen_observe(),
-        new_turn + 600_000,
-    )
-    .await;
-    assert_eq!(fresh["outcome"], "success", "{fresh}");
 }
 
 #[tokio::test]
@@ -2138,18 +2256,13 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
     let tasks = || serde_json::json!({"tool":"task_control","action":"list","input":{}});
     let reason = |answer: &serde_json::Value| answer["error"]["details"]["reason"].clone();
 
-    // The App's own requests and work elsewhere put up nothing.
+    // The App's own requests, work elsewhere and a mere look put up nothing.
     submit(&core, 520, observe_payload(), NOW_MS).await;
     submit_as(&core, Some("a"), 521, tasks(), NOW_MS).await;
-    assert!(host.main_screen_notices().is_empty());
-
     let observed = submit_as(&core, Some("a"), 522, observe_payload(), NOW_MS + 1).await;
+    assert_eq!(observed["outcome"], "success", "{observed}");
     assert!(!primitives.state.lock().unwrap().window_aside);
-    let notices = host.main_screen_notices();
-    assert_eq!(notices.len(), 1, "{observed}");
-    let notice = notices[0].as_ref().expect("a way to stop it");
-    assert_eq!(notice.agent.as_deref(), Some("Gemini"));
-    assert!(!notice.renewal);
+    assert!(host.main_screen_notices().is_empty());
 
     // It reaches a sequence under way, and every tool after that.
     let tap = serde_json::json!({
@@ -2163,7 +2276,13 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
         submit(&core, 527, steps, NOW_MS + 2),
         async {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            runtime::stop_main_screen_agent(&core).unwrap();
+            // It is there while the first step is still under way.
+            let notices = host.main_screen_notices();
+            assert_eq!(notices.len(), 1);
+            let notice = notices[0].as_ref().expect("a way to stop it");
+            assert_eq!(notice.agent.as_deref(), Some("Gemini"));
+            assert!(!notice.renewal);
+            runtime::stop_main_screen_agent(&core, NOW_MS + 2).unwrap();
         }
     );
     assert_eq!(spared["result"]["delivered"], 3, "{spared}");
@@ -2178,7 +2297,7 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
     assert_eq!(other["outcome"], "success", "{other}");
     let later = submit_as(&core, Some("a"), 526, observe_payload(), NOW_MS + 60_000).await;
     assert_eq!(later["outcome"], "success", "{later}");
-    assert_eq!(host.main_screen_notices().len(), 2);
+    assert_eq!(host.main_screen_notices().len(), 1);
 }
 
 #[test]
@@ -2196,7 +2315,7 @@ fn i8_vis_stop_ends_a_gesture_that_is_under_way() {
     let stopped = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            runtime::stop_main_screen_agent(&core).unwrap();
+            runtime::stop_main_screen_agent(&core, NOW_MS + 2).unwrap();
         });
         runtime.block_on(submit_as(&core, Some("a"), 528, swipe, NOW_MS + 1))
     });

@@ -6,7 +6,7 @@ use crate::{
     PortFuture,
     activity_log::{self, ActivityLog, ActivityOutcome},
     command::new_uuid,
-    next_step::with_next_step,
+    next_step::{with_next_step, with_screen},
 };
 use base64::{
     Engine,
@@ -467,6 +467,11 @@ impl McpCaller {
         id: Cow::Borrowed("chatgpt_tunnel"),
         agent: Some(Cow::Borrowed("ChatGPT")),
     };
+
+    /// Whether [id] stands for a connection of its own, so that no remote client may go by it.
+    pub(crate) fn is_connection(id: &str) -> bool {
+        [Self::LOCAL.id, Self::CHATGPT_TUNNEL.id].contains(&Cow::Borrowed(id))
+    }
 }
 
 /// One HTTP response; a present body is always `application/json`.
@@ -1018,13 +1023,17 @@ impl<H: McpHost> McpFacade<H> {
                 }
             },
             Some("error") => match response.get("error") {
-                Some(error) => (
-                    with_next_step(
-                        self.with_refused_field(error.clone(), name, arguments),
-                        arguments,
-                    ),
-                    true,
-                ),
+                Some(error) => {
+                    let error = self.with_refused_field(error.clone(), name, arguments);
+                    let seen = response.get("observation").and_then(|seen| {
+                        serde_json::from_value::<contract::VisualObserveResult>(seen.clone()).ok()
+                    });
+                    let error = match seen {
+                        Some(seen) => with_screen(error, &seen),
+                        None => with_next_step(error, arguments),
+                    };
+                    (error, true)
+                }
                 None => {
                     return self.call_failure(
                         id,

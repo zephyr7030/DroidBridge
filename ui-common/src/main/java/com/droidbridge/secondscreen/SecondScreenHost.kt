@@ -40,6 +40,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /** The step was not carried out; [reason] is the token the Runtime turns into guidance for the agent. */
@@ -86,6 +87,20 @@ object SecondScreenPolicy {
      */
     fun expired(idleMs: Long, unusedMs: Long): Boolean = idleMs >= IDLE_LIMIT_MS || unusedMs >= UNUSED_LIMIT_MS
 
+    /**
+     * Whether a stop pressed [sinceMs] ago still ends the turn of the agent that calls now. The
+     * Runtime keeps the same time for the stop on the main screen (`user_stop.rs`).
+     */
+    fun stopStands(sinceMs: Long): Boolean = sinceMs < STOP_LIMIT_MS
+
+    /**
+     * Whether the user's window goes for now, [sinceMs] after the agent's last step. The sign on the
+     * main screen goes as soon (`user_stop.rs`).
+     */
+    fun rests(sinceMs: Long): Boolean = sinceMs >= REST_MS
+
+    private const val REST_MS = 10_000L
+    private const val STOP_LIMIT_MS = 30_000L
     private const val IDLE_LIMIT_MS = 2 * 60 * 1_000L
     private const val UNUSED_LIMIT_MS = 30 * 60 * 1_000L
 }
@@ -130,11 +145,14 @@ class SecondScreenHost(base: Context) {
         /** Tasks opened here. One the user was lent in between still closes with this screen. */
         val opened = mutableSetOf<Int>()
 
-        /** Set while the user has the app on the main screen; it comes back when they are done. */
+        /** Set while the user has the app an agent handed them; it comes back when they are done. */
         var lent: Lent? = null
 
         /** How many times an agent has opened an app here: what follows from one belongs to it. */
         var openings = 0L
+
+        /** The task that was in front here last. */
+        var front: Int? = null
 
         /** The user gave the app back, and no agent has used it since. */
         var returned = false
@@ -201,8 +219,11 @@ class SecondScreenHost(base: Context) {
     /** Set before the lock is taken, so a step in progress gives way to the user at once. */
     @Volatile
     private var stopping = false
-    private var stoppedByUser = false
+    private var stoppedAt: Long? = null
     private var finishedByUser = false
+
+    /** The app the user kept by moving it to the main screen themselves, and when. */
+    private var taken: Pair<String, Long>? = null
 
     /** Who took the latest step, when their approval has a name. */
     private var agent: String? = null
@@ -218,34 +239,56 @@ class SecondScreenHost(base: Context) {
         return synchronized(this) {
             if (operation == "stop") stopping = false
             if (displayFlags == null) return@synchronized facts { put("refused", "NOT_SUPPORTED") }
-            if (operation !in UNSTOPPED_OPERATIONS && (stopping || stoppedByUser && session != null)) {
+            if (operation !in UNSTOPPED_OPERATIONS && (stopping || stoppedAt != null && session != null)) {
                 return@synchronized facts { put("refused", STOPPED_BY_USER) }
             }
             if (operation != "status") {
                 lastUseAt = SystemClock.elapsedRealtime()
                 idleSince = lastUseAt
             }
+            val before = agent
             if (operation != "status" && operation !in WINDOW_OPERATIONS) {
                 session?.returned = false
                 agent = request["agent"]?.jsonPrimitive?.contentOrNull
             }
-            session?.let(::settle)
+            // A stop is for the agent, whatever the user has done with its app.
+            if (operation != "stop") session?.let(::settle)
             try {
                 perform(operation, request)
             } catch (error: ScreenRefusal) {
+                // One that was refused has done nothing here, so the other is still at work.
+                agent = before
                 facts { put("refused", error.reason) }
             } finally {
                 session?.let(::settle)
+                // The time counts from the end of a step, which can be long.
+                if (operation != "status") {
+                    lastUseAt = SystemClock.elapsedRealtime()
+                    idleSince = lastUseAt
+                }
             }
         }
     }
 
     private fun perform(operation: String, request: JsonObject): SecondScreenReply = when (operation) {
         "open" -> open(request.string("package_name"), request.boolean("borrow"))
-        "status" -> facts {}
+        "status" -> facts {
+            val current = session
+            if (current != null && userTurn(current) == null &&
+                SecondScreenPolicy.rests(SystemClock.elapsedRealtime() - lastUseAt)
+            ) {
+                put("resting", true)
+            }
+        }
         "hand_over" -> handOver(request.string("then"), request["message"]?.jsonPrimitive?.contentOrNull)
         "take" -> {
-            lend(requireSession(), message = null, closes = false)
+            val current = requireSession()
+            // One the agent has handed over meanwhile comes with a request, which stands.
+            if (userTurn(current) == null) {
+                // The app the user pressed under, whatever an agent has opened over it since.
+                val seen = request["task_id"]?.jsonPrimitive?.longOrNull
+                keep(lend(current, message = null, closes = false, seen).app)
+            }
             facts {}
         }
         "done" -> {
@@ -259,16 +302,17 @@ class SecondScreenHost(base: Context) {
             facts {}
         }
         "close" -> {
-            val left = session?.let(::takenByUser)
+            val left = session?.let(::takenByUser)?.app ?: takenApp()
             close()
-            stoppedByUser = false
+            stoppedAt = null
             finishedByUser = false
-            facts { left?.let { put("main_screen_app", it.app) } }
+            taken = null
+            facts { left?.let { put("main_screen_app", it) } }
         }
         "stop" -> {
             if (session != null) {
                 // First, so that a screen that cannot close yet is no longer the agent's either.
-                stoppedByUser = true
+                stoppedAt = SystemClock.elapsedRealtime()
                 finishedByUser = false
                 close()
             }
@@ -276,8 +320,8 @@ class SecondScreenHost(base: Context) {
         }
         "take_stop" -> {
             // A screen that could not close when the user stopped it goes first.
-            if (stoppedByUser) close()
-            stoppedByUser = false
+            if (stoppedAt != null) close()
+            stoppedAt = null
             facts {}
         }
         "observe" -> observe(
@@ -334,8 +378,9 @@ class SecondScreenHost(base: Context) {
             is SecondScreenPolicy.Opening.Refuse -> throw ScreenRefusal(opening.reason)
             is SecondScreenPolicy.Opening.Allow -> start(packageName, launcher.flattenToString(), handedOver)
         }
-        stoppedByUser = false
+        stoppedAt = null
         finishedByUser = false
+        taken = null
         return facts {}
     }
 
@@ -440,12 +485,12 @@ class SecondScreenHost(base: Context) {
     }
 
     /** Puts the app in front of the user; one they already have is only given the new [message]. */
-    private fun lend(current: Session, message: String?, closes: Boolean): Lent {
+    private fun lend(current: Session, message: String?, closes: Boolean, taskId: Long? = null): Lent {
         userTurn(current)?.let { taken ->
             return Lent(taken.taskId, taken.app, taken.packageNames, message ?: taken.message, closes)
                 .also { current.lent = it }
         }
-        val task = top(current) ?: throw ScreenRefusal("NO_APP")
+        val task = top(current, taskId) ?: throw ScreenRefusal("NO_APP")
         transfer(task.id, Display.DEFAULT_DISPLAY)
         current.borrowed -= task.id
         return Lent(task.id, task.app, task.packageNames, message, closes).also { current.lent = it }
@@ -461,12 +506,40 @@ class SecondScreenHost(base: Context) {
         current.returned = true
     }
 
+    /** A screen that the stop could not close yet is no longer the agent's, however long ago that was. */
+    private fun stoppedByUser(): Boolean =
+        stoppedAt?.let { session != null || SecondScreenPolicy.stopStands(SystemClock.elapsedRealtime() - it) } == true
+
+    /** The user moved [app] to the main screen unasked, so it is theirs and nothing brings it back. */
+    private fun keep(app: String) {
+        taken = app to SystemClock.elapsedRealtime()
+        try {
+            close()
+        } finally {
+            // A screen that could not close yet has no request for the user either.
+            session?.lent = null
+        }
+    }
+
+    /** It is told for as long as an unused second screen would have stayed: to the agent it was taken from. */
+    private fun takenApp(): String? = taken
+        ?.takeUnless { (_, at) -> SecondScreenPolicy.expired(SystemClock.elapsedRealtime() - at, unusedMs = 0) }
+        ?.first
+
     /**
      * While the user has the app, the second screen is off: another app left there would act on
      * their screen as well, as Settings does by hiding every floating window, Done button included.
      */
-    private fun settle(current: Session) =
-        darken(current, current.lent != null && takenByUser(current) != null)
+    private fun settle(current: Session) {
+        val front = top(current)?.id
+        if (current.lent == null) {
+            // The user opened it from their launcher. One that lay below the app in front is only back with
+            // them, and work goes on here.
+            takenByUser(current)?.takeIf { front == null || it.taskId == current.front }?.let { return keep(it.app) }
+        }
+        front?.let { current.front = it }
+        darken(current, userTurn(current) != null)
+    }
 
     private fun darken(current: Session, dark: Boolean) {
         if (current.dark == dark) return
@@ -475,15 +548,15 @@ class SecondScreenHost(base: Context) {
         if (!dark) await(WAKE_TIMEOUT_MS) { current.display.display.state == Display.STATE_ON }
     }
 
-    /** What the user has, while it is for them to act; another app may still lie on the second screen. */
-    private fun userTurn(current: Session): Lent? =
-        if (current.lent != null || top(current) == null) takenByUser(current) else null
+    /** What an agent handed to the user, while they have it; another app may still lie on the second screen. */
+    private fun userTurn(current: Session): Lent? = current.lent?.let { takenByUser(current) }
 
     /** The app the user has: handed to them, or one they took by opening it from their launcher. */
     private fun takenByUser(current: Session): Lent? {
         val onMain = runningTasks().filter { taskField("displayId", it) == Display.DEFAULT_DISPLAY }
         current.lent?.let { lent -> return lent.takeIf { onMain.any { it.taskId == lent.taskId } } }
-        return onMain.firstOrNull { it.taskId in current.opened || it.taskId in current.borrowed }
+        val taken = onMain.filter { it.taskId in current.opened || it.taskId in current.borrowed }
+        return (taken.firstOrNull { it.taskId == current.front } ?: taken.firstOrNull())
             ?.let(::frontTask)
             ?.let { Lent(it.id, it.app, it.packageNames, message = null, closes = false) }
     }
@@ -658,7 +731,13 @@ class SecondScreenHost(base: Context) {
     }
 
     private fun requireSession(): Session = session
-        ?: throw ScreenRefusal(if (stoppedByUser) STOPPED_BY_USER else "NOT_OPEN")
+        ?: throw ScreenRefusal(
+            when {
+                stoppedByUser() -> STOPPED_BY_USER
+                takenApp() != null -> "TAKEN_BY_USER"
+                else -> "NOT_OPEN"
+            },
+        )
 
     /** A dark second screen still answers "delivered" to input that went nowhere, so it is checked first. */
     private fun requireReady(): Session = requireSession().also {
@@ -675,8 +754,10 @@ class SecondScreenHost(base: Context) {
     /** [app] is the name the task opens by; the page in front may belong to another package. */
     private class FrontTask(val id: Int, val app: String, val packageNames: Set<String>, val activity: String?)
 
-    private fun top(current: Session): FrontTask? =
-        runningTasks().firstOrNull { taskField("displayId", it) == current.displayId }?.let(::frontTask)
+    /** The app in front there, or the one of [taskId]. */
+    private fun top(current: Session, taskId: Long? = null): FrontTask? = runningTasks()
+        .firstOrNull { taskField("displayId", it) == current.displayId && (taskId == null || it.taskId.toLong() == taskId) }
+        ?.let(::frontTask)
 
     private fun frontTask(task: ActivityManager.RunningTaskInfo): FrontTask? {
         val names = packageNames(task).ifEmpty { return null }
@@ -765,11 +846,15 @@ class SecondScreenHost(base: Context) {
         put("answer", ++answers)
         put("open", current != null)
         if (current == null) {
-            put("stopped_by_user", stoppedByUser)
+            put("stopped_by_user", stoppedByUser())
             put("finished_by_user", finishedByUser)
+            takenApp()?.let {
+                put("taken_by_user", true)
+                put("main_screen_app", it)
+            }
             return
         }
-        put("stopped_by_user", stoppedByUser)
+        put("stopped_by_user", stoppedByUser())
         put("generation", current.generation)
         put("openings", current.openings)
         put("display", buildJsonObject {
@@ -784,6 +869,7 @@ class SecondScreenHost(base: Context) {
         if (lent != null) {
             put("waiting", true)
             put("closes", lent.closes)
+            put("borrowed", lent.taskId !in current.opened)
             put("main_screen_app", lent.app)
             lent.message?.let { put("message", it) }
             return

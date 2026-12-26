@@ -191,13 +191,13 @@ pub trait AndroidPrimitivePort: Send + Sync {
         claim: &LocalExecutionClaim,
     ) -> Result<Vec<PrivilegedPackageRecord>, ExecutionFailure>;
 
-    /// The names of every app with a launcher icon, by package: in the phone's language, and in
-    /// English where that differs.
-    fn launcher_names(
+    /// The version and the names of every app with a launcher icon, by package: in the phone's
+    /// language, and in English where that differs.
+    fn launcher_facts(
         &self,
         execution: &AdmittedExecution,
         claim: &LocalExecutionClaim,
-    ) -> Result<LauncherNames, ExecutionFailure>;
+    ) -> Result<LauncherFacts, ExecutionFailure>;
 
     fn force_stop(
         &self,
@@ -284,7 +284,13 @@ pub trait AndroidPrimitivePort: Send + Sync {
     ) -> Result<(), ExecutionFailure>;
 }
 
-pub type LauncherNames = BTreeMap<String, Vec<String>>;
+/// What the frontend App knows of the apps with an icon, by package name.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherFacts {
+    pub names: BTreeMap<String, Vec<String>>,
+    pub versions: BTreeMap<String, String>,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnavailableAndroidPrimitivePort;
@@ -316,11 +322,11 @@ impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
         unavailable_primitive()
     }
 
-    fn launcher_names(
+    fn launcher_facts(
         &self,
         _: &AdmittedExecution,
         _: &LocalExecutionClaim,
-    ) -> Result<LauncherNames, ExecutionFailure> {
+    ) -> Result<LauncherFacts, ExecutionFailure> {
         unavailable_primitive()
     }
 
@@ -1012,11 +1018,11 @@ fn execute_package<P: AndroidPrimitivePort>(
                     ));
                 }
             };
-            let names = primitives
-                .launcher_names(execution, claim)
+            let launcher = primitives
+                .launcher_facts(execution, claim)
                 .unwrap_or_default();
             Ok(AndroidPackageResult::Inspect {
-                package: named(package, &names),
+                package: with_launcher_facts(package, &launcher),
             })
         }
         AndroidPackageInput::List {
@@ -1031,15 +1037,16 @@ fn execute_package<P: AndroidPrimitivePort>(
                 primitives.package_inventory(execution, include_system, claim)?,
                 include_system,
             )?;
-            let names = primitives.launcher_names(execution, claim);
-            let names = match query {
+            let launcher = primitives.launcher_facts(execution, claim);
+            let launcher = match query {
                 // Without them, a name would seem to belong to no app.
-                Some(_) => names?,
-                None => names.unwrap_or_default(),
+                Some(_) => launcher?,
+                None => launcher.unwrap_or_default(),
             };
             let query = query.as_ref().map(|query| query.trim().to_lowercase());
             let has_name = |package_name: &str, query: &str| {
-                names
+                launcher
+                    .names
                     .get(package_name)
                     .into_iter()
                     .flatten()
@@ -1074,7 +1081,7 @@ fn execute_package<P: AndroidPrimitivePort>(
             let packages: Vec<PackageFact> = remaining
                 .into_iter()
                 .take(limit)
-                .map(|record| named(package_fact(record), &names))
+                .map(|record| with_launcher_facts(package_fact(record), &launcher))
                 .collect();
             let next_after_package = truncated
                 .then(|| packages.last().map(|fact| fact.package_name.clone()))
@@ -1114,12 +1121,12 @@ fn execute_package<P: AndroidPrimitivePort>(
                 .into_iter()
                 .filter(|record| !before.contains(record));
             let changed = changed.next().filter(|_| changed.next().is_none());
-            let names = primitives
-                .launcher_names(execution, claim)
+            let launcher = primitives
+                .launcher_facts(execution, claim)
                 .unwrap_or_default();
             Ok(AndroidPackageResult::Install {
                 installed: True,
-                package: changed.map(|record| named(package_fact(record), &names)),
+                package: changed.map(|record| with_launcher_facts(package_fact(record), &launcher)),
             })
         }
     }
@@ -1183,10 +1190,15 @@ fn validated_inventory(
     canonical_inventory(records).map_err(verified_failure)
 }
 
-fn named(mut fact: PackageFact, names: &LauncherNames) -> PackageFact {
-    fact.name = names
+fn with_launcher_facts(mut fact: PackageFact, launcher: &LauncherFacts) -> PackageFact {
+    fact.name = launcher
+        .names
         .get(&fact.package_name)
         .and_then(|names| names.first().cloned());
+    fact.version_name = fact
+        .version_name
+        .or_else(|| launcher.versions.get(&fact.package_name).cloned())
+        .filter(|name| name.len() <= VERSION_NAME_MAX_BYTES);
     fact
 }
 
@@ -1762,12 +1774,6 @@ struct PackageRecordWire {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LauncherNamesWire {
-    names: LauncherNames,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct InstallOutcomeWire {
     exit_code: Option<i32>,
     output: String,
@@ -2076,17 +2082,17 @@ pub fn bridge_shizuku_package_inventory<D: AndroidExecutionDispatch + ?Sized>(
 }
 
 /// Decodes what the frontend App answers in either edition.
-pub fn decode_launcher_names(bytes: &[u8]) -> Result<LauncherNames, DomainError> {
-    bridge_decode::<LauncherNamesWire>(bytes).map(|wire| wire.names)
+pub fn decode_launcher_facts(bytes: &[u8]) -> Result<LauncherFacts, DomainError> {
+    bridge_decode(bytes)
 }
 
-pub fn bridge_launcher_names<D: AndroidExecutionDispatch + ?Sized>(
+pub fn bridge_launcher_facts<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,
     execution: &AdmittedExecution,
-) -> Result<LauncherNames, DomainError> {
-    decode_launcher_names(&bridge_call(
+) -> Result<LauncherFacts, DomainError> {
+    decode_launcher_facts(&bridge_call(
         dispatch,
-        "LauncherNames",
+        "LauncherFacts",
         serde_json::json!({}),
         execution,
     )?)
@@ -2121,11 +2127,10 @@ const NOTIFICATIONS_NOT_ALLOWED: AdvisedReason = AdvisedReason {
     guidance: "The user does not let DroidBridge show notifications, so nothing was shown. Tell them here instead, or ask them to allow DroidBridge's notifications in Android settings.",
 };
 
-/// Hands an APK to Android's installer through a pipe: the system may open neither a file in shared
-/// storage nor one passed on to it. `$1` is the path.
-pub const APK_INSTALL_SCRIPT: &str = "[ -f \"$1\" ] || exit 44; [ -r \"$1\" ] || exit 45; \
-    cat \"$1\" | /system/bin/cmd package install -r --user 0 -S \"$(stat -L -c %s \"$1\")\"";
-pub const APK_INSTALL_TIMEOUT_MS: u64 = 120_000;
+/// Installs the APK or the archive of split APKs at `$1`. The App edition's Shizuku service runs the
+/// same file.
+pub const APK_INSTALL_SCRIPT: &str = include_str!("../resources/droidbridge/install.sh");
+pub const APK_INSTALL_TIMEOUT_MS: u64 = 300_000;
 
 /// What became of [`APK_INSTALL_SCRIPT`]. Android names its reason, such as
 /// `INSTALL_FAILED_VERSION_DOWNGRADE`, which is passed on.
@@ -2137,6 +2142,7 @@ pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), Domai
             ErrorCode::PermissionDenied,
             "this APK cannot be read",
         )),
+        Some(47) => Err(DomainError::new(ErrorCode::IoError, NO_DATA_FILES.reason)),
         _ => Err(output
             .split(|character: char| !(character.is_ascii_uppercase() || character == '_'))
             .find(|word| word.starts_with("INSTALL_"))
@@ -2152,15 +2158,24 @@ pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), Domai
 
 const NO_APK: AdvisedReason = AdvisedReason {
     reason: "no file at this path on the phone",
-    guidance: "No file is at this path on the phone. Give the absolute path of the APK, for example the one filesystem download returned.",
+    guidance: "No file is at this path on the phone. Give the absolute path of the file, for example the one filesystem download returned.",
 };
 const APK_REFUSED: AdvisedReason = AdvisedReason {
     reason: "Android refused to install this APK",
-    guidance: "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is not a complete APK. INSTALL_FAILED_MISSING_SPLIT: it is one part of an app that comes in several files.",
+    guidance: "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is damaged or no APK. INSTALL_FAILED_MISSING_SPLIT or INSTALL_FAILED_INVALID_APK: parts of the app are missing, or belong to different apps; get the whole app as one .apk, .xapk or .apks. INSTALL_FAILED_NO_MATCHING_ABIS: the file is for another processor; get the one for this phone, on most phones arm64-v8a.",
+};
+const NO_DATA_FILES: AdvisedReason = AdvisedReason {
+    reason: "the app is installed, but not its data files",
+    guidance: "The app itself is installed. The data files (OBB) that came with it could not be copied to Android/obb, for example because the storage is full, so it may not start. Free some space and install the same file again.",
 };
 
 /// Every reason of this module that comes with advice.
-pub(crate) const ADVISED: &[AdvisedReason] = &[NO_APK, APK_REFUSED, NOTIFICATIONS_NOT_ALLOWED];
+pub(crate) const ADVISED: &[AdvisedReason] = &[
+    NO_APK,
+    APK_REFUSED,
+    NO_DATA_FILES,
+    NOTIFICATIONS_NOT_ALLOWED,
+];
 
 pub fn bridge_shizuku_install<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,

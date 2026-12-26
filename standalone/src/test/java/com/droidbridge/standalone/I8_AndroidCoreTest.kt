@@ -54,8 +54,8 @@ class I8_AndroidCoreTest {
             calls += "clipboard_clear"
         }
 
-        override fun launcherNames() =
-            Json.parseToJsonElement("""{"names":{"com.example.calc":["计算器","Calculator"]}}""").jsonObject
+        override fun launcherFacts() =
+            Json.parseToJsonElement("""{"names":{"com.example.calc":["计算器","Calculator"]},"versions":{"com.example.calc":"15.0.2"}}""").jsonObject
 
         var allowsNotifications = true
 
@@ -155,7 +155,8 @@ class I8_AndroidCoreTest {
         suspend fun answer(primitive: AndroidPrimitive, payload: String = "{}") =
             adapter.execute(request(primitive, payload)).payload.decodeToString()
         assertEquals(
-            """{"names":{"com.example.calc":["计算器","Calculator"]}}""", answer(AndroidPrimitive.LauncherNames),
+            """{"names":{"com.example.calc":["计算器","Calculator"]},"versions":{"com.example.calc":"15.0.2"}}""",
+            answer(AndroidPrimitive.LauncherFacts),
         )
         assertEquals("""{"percent":80,"charging":true}""", answer(AndroidPrimitive.BatteryStatus))
         val message = """{"title":"完成","text":"下载好了"}"""

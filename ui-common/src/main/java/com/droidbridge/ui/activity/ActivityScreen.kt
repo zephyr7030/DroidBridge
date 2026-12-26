@@ -6,13 +6,17 @@ import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.common.RowTone
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.unit.dp
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
@@ -36,18 +40,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.ui.R
-import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.rememberPageListState
 import com.droidbridge.ui.common.RouteContent
 import com.droidbridge.ui.common.RouteEmpty
 import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.common.RouteLoading
-import com.droidbridge.ui.common.answer
 import com.droidbridge.ui.common.readIfFree
 import com.droidbridge.ui.common.routeContent
 import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.activity.ActivityOutcome
-import com.droidbridge.ui.product.activity.ActivityReplies
+import com.droidbridge.ui.product.activity.ActivityFeed
+import com.droidbridge.ui.product.activity.ActivityFeedReader
+import com.droidbridge.ui.product.activity.FeedReading
+import com.droidbridge.ui.product.activity.FeedRow
+import com.droidbridge.ui.tasks.TaskRow
 import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.tasks.instant
 import com.droidbridge.ui.tasks.taskName
@@ -60,32 +67,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-data class ActivityUiState(val entries: List<ActivityEntry>? = null, val failed: Boolean = false)
+data class ActivityUiState(val feed: ActivityFeed? = null, val failed: Boolean = false)
 
-class ActivityViewModel(private val connection: RuntimeConnection) : ViewModel() {
+class ActivityViewModel(private val feed: ActivityFeedReader) : ViewModel() {
     private val requests = Mutex()
     private val mutableState = MutableStateFlow(ActivityUiState())
     val state: StateFlow<ActivityUiState> = mutableState.asStateFlow()
 
-    suspend fun poll() = requests.readIfFree { settle(answer { connection.activity() }) }
+    suspend fun poll() = requests.readIfFree { settle(feed.read()) }
 
-    fun refresh() = request { connection.activity() }
+    fun refresh() = request { feed.read() }
 
-    fun clear() = request { connection.clearActivity() }
+    fun clear() = request { feed.clear() }
 
-    private fun request(call: suspend () -> String) {
-        viewModelScope.launch { requests.withLock { settle(answer(call)) } }
+    private fun request(call: suspend () -> FeedReading) {
+        viewModelScope.launch { requests.withLock { settle(call()) } }
     }
 
-    private fun settle(reply: String?) {
-        val entries = reply?.let(ActivityReplies::entries)
-        mutableState.update { ActivityUiState(entries ?: it.entries, failed = entries == null) }
-    }
+    private fun settle(read: FeedReading) = mutableState.update { ActivityUiState(read.feed, read.failed) }
 }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
+fun ActivityRoute(viewModel: ActivityViewModel, openTask: (String) -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var clearing by rememberSaveable { mutableStateOf(false) }
     KeepCurrent { viewModel.poll() }
@@ -96,7 +100,8 @@ fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
                 title = { Text(stringResource(R.string.activity_title)) },
                 navigationIcon = { BackButton("route:Activity", back) },
                 actions = {
-                    if (!state.entries.isNullOrEmpty()) {
+                    // Running work stays listed, so without anything else there is nothing to clear.
+                    if (state.feed?.let { it.rows.size > it.activeCount } == true) {
                         IconButton(onClick = { clearing = true }, modifier = Modifier.testTag("activity:clear")) {
                             Icon(painterResource(R.drawable.ic_delete_sweep), stringResource(R.string.action_clear))
                         }
@@ -105,17 +110,17 @@ fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
             )
         },
     ) { padding ->
-        val entries = state.entries
+        val feed = state.feed
         Box(Modifier.fillMaxSize().padding(padding)) {
-            when (routeContent(entries != null, state.failed, entries?.isEmpty() == true)) {
+            when (routeContent(feed != null, state.failed, feed?.rows?.isEmpty() == true)) {
                 RouteContent.Error -> RouteError("activity", viewModel::refresh)
                 RouteContent.Loading -> RouteLoading("activity")
                 RouteContent.Empty -> RouteEmpty("activity", R.drawable.ic_history, R.string.activity_empty)
-                RouteContent.Content -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+                RouteContent.Content -> LazyColumn(Modifier.fillMaxSize(), rememberPageListState(), contentPadding = PaddingValues(16.dp)) {
+                    // A list keeps its first row in place, so without this a new one would come in above the page.
+                    item(key = "top") { Spacer(Modifier.height(1.dp)) }
                     if (state.failed) item { GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("activity", retry = null) } }
-                    itemsIndexed(entries.orEmpty()) { index, entry ->
-                        ActivityRow(entry, Modifier.inGroup(index, entries.orEmpty().size))
-                    }
+                    feedRows(feed?.rows.orEmpty(), openTask)
                 }
             }
         }
@@ -142,8 +147,22 @@ fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
     }
 }
 
+/** Each row on its own, so that opening a page builds only the ones on screen. */
+internal fun LazyListScope.feedRows(rows: List<FeedRow>, openTask: (String) -> Unit) {
+    itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { index, row ->
+        val modifier = Modifier.animateItem().inGroup(index, rows.size)
+        when (row) {
+            is FeedRow.Task -> TaskRow(row.task, modifier) { openTask(row.task.taskId) }
+            is FeedRow.Call -> {
+                val task = row.entry.taskId
+                ActivityRow(row.entry, if (task == null) modifier else modifier.clickable { openTask(task) })
+            }
+        }
+    }
+}
+
 @Composable
-internal fun ActivityRow(entry: ActivityEntry, modifier: Modifier) {
+private fun ActivityRow(entry: ActivityEntry, modifier: Modifier) {
     // How the work ended is told by the Task it started, not by the call that started it.
     val started = entry.taskId != null && entry.outcome == ActivityOutcome.Completed
     val outcome = if (started) R.string.activity_task_started else outcomeLabel(entry.outcome)

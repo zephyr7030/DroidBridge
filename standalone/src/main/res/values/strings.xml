@@ -6,8 +6,8 @@
     <string name="action_continue">Continue</string>
     <string name="action_download_update">Download update</string>
     <string name="action_not_yet">Not yet</string>
-    <string name="agent_chatgpt">ChatGPT (dot) official tunnel</string>
-    <string name="agent_chatgpt_body">For ChatGPT clients and dot</string>
+    <string name="agent_chatgpt">ChatGPT (Dot) official tunnel</string>
+    <string name="agent_chatgpt_body">For ChatGPT clients and Dot</string>
     <string name="agent_local_mcp">Local MCP</string>
     <string name="agent_local_mcp_body">For agents on this phone or a computer connected to it</string>
     <string name="agent_other">Remote connection (incl. Gemini, Claude, Antigravity)</string>

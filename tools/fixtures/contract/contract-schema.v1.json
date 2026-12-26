@@ -2350,7 +2350,7 @@
               ]
             },
             {
-              "description": "Install an app, or update it and keep its data, from an APK file on the phone. The user sees no confirmation, so install only what they asked for. Split packages (.apks, .xapk) are not supported.",
+              "description": "Install an app, or update it and keep its data, from an .apk, .xapk, .apks or .apkm file on the phone. The user sees no confirmation, so install only what they asked for.",
               "type": "object",
               "properties": {
                 "operation": {
@@ -2358,7 +2358,7 @@
                   "const": "install"
                 },
                 "path": {
-                  "description": "Absolute path of the APK on the phone, for example one that filesystem download saved to /sdcard/Download.",
+                  "description": "Absolute path of the file on the phone, for example one that filesystem download saved to /sdcard/Download.",
                   "type": "string"
                 }
               },
@@ -6023,6 +6023,17 @@
             "error": {
               "$ref": "#/$defs/PublicError"
             },
+            "observation": {
+              "description": "The screen as it is now, for a call that wanted it back and was refused because its\nreferences belong to an earlier one.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VisualObserveResult"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "outcome": {
               "type": "string",
               "const": "error"
@@ -6050,6 +6061,41 @@
         }
       ],
       "$defs": {
+        "DisplayGeometry": {
+          "type": "object",
+          "properties": {
+            "density_dpi": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "height": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "rotation": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "width": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "width",
+            "height",
+            "rotation"
+          ]
+        },
         "ErrorCode": {
           "type": "string",
           "enum": [
@@ -6128,6 +6174,60 @@
             }
           ]
         },
+        "ForegroundFact": {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "package": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "ImageFormat": {
+          "type": "string",
+          "enum": [
+            "heic",
+            "jpeg",
+            "png"
+          ]
+        },
+        "NodeBounds": {
+          "type": "object",
+          "properties": {
+            "bottom": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "left": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "right": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "top": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "left",
+            "top",
+            "right",
+            "bottom"
+          ]
+        },
         "ProtocolVersion1": {
           "type": "integer",
           "const": 1
@@ -6178,6 +6278,241 @@
         "UuidV4": {
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "VisualInteractFact": {
+          "description": "What the caller may address in this observation before it expires. Coordinate and node targets are\nboth bound to the observed scene. As everywhere else in this result, an absent reason means the\ncapability is available.",
+          "type": "object",
+          "properties": {
+            "coordinate": {
+              "type": "boolean"
+            },
+            "node_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ttl_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "coordinate",
+            "ttl_ms"
+          ]
+        },
+        "VisualNode": {
+          "type": "object",
+          "properties": {
+            "bounds": {
+              "$ref": "#/$defs/NodeBounds"
+            },
+            "checkable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "checked": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "class_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clickable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "content_description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "editable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "focusable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "focused": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "long_clickable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "node_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "package_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "resource_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scrollable": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "selected": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bounds"
+          ]
+        },
+        "VisualObserveResult": {
+          "type": "object",
+          "properties": {
+            "display": {
+              "$ref": "#/$defs/DisplayGeometry"
+            },
+            "foreground": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ForegroundFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "image_format": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImageFormat"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "image_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "interact": {
+              "$ref": "#/$defs/VisualInteractFact"
+            },
+            "nodes": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/VisualNode"
+              }
+            },
+            "nodes_truncated": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nodes_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notice": {
+              "description": "Something to tell the user about the screen in use.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "observation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "observed_at": {
+              "type": "string"
+            },
+            "screen": {
+              "description": "The screen this shows and its references act on.",
+              "$ref": "#/$defs/VisualScreen"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "observation_id",
+            "observed_at",
+            "screen",
+            "display",
+            "interact"
+          ]
+        },
+        "VisualScreen": {
+          "type": "string",
+          "enum": [
+            "main",
+            "second"
+          ]
         }
       }
     },

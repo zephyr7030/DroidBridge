@@ -1,12 +1,10 @@
 package com.droidbridge.ui.settings
 
-import com.droidbridge.secondscreen.SecondScreenStart
-import android.widget.Toast
 import androidx.compose.ui.semantics.semantics
 import com.droidbridge.ui.common.TabTopBar
 import com.droidbridge.ui.mcp.agentConnectionLabel
 import com.droidbridge.ui.common.GroupCard
-import com.droidbridge.ui.product.home.AgentConnectionSummary
+import com.droidbridge.ui.product.home.AgentConnections
 import com.droidbridge.ui.common.setupSummary
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.TopAppBarDefaults
@@ -80,6 +78,7 @@ import com.droidbridge.ui.common.RefreshIndicator
 import com.droidbridge.ui.common.RouteEmpty
 import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.common.RowIcon
+import com.droidbridge.ui.common.rememberPageListState
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +100,7 @@ private fun openLink(context: android.content.Context, url: String) {
 /** Where people can support the project; one page for both editions. */
 private const val SUPPORT_URL = "https://ko-fi.com/zephyr7030"
 
-enum class SettingsDestination { Capabilities, AgentConnections, Activity, Diagnostics, Updates, Data, About, Welcome }
+enum class SettingsDestination { Capabilities, AgentConnections, Activity, OperationPreferences, Diagnostics, Updates, Data, About, Welcome }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,7 +108,7 @@ fun SettingsRoute(
     theme: ThemePreference,
     setTheme: (ThemePreference) -> Unit,
     status: SettingsStatus,
-    stopControls: StopControlsViewModel,
+    port: ConnectionPortViewModel,
     open: (SettingsDestination) -> Unit,
 ) {
     var choosingTheme by rememberSaveable { mutableStateOf(false) }
@@ -120,6 +119,7 @@ fun SettingsRoute(
         topBar = { TabTopBar(title = { Text(stringResource(R.string.nav_settings)) }, scroll = scroll) },
     ) { padding ->
         LazyColumn(
+            state = rememberPageListState(),
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -135,16 +135,22 @@ fun SettingsRoute(
                     R.string.agent_connection_title,
                     R.drawable.ic_smart_toy,
                     "settings:agent",
-                    status.agent?.let { agentConnectionLabel(it) } ?: stringResource(R.string.capabilities_checking),
+                    status.agents?.let { agentConnectionLabel(it) } ?: stringResource(R.string.capabilities_checking),
                 ) { open(SettingsDestination.AgentConnections) }
+                ConnectionPortItem(port)
                 Link(
                     R.string.activity_title,
                     R.drawable.ic_history,
                     "settings:activity",
                     stringResource(R.string.activity_summary),
                 ) { open(SettingsDestination.Activity) }
+                Link(
+                    R.string.operation_preferences_title,
+                    R.drawable.ic_tune,
+                    "settings:operation_preferences",
+                    stringResource(R.string.operation_preferences_summary),
+                ) { open(SettingsDestination.OperationPreferences) }
             }
-            group(R.string.settings_group_stop) { StopControlRows(stopControls) }
             group(R.string.settings_group_maintenance) {
                 Link(
                     R.string.diagnostics_title,
@@ -170,7 +176,6 @@ fun SettingsRoute(
                     "settings:theme",
                     stringResource(themeLabel(theme)),
                 ) { choosingTheme = true }
-                SecondScreenStartItem()
             }
             group(R.string.settings_group_app) {
                 Link(
@@ -220,25 +225,6 @@ fun SettingsRoute(
             onSelect = setTheme,
             onDismiss = { choosingTheme = false },
         )
-    }
-}
-
-@Composable
-private fun SecondScreenStartItem() {
-    val context = LocalContext.current
-    val start = remember { SecondScreenStart(context.filesDir) }
-    var collapsed by remember { mutableStateOf(start.collapsed) }
-    val notSaved = stringResource(R.string.remote_error_io)
-    Toggle(
-        R.string.settings_second_screen_collapsed,
-        R.string.settings_second_screen_collapsed_summary,
-        R.drawable.ic_picture_in_picture,
-        "settings:second_screen_collapsed",
-        collapsed,
-        enabled = true,
-    ) {
-        if (!start.set(it)) Toast.makeText(context, notSaved, Toast.LENGTH_SHORT).show()
-        collapsed = start.collapsed
     }
 }
 
@@ -333,7 +319,7 @@ data class SettingsStatus(
     /** The steps the capabilities page itself counts, which may be more than Home raises. */
     val pendingSetup: Int,
     val checking: Boolean,
-    val agent: AgentConnectionSummary?,
+    val agents: AgentConnections?,
     val versionName: String,
     /** Null for an edition without an Updates page. */
     val newerVersionAvailable: Boolean?,
@@ -352,7 +338,7 @@ private fun LazyListScope.group(@StringRes title: Int, rows: @Composable () -> U
 
 /** Every row has a title, one line of state and a chevron, so all rows are the same height. */
 @Composable
-private fun Link(
+internal fun Link(
     @StringRes title: Int,
     @DrawableRes icon: Int,
     tag: String,

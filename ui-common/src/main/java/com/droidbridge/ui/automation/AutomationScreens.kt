@@ -51,7 +51,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -125,6 +124,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.common.LoadingCircle
 import com.droidbridge.ui.tasks.taskName
 
 @Composable
@@ -153,7 +153,6 @@ fun AutomationsRoute(
             viewModel.consumeSwitchError()
         }
     }
-    val loading = stringResource(R.string.state_loading)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection).testTag("route:Automations"),
         snackbarHost = { SnackbarHost(snackbar) },
@@ -171,9 +170,7 @@ fun AutomationsRoute(
                 scroll = scroll,
                 actions = {
                     if (state.rows != null && (state.refreshing || state.bulkDeleteActive)) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp).semantics { contentDescription = loading },
-                        )
+                        LoadingCircle(size = 24.dp)
                     }
                     IconButton(
                         onClick = viewModel::requestDeleteAll,
@@ -1150,10 +1147,7 @@ private fun ConfirmDeleteDialog(
 
 @Composable
 private fun LoadingIndicator() {
-    val loading = stringResource(R.string.state_loading)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.semantics { contentDescription = loading })
-    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingCircle() }
 }
 
 @Composable

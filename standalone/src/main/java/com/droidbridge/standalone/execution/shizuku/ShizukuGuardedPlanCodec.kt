@@ -329,11 +329,11 @@ internal object ShizukuGuardedPlanCodec {
     private const val MAX_OUTPUT_BYTES = 8 * 1_024 * 1_024
     private const val COMMAND_PROGRAM = "/system/bin/sh"
 
-    /** The same as the Runtime runs as root, with exit codes it knows. `$1` is the path. */
-    private const val INSTALL_SCRIPT =
-        "[ -f \"\$1\" ] || exit 44; [ -r \"\$1\" ] || exit 45; " +
-            "cat \"\$1\" | /system/bin/cmd package install -r --user 0 -S \"\$(stat -L -c %s \"\$1\")\""
-    private const val INSTALL_TIMEOUT_MS = 120_000L
+    /** The Runtime's own file, which it runs as root and whose exit codes it reads. `$1` is the path. */
+    private val INSTALL_SCRIPT by lazy {
+        requireNotNull(ShizukuGuardedPlanCodec::class.java.getResource("/droidbridge/install.sh")).readText()
+    }
+    private const val INSTALL_TIMEOUT_MS = 300_000L
     private const val COMMAND_MAX_BYTES = 32_768
     private const val COMMAND_MIN_TIMEOUT_MS = 1_000
     private const val COMMAND_MAX_TIMEOUT_MS = 150_000

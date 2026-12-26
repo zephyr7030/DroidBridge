@@ -3,13 +3,13 @@
 The quickest way is the app: open **Agent connection → Local MCP**, turn it on and tap
 **Copy setup prompt**. It copies the prompt below with your port and token filled in.
 
-To use it by hand, replace `<PORT>` with `8765` (DroidBridge) or `8766` (DroidBridge Root) and
+To use it by hand, replace `<PORT>` with the port on that page, `8765` (DroidBridge) or `8766` (DroidBridge Root) unless changed, and
 `<TOKEN>` with the access token from the same page, then paste it into your agent (Codex,
 Claude Code, opencode or any other MCP client). The prompt contains the token, so treat it like one.
 
 最快的方式是在 App 里打开 **智能体连接 → 本地 MCP**，打开后点 **复制安装提示词**，复制出来的内容已经填好端口和令牌。
 
-手动使用时，把 `<PORT>` 换成 `8765`（卓爱桥）或 `8766`（Root 版），把 `<TOKEN>` 换成同一页面里的访问令牌，再粘贴给你的智能体。提示词里包含令牌，请像保管令牌一样保管它。
+手动使用时，把 `<PORT>` 换成该页面显示的端口，未修改时为 `8765`（卓爱桥）或 `8766`（Root 版），把 `<TOKEN>` 换成同一页面里的访问令牌，再粘贴给你的智能体。提示词里包含令牌，请像保管令牌一样保管它。
 
 ## English
 

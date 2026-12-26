@@ -271,6 +271,7 @@ impl Daemon {
                 slot.failure = None;
                 slot.failures = 0;
                 slot.refreshed_at = Instant::now();
+                StagedModule::prove(&self.base);
             }
             Err(error) => {
                 eprintln!(

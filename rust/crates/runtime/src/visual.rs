@@ -6,6 +6,7 @@ use crate::{
     ExecutorRecord, FilesystemPreflightPort, HostControlPort, LocalExecutionClaim,
     LocalExecutionClaims, PersistencePort, PortFuture, RuntimeCore, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
+    core::CallClock,
     next_step::{AdvisedReason, advice},
     public_call::PublicCall,
     resolve_filesystem_executor,
@@ -15,13 +16,14 @@ use crate::{
     visual_input::{TouchPlace, touch_place},
 };
 use contract::{
-    CapabilityState, DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall,
-    FilesystemInspectInput, ForegroundFact, HandOverLease, HandOverState, ImageFormat,
-    InteractionTarget, NodeBounds, PointTarget, Region, RuntimeHost, True, UuidV4, VisualCall,
-    VisualInteractFact, VisualInteractInput, VisualInteractResult, VisualLabelOperation,
-    VisualLabelStep, VisualLeaseInput, VisualLeaseResult, VisualNode, VisualObserveInput,
-    VisualObserveResult, VisualScreen, VisualSequenceInput, VisualSequenceResult,
-    VisualSequenceStep, VisualSequenceStop, VisualSource, VisualViewInput, VisualViewResult,
+    CapabilityState, DisplayGeometry, ErrorCode, ErrorDetailValue, FileTarget, FileTargetType,
+    FilesystemCall, FilesystemInspectInput, ForegroundFact, HandOverLease, HandOverState,
+    ImageFormat, InteractionTarget, NodeBounds, PointTarget, PublicError, PublicPayload, Region,
+    RuntimeHost, True, UuidV4, VisualCall, VisualInteractFact, VisualInteractInput,
+    VisualInteractResult, VisualLabelOperation, VisualLabelStep, VisualLeaseInput,
+    VisualLeaseResult, VisualNode, VisualObserveInput, VisualObserveResult, VisualScreen,
+    VisualSequenceInput, VisualSequenceResult, VisualSequenceStep, VisualSequenceStop,
+    VisualSource, VisualViewInput, VisualViewResult,
 };
 use domain::{DomainError, ExecutorRequest, VisualRoute};
 use serde::Serialize;
@@ -1190,17 +1192,7 @@ where
     };
     if wants_screen_back(&envelope.call) {
         tokio::time::sleep(INPUT_SETTLE).await;
-        let wanted = VisualObserveInput {
-            include_image: false,
-            include_nodes: true,
-            include_layout: false,
-            max_nodes: INTERACT_OBSERVE_NODES,
-            screen: Some(if envelope.second_screen {
-                VisualScreen::Second
-            } else {
-                VisualScreen::Main
-            }),
-        };
+        let wanted = screen_back(envelope.second_screen);
         let seen = if envelope.second_screen {
             second_screen::observe(
                 &artifacts,
@@ -2517,7 +2509,78 @@ where
     )
 }
 
+/// Serves a visual call. One that wants the screen back gets it with a refusal too when the screen
+/// had changed, so its caller need not spend another call on looking.
 pub(crate) async fn handle_visual_public<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    request: PublicCall,
+    call: VisualCall,
+) -> Result<serde_json::Value, crate::ToolFailure>
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    if !wants_screen_back(&call) {
+        return serve_visual(core, request, call).await;
+    }
+    // Asked while the references are still known; the call itself reports what keeps it from being told.
+    let second_screen = core
+        .capability_snapshot()
+        .and_then(|capability| is_for_second_screen(core, &capability, &call));
+    let clock = CallClock::start(request.timestamp.clone(), request.now_ms);
+    let caller = request.caller.clone();
+    let agent = request.agent.clone();
+    let error = match serve_visual(core, request, call).await {
+        Err(crate::ToolFailure::Settled(error)) if screen_moved_on(&error) => error,
+        outcome => return outcome,
+    };
+    let Ok(second_screen) = second_screen else {
+        return Err(crate::ToolFailure::Settled(error));
+    };
+    let look = PublicPayload::Visual {
+        call: VisualCall::Observe(screen_back(second_screen)),
+    };
+    let payload_sha256 = contract::canonical_payload_sha256(&look);
+    let PublicPayload::Visual { call: look } = look else {
+        unreachable!("built as a visual call above");
+    };
+    let (timestamp, now_ms) = clock.now();
+    let seen = serve_visual(
+        core,
+        PublicCall {
+            request_id: new_uuid()?,
+            caller,
+            agent,
+            payload_sha256,
+            timestamp,
+            now_ms,
+        },
+        look,
+    )
+    .await;
+    // The refusal stands whatever became of the look, and a look that shows no control is no help.
+    Err(
+        match seen.map(serde_json::from_value::<VisualObserveResult>) {
+            Ok(Ok(observation))
+                if observation
+                    .nodes
+                    .as_ref()
+                    .is_some_and(|nodes| !nodes.is_empty()) =>
+            {
+                crate::ToolFailure::ScreenMovedOn {
+                    error,
+                    observation: Box::new(observation),
+                }
+            }
+            _ => crate::ToolFailure::Settled(error),
+        },
+    )
+}
+
+async fn serve_visual<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
     request: PublicCall,
     call: VisualCall,
@@ -2541,6 +2604,7 @@ where
             return Err(screen_reader_busy().into());
         }
         tokio::time::sleep(READER_RETRY).await;
+        crate::user_stop::still_wanted(core, request.caller.as_deref())?;
         capability = core.capability_snapshot()?;
         second_screen = is_for_second_screen(core, &capability, &call)?;
     }
@@ -2660,6 +2724,32 @@ fn wants_screen_back(call: &VisualCall) -> bool {
         }
         _ => false,
     }
+}
+
+/// The observation such a call returns.
+fn screen_back(second_screen: bool) -> VisualObserveInput {
+    VisualObserveInput {
+        include_image: false,
+        include_nodes: true,
+        include_layout: false,
+        max_nodes: INTERACT_OBSERVE_NODES,
+        screen: Some(if second_screen {
+            VisualScreen::Second
+        } else {
+            VisualScreen::Main
+        }),
+    }
+}
+
+/// Whether the call was refused because the screen is no longer the one its references are from. A
+/// lease that ended says nothing about the screen.
+fn screen_moved_on(error: &PublicError) -> bool {
+    error.code == ErrorCode::StaleReference
+        && error
+            .details
+            .as_ref()
+            .and_then(|details| details.get("reason"))
+            != Some(&ErrorDetailValue::String(STALE_LEASE.reason.to_owned()))
 }
 
 /// Whether a call finds its own way on the screen, so it reads the screen as it goes.

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -27,8 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -43,13 +40,14 @@ import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.checkingCapabilityStates
 import com.droidbridge.ui.client.pending
 import com.droidbridge.ui.common.CapabilityListItem
+import com.droidbridge.ui.common.LoadingCircle
 import com.droidbridge.ui.common.inGroup
 import com.droidbridge.ui.common.setupSummary
 import com.droidbridge.ui.home.HomeDestination
 import com.droidbridge.ui.home.HomeRoute
 import com.droidbridge.ui.home.HomeViewModel
 import com.droidbridge.ui.home.KeepHomeCurrent
-import com.droidbridge.ui.home.agentSummary
+import com.droidbridge.ui.home.agentConnections
 import com.droidbridge.ui.navigation.About
 import com.droidbridge.ui.navigation.ActivityHistory
 import com.droidbridge.ui.navigation.AgentConnections
@@ -60,6 +58,7 @@ import com.droidbridge.ui.navigation.Data
 import com.droidbridge.ui.navigation.Diagnostics
 import com.droidbridge.ui.navigation.MCP
 import com.droidbridge.ui.navigation.Main
+import com.droidbridge.ui.navigation.OperationPreferences
 import com.droidbridge.ui.navigation.PrimaryShell
 import com.droidbridge.ui.navigation.PrimaryTab
 import com.droidbridge.ui.navigation.ProductNavigation
@@ -69,10 +68,10 @@ import com.droidbridge.ui.navigation.rememberProductNavigation
 import com.droidbridge.ui.navigation.sharedPages
 import com.droidbridge.ui.product.settings.ThemePreference
 import com.droidbridge.ui.settings.BackButton
+import com.droidbridge.ui.settings.ConnectionPortViewModel
 import com.droidbridge.ui.settings.SettingsDestination
 import com.droidbridge.ui.settings.SettingsRoute
 import com.droidbridge.ui.settings.SettingsStatus
-import com.droidbridge.ui.settings.StopControlsViewModel
 import com.droidbridge.ui.theme.DroidBridgeTheme
 
 @Composable
@@ -91,9 +90,8 @@ fun RootUi(viewModel: RootViewModel, graph: AppGraph) {
 
 @Composable
 private fun LoadingRoute() {
-    val loading = stringResource(R.string.state_loading)
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.semantics { contentDescription = loading })
+        LoadingCircle()
     }
 }
 
@@ -148,7 +146,7 @@ private fun PrimaryPage(
     rows: List<CapabilityRow>,
     capabilityAction: (CapabilityAction) -> Unit,
 ) {
-    val home = viewModel { HomeViewModel(graph.connection, graph.tasks) }
+    val home = viewModel { HomeViewModel(graph.connection, graph.feed) }
     val homeState by home.state.collectAsStateWithLifecycle()
     val available = state.clientState is ClientState.Available
     LaunchedEffect(available) { home.refresh() }
@@ -190,17 +188,18 @@ private fun PrimaryPage(
                     status = SettingsStatus(
                         pendingSetup = attention.size,
                         checking = checking,
-                        agent = homeState.agentSummary(),
+                        agents = homeState.agentConnections(),
                         versionName = graph.versionName,
                         newerVersionAvailable = null,
                         offersSetupGuide = false,
                     ),
-                    stopControls = viewModel { StopControlsViewModel(graph.connection) },
+                    port = viewModel { ConnectionPortViewModel(graph.connection) },
                 ) { destination ->
                     when (destination) {
                         SettingsDestination.Capabilities -> navigation.open(Capabilities)
                         SettingsDestination.AgentConnections -> navigation.open(AgentConnections)
                         SettingsDestination.Activity -> navigation.open(ActivityHistory)
+                        SettingsDestination.OperationPreferences -> navigation.open(OperationPreferences)
                         SettingsDestination.Diagnostics -> navigation.open(Diagnostics)
                         SettingsDestination.Data -> navigation.open(Data)
                         SettingsDestination.About -> navigation.open(About)

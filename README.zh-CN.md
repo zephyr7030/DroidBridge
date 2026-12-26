@@ -101,7 +101,7 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 | 你用的智能体 | 选这个 | 需要准备 |
 |---|---|---|
 | Gemini、Claude、Muse、Antigravity，以及不在手机旁边的 Claude Code、Codex | [远程连接](#远程连接) | 免费的 Tailscale 账号，或自有域名 |
-| ChatGPT 客户端和 dot | [ChatGPT（dot）官方隧道](#chatgptdot官方隧道) | Plus 及以上套餐和 OpenAI API Key |
+| ChatGPT 客户端和 Dot | [ChatGPT（Dot）官方隧道](#chatgptdot官方隧道) | OpenAI API Key |
 | 同一台手机上的智能体，或用数据线连着手机的电脑 | [本地 MCP](#本地-mcp) | 无 |
 
 ### 远程连接
@@ -151,11 +151,11 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 > [!NOTE]
 > Gemini 只能在网页版里添加连接，请用电脑浏览器，或把手机浏览器切换为桌面版网站。加好之后，手机上的 Gemini App 就能直接用。
 >
-> Muse 请在浏览器打开 [muse.ai](https://muse.ai) 添加。有用户反馈，用它的安卓 App 添加会提示 “Unknown client”。
+> Muse 如要求填写 Client ID，可填任意英文字母或数字，例如 `1`。
 
 已授权的智能体会列在同一页，可以改名，也可以随时吊销。
 
-### ChatGPT（dot）官方隧道
+### ChatGPT（Dot）官方隧道
 
 手机主动向 OpenAI 取任务，不开放端口，也不需要公网地址。
 
@@ -163,7 +163,7 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 <summary><b>开通步骤</b></summary>
 
 1. 在 [OpenAI 平台](https://platform.openai.com/settings/organization/tunnels)创建一条安全隧道（Secure MCP Tunnel），再创建一个能使用它的 [API Key](https://platform.openai.com/api-keys)。
-2. 在 App 里打开 **ChatGPT（dot）官方隧道**，填入 Tunnel ID 和 Key，打开开关。
+2. 在 App 里打开 **ChatGPT（Dot）官方隧道**，填入 Tunnel ID 和 Key，打开开关。
 3. 用电脑浏览器打开 [ChatGPT 插件页](https://chatgpt.com/plugins)，点 **添加 → 添加自定义 MCP 服务器**。连接选你的隧道，认证选无需认证，创建为插件并安装。
 4. 新建对话，输入 `@` 选择这个插件。
 
@@ -201,17 +201,28 @@ codex mcp add droidbridge --url http://127.0.0.1:8765/mcp --bearer-token-env-var
 
 </details>
 
+### 自定义端口
+
+默认端口是 `8765`（Root 版是 `8766`），可在 **设置 → 端口** 修改，保存后所有连接会自动重启。各连接方式需要做的事：
+
+| 连接方式 | 修改端口后 |
+|---|---|
+| 内置 Tailscale、ChatGPT（Dot）官方隧道 | 不受影响 |
+| Cloudflare 隧道 | 在 Cloudflare 把该路由的服务 URL 改为 `http://127.0.0.1:<新端口>` |
+| 自定义外部隧道 | 把隧道指向 `http://127.0.0.1:<新端口>` |
+| 本地 MCP | 智能体改用新地址，或重新复制安装提示词给它 |
+
 ### 常见错误
 
 远程连接失败时，先看 App 的 **远程连接** 页，那里会显示最近一次授权失败的原因。
 
 | 现象 | 原因和处理 |
 |---|---|
-| “未知的客户端 / Unknown client” | 0.9.5 及更早的版本只接受卓爱桥自己签发的 Client ID。请升级到 0.9.6 或更高版本，之后智能体要求填写时可填任意值，例如 `1` |
+| “未知的客户端 / Unknown client” | 0.9.5 及更早的版本只接受卓爱桥自己签发的 Client ID。请升级到 0.9.6 或更高版本，之后智能体要求填写时可填任意英文字母或数字，例如 `1` |
 | 403，并带有 `error 1010` | Cloudflare 会拒绝部分程序的默认标识，例如 Python 的 `urllib`，请求没有到达手机。请让智能体发送自定义的 `User-Agent`，例如 `DroidBridge-Connector/1.0`。如果智能体做不到，可在 Cloudflare 的 **Security → Settings** 关闭 **Browser integrity check**，这会对整个域名生效 |
 | 使用自己的隧道时返回 403，没有上面的编号 | 隧道改写了 `Host` 请求头，请保持原样 |
 | 登录前返回 401 | 正常现象，智能体需要打开授权页完成配对 |
-| 502 或 530 | 隧道正常但卓爱桥没有运行，或手机不在线。请打开卓爱桥，确认远程连接已开启，一分钟后重试 |
+| 502 或 530 | 隧道正常但卓爱桥没有运行，或手机不在线，或修改端口后没有更新 Cloudflare 或外部隧道的指向。请打开卓爱桥，确认远程连接已开启，一分钟后重试 |
 | Muse 在配对后提示“我们无法完成此应用的连接” | 打开授权页的浏览器和 Muse App 登录的不是同一个 Muse 账号。请改用同一个账号，再重新连接 |
 | “授权已过期”，或配对码被拒绝 | 授权页和配对码的有效期都是 10 分钟，输错 5 次配对码也会作废。请从智能体重新发起连接，并获取新的配对码 |
 | `invalid_target` | 智能体使用的还是旧地址，请用 App 当前显示的地址重新添加 |
@@ -263,7 +274,7 @@ Root 版的自动化不依赖 App，重启后照常运行，还会在到点时�
 | 工具 | 智能体用它做什么 |
 |---|---|
 | `visual` | 看屏幕、点击、连点、滑动、拖动、双指缩放和旋转、输入、按键，一次最多 30 步；把长列表一次读完；使用副屏，把应用交给你 |
-| `android` | 查找、打开和安装应用，读写剪贴板，查看和回复通知，向你发送通知 |
+| `android` | 查找、打开和安装应用（支持 `.apk`、`.xapk`、`.apks`、`.apkm`），读写剪贴板，查看和回复通知，向你发送通知 |
 | `filesystem` | 查看、读写、移动、删除、打包和下载文件 |
 | `command` | 运行命令 |
 | `network` | 诊断 DNS、TCP 和 TLS；Root 版还能抓包和注入流量 |

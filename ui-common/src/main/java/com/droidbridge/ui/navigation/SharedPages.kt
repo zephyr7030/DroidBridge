@@ -30,6 +30,8 @@ import com.droidbridge.ui.settings.AboutRoute
 import com.droidbridge.ui.settings.DataRoute
 import com.droidbridge.ui.settings.DataViewModel
 import com.droidbridge.ui.settings.LicensesRoute
+import com.droidbridge.ui.settings.OperationPreferencesRoute
+import com.droidbridge.ui.settings.StopControlsViewModel
 import com.droidbridge.ui.tasks.TaskDetailRoute
 import com.droidbridge.ui.tasks.TaskDetailViewModel
 import kotlinx.serialization.Serializable
@@ -44,6 +46,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object TunnelSetup : NavKey
 @Serializable data object RemoteAccess : NavKey
 @Serializable data object ActivityHistory : NavKey
+@Serializable data object OperationPreferences : NavKey
 @Serializable data object Diagnostics : NavKey
 @Serializable data object Data : NavKey
 @Serializable data object About : NavKey
@@ -121,6 +124,8 @@ fun EntryProviderScope<NavKey>.sharedPages(
         TunnelRoute(
             viewModel = viewModel { TunnelViewModel(graph.connection) },
             runtimeReady = snapshot?.readiness == RuntimeReadiness.Ready,
+            runtimeUnavailable = clientState is ClientState.Unavailable ||
+                snapshot?.readiness == RuntimeReadiness.Unavailable,
             notificationsUnavailable = notificationsUnavailable,
             shouldRequestNotifications = { shouldAskToNotify?.invoke(context) == true },
             done = { navigation.restart() },
@@ -129,7 +134,14 @@ fun EntryProviderScope<NavKey>.sharedPages(
         )
     }
     entry<ActivityHistory> {
-        ActivityRoute(viewModel { ActivityViewModel(graph.connection) }, navigation::back)
+        ActivityRoute(
+            viewModel { ActivityViewModel(graph.feed) },
+            openTask = { taskId -> navigation.open(TaskDetail(taskId)) },
+            back = navigation::back,
+        )
+    }
+    entry<OperationPreferences> {
+        OperationPreferencesRoute(viewModel { StopControlsViewModel(graph.connection) }, back = navigation::back)
     }
     entry<Diagnostics> {
         DiagnosticsRoute(

@@ -109,7 +109,7 @@ internal class AndroidMotherToolPlatformAccess(
         clipboard().clearPrimaryClip()
     }
 
-    override fun launcherNames() = LauncherLabels(context, context.packageManager).facts()
+    override fun launcherFacts() = LauncherLabels(context, context.packageManager).facts()
 
     override fun postNotification(title: String, text: String) = AgentMessage.post(context, title, text)
 

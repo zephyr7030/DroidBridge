@@ -17,11 +17,19 @@ const val MCP_PROTOCOL_VERSION = "2026-07-28"
 object McpSetupPrompt {
     /** Returns null when the endpoint names no usable port. */
     fun compose(template: String, endpoint: String, token: String): String? {
-        val port = runCatching { java.net.URI(endpoint).port }.getOrNull()?.takeIf { it in 1..65535 } ?: return null
+        val port = endpointPort(endpoint) ?: return null
         if (token.isEmpty()) return null
         return String.format(java.util.Locale.ROOT, template, endpoint, port.toString(), token)
     }
 }
+
+fun endpointPort(endpoint: String): Int? =
+    runCatching { java.net.URI(endpoint).port }.getOrNull()?.takeIf { it in 1..65535 }
+
+/** A port the user may choose for the listener, or null; those below are the system's. */
+fun chosenPort(typed: String): Int? = typed.toIntOrNull()?.takeIf { it in 1024..65535 }
+
+const val MCP_PORT_IN_USE = "PORT_IN_USE"
 
 enum class McpListenerState { Stopped, Running, Failed }
 
@@ -60,6 +68,9 @@ object McpSettingsReplies {
             lastCallEpochMs = lastCall,
         )
     }.getOrNull()
+
+    /** The code of an `{error}` reply. */
+    fun errorCode(reply: String): String? = runCatching { Json.parseToJsonElement(reply).jsonObject.string("error") }.getOrNull()
 
     /** Returns the revealed token, or null for `{error}` or a malformed reply. */
     fun token(reply: String): String? = runCatching {

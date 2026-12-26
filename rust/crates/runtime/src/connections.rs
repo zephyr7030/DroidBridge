@@ -11,6 +11,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
@@ -36,6 +37,7 @@ impl AgentConnection {
 /// What one edition gives its connections.
 pub struct ConnectionsConfig {
     pub base: PathBuf,
+    /// The one the listener takes until the user chooses another.
     pub port: u16,
     pub product_version: String,
     pub tunnel_key_seal: Option<Arc<dyn TunnelKeySeal>>,
@@ -72,7 +74,7 @@ enum DefaultNetwork {
 struct State<H> {
     activity: Arc<ActivityLog>,
     settings: ConnectionSettings,
-    port: u16,
+    default_port: u16,
     product_version: String,
     service: [Service<H>; 3],
     network: DefaultNetwork,
@@ -98,7 +100,7 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             state: Arc::new(Mutex::new(State {
                 activity,
                 settings: ConnectionSettings::new(config.base, config.tunnel_key_seal),
-                port: config.port,
+                default_port: config.port,
                 product_version: config.product_version,
                 service: [const { Service::Withheld(None) }; 3],
                 network: DefaultNetwork::Unwatched,
@@ -202,7 +204,11 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
 
     fn activity(&self) -> Value {
         match self.activity.recent() {
-            Ok(entries) => json!({"schema_version": 1, "entries": entries}),
+            Ok(recorded) => {
+                let mut reply = json!(recorded);
+                reply["schema_version"] = 1.into();
+                reply
+            }
             Err(_) => failure("IO_ERROR"),
         }
     }
@@ -223,6 +229,10 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             "mcp_set_enabled" => {
                 flag("enabled").map(|enabled| self.state().mcp_set_enabled(enabled))
             }
+            "mcp_set_port" => payload
+                .get("port")
+                .and_then(Value::as_u64)
+                .map(|port| self.state().mcp_set_port(&self.state, port)),
             "mcp_rotate_token" => Some(self.state().mcp_rotate()),
             "mcp_reveal_token" => Some(self.state().mcp_reveal()),
             "tunnel_settings" => Some(self.state().tunnel_settings()),
@@ -381,7 +391,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
         self.reconcile_listener();
         let shared: Weak<Mutex<Self>> = Arc::downgrade(shared);
         self.remote.reconcile_transport(
-            self.port,
+            self.port(),
             // Runs on the helper's own thread, which never holds this lock.
             Arc::new(move || {
                 if let Some(shared) = shared.upgrade() {
@@ -417,6 +427,41 @@ impl<H: McpHost + Clone + 'static> State<H> {
         self.switch(AgentConnection::Local, true);
         self.reconcile_listener();
         self.mcp_status(enabled)
+    }
+
+    /// Where the listener is, for Local MCP and for remote access behind it.
+    fn port(&self) -> u16 {
+        self.settings
+            .mcp()
+            .ok()
+            .and_then(|settings| settings.port)
+            .unwrap_or(self.default_port)
+    }
+
+    /// Moves the listener, unless another program holds [port], and starts every connection anew so
+    /// that none keeps the old one.
+    fn mcp_set_port(&mut self, shared: &Arc<Mutex<Self>>, port: u64) -> Value {
+        // Those below are the system's.
+        let Some(port) = u16::try_from(port).ok().filter(|port| *port >= 1_024) else {
+            return failure("INVALID_PORT");
+        };
+        let Ok(mut settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        if port != self.port() {
+            if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+                return failure("PORT_IN_USE");
+            }
+            settings.port = (port != self.default_port).then_some(port);
+            if self.settings.commit_mcp(&settings).is_err() {
+                return failure("IO_ERROR");
+            }
+            self.stop_listener();
+            self.stop_tunnel();
+            self.remote.suspend();
+            self.reconcile(shared);
+        }
+        self.mcp_status(settings.enabled)
     }
 
     fn mcp_rotate(&mut self) -> Value {
@@ -462,7 +507,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             "schema_version": 1,
             "enabled": enabled,
             "listener": state,
-            "endpoint": format!("http://127.0.0.1:{}/mcp", self.port),
+            "endpoint": format!("http://127.0.0.1:{}/mcp", self.port()),
             "protocol_version": crate::MCP_PROTOCOL_VERSION,
         });
         if let Some(reason) = reason {
@@ -622,7 +667,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
         }
         let started = McpFacade::new(host, self.product_version.clone())
             .map(|facade| facade.with_activity(Arc::clone(&self.activity)))
-            .and_then(|facade| McpListener::start(self.port, token.clone(), facade))
+            .and_then(|facade| McpListener::start(self.port(), token.clone(), facade))
             .and_then(|listener| match listener.set_remote(remote) {
                 Ok(()) => Ok(listener),
                 Err(error) => {
@@ -635,7 +680,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
     fn remote_settings(&self) -> Value {
         self.remote
-            .settings_json(self.listener.is_some(), self.port)
+            .settings_json(self.listener.is_some(), self.port())
     }
 
     /// Commits the transport and what it needs; a first configuration turns remote access on.
@@ -666,7 +711,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             Ok((settings, session)) => self.remote.pairing_reply_json(
                 settings,
                 self.listener.is_some(),
-                self.port,
+                self.port(),
                 &session,
             ),
             Err(code) => failure(code),
@@ -1204,6 +1249,57 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
+    fn the_listener_moves_to_the_port_the_user_chose() {
+        let (base, port) = fresh("port");
+        let (other, chosen) = fresh("port-chosen");
+        std::fs::remove_dir_all(other).unwrap();
+        let connections = serving_nothing(&base, port, None);
+        connections.attach(Some(Host));
+        connections.run("mcp_set_enabled", json!({"enabled": true}));
+        connections.run("remote_configure", external("https://pad.example.xyz/"));
+        let token = connections.run("mcp_reveal_token", json!({}))["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let local = |port: u16| mcp_call_at(port, &format!("127.0.0.1:{port}"), &token).status;
+        let set = |port: Value| connections.run("mcp_set_port", json!({ "port": port }));
+
+        for refused in [json!(0), json!(80), json!(65_536)] {
+            assert_eq!(set(refused)["error"], "INVALID_PORT");
+        }
+        assert_eq!(set(json!("8765"))["error"], "INVALID_PAYLOAD");
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", chosen)).unwrap();
+        assert_eq!(set(json!(chosen))["error"], "PORT_IN_USE");
+        assert_eq!(local(port), 200);
+        drop(occupied);
+
+        let moved = set(json!(chosen));
+        assert_eq!(moved["listener"], "running", "{moved}");
+        assert_eq!(moved["endpoint"], format!("http://127.0.0.1:{chosen}/mcp"));
+        assert_eq!(local(chosen), 200);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        let remote = connections.run("remote_settings", json!({}));
+        assert_eq!(remote["state"], "running", "{remote}");
+        assert_eq!(
+            remote["tunnel_target"],
+            format!("http://127.0.0.1:{chosen}")
+        );
+        connections.run("mcp_rotate_token", json!({}));
+        drop(connections);
+
+        // It outlasts a restart, and the edition's own port leaves nothing in the file.
+        let connections = serving_nothing(&base, port, None);
+        connections.attach(Some(Host));
+        let kept = connections.run("mcp_settings", json!({}));
+        assert_eq!(kept["endpoint"], format!("http://127.0.0.1:{chosen}/mcp"));
+        connections.run("mcp_set_port", json!({ "port": port }));
+        let file = std::fs::read_to_string(base.join("mcp.json")).unwrap();
+        assert!(!file.contains("port"), "{file}");
+        drop(connections);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     struct LostKey;
 
     impl TunnelKeySeal for LostKey {
@@ -1253,6 +1349,12 @@ mod tests {
         assert_eq!(instance(&connections).as_ref(), Some(&first));
         connections.default_network(Some("2".to_owned()));
         assert_ne!(instance(&connections).as_ref(), Some(&first));
+        // Another port starts every connection anew.
+        let second = instance(&connections).unwrap();
+        let (other, chosen) = fresh("tunnel-port");
+        std::fs::remove_dir_all(other).unwrap();
+        connections.run("mcp_set_port", json!({ "port": chosen }));
+        assert_ne!(instance(&connections).unwrap(), second);
         connections.default_network(None);
         assert!(instance(&connections).is_none());
 

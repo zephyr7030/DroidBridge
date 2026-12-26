@@ -1106,6 +1106,44 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
 }
 
 #[tokio::test]
+async fn i10_mcp_a_refusal_shows_the_model_the_screen_that_came_with_it() {
+    let (facade, host) = facade();
+    let id = "018f47f2-26a8-4f26-8a65-728feb0e8461";
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "error",
+        "error": {"code": "STALE_REFERENCE", "operation": "visual.interact", "retryable": true,
+            "details": {"reason": "second screen target changed"}},
+        "observation": {
+            "observation_id": id, "observed_at": "2026-12-26T00:00:00.000Z", "screen": "second",
+            "display": {"width": 1080, "height": 2400, "rotation": 0, "density_dpi": 420},
+            "nodes": [{"node_ref": "018f47f2:0", "text": "Pay",
+                "bounds": {"left": 0, "top": 0, "right": 10, "bottom": 10}}],
+            "interact": {"coordinate": true, "ttl_ms": 300_000},
+        },
+    }));
+    let call = tool_call(
+        "visual",
+        json!({"action": "interact", "input": {
+            "operation": "tap", "target": "node", "node_ref": "018f47f2:3", "observe": true}}),
+    );
+    let refused = json_body(&facade.handle(call, TOKEN).await);
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let error = &refused["result"]["structuredContent"];
+    // The screen stands in the message, so the error keeps the shape its schema promises.
+    assert_eq!(
+        error.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["code", "details", "message", "operation", "retryable"]
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("without observing again"), "{message}");
+    assert!(
+        message.contains(&format!("observation_id: {id}")),
+        "{message}"
+    );
+    assert!(message.contains("018f47f2:0 View \"Pay\""), "{message}");
+}
+
+#[tokio::test]
 async fn i10_g08_facade_routes_every_call_without_owning_business_truth() {
     let (facade, host) = facade();
     let call = || tool_call("task_control", json!({"action": "list", "input": {}}));

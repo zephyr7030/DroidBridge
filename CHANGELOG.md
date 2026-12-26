@@ -1,5 +1,34 @@
 # Changelog / 更新日志
 
+## 0.9.6
+
+New
+- Agents can install apps that come as .xapk, .apks or .apkm, with the data files an .xapk brings.
+- Agents see the version of an app as you know it, such as 159.0.8154.109, when they install it or look it up.
+- You can change the port DroidBridge listens on, in Settings.
+
+Changed
+- "To main screen" in the small window now gives you the app for good, with no "Done" to press, and the agent is told so.
+- After "End", you can go on in the chat right away: the agent is refused only once.
+- The hints on the ChatGPT page say that your Dot uses the same connection.
+- The "in use" sign on the main screen no longer shows when an agent only looks at the screen.
+- That sign and the small window go 10 seconds after the agent's last step. The small window comes back with the next one, where you left it.
+- The Activity page lists the same as Home, running tasks included, and clearing it clears both.
+- The switches for stopping an agent and for the small window are now under Settings > Operation preferences.
+
+Fixed
+- When the screen changed before an agent could tap, it now gets the new screen at once. Longer tasks in Gemini no longer run out of steps so easily.
+- Home no longer says "Ready to use" while a connection that is on needs your attention.
+- Home and other pages no longer show "Error" for a moment after the App is opened.
+- Agents that ask you for a client ID, as the Muse app can, now connect with any ID you enter, such as 1.
+- The message for Muse now avoids an error 403 from Cloudflare, and points to the new "Common errors" section of the README when something fails.
+- An app you had open stays open when you press Done on an agent's last step, and long requests are no longer cut off in the small window.
+- Opening the app an agent works in from your home screen always hands it to you.
+- Root edition: opening Diagnostics while the backend is not running no longer closes the App, and the export works then too.
+- The button for the ChatGPT plugins page opens the browser, not the ChatGPT app.
+- Scrolling is smoother, most of all on Home and Settings, and an open App at rest no longer uses the battery for a hidden animation.
+- Moving between pages is smoother right after the App is opened, and in the root edition right after an update.
+
 ## 0.9.5
 
 New

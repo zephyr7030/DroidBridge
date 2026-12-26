@@ -127,6 +127,9 @@ struct Facts {
     /// The user pressed Done, and that closed the app.
     #[serde(default)]
     finished_by_user: bool,
+    /// The user moved the app to the main screen themselves, which ended the second screen.
+    #[serde(default)]
+    taken_by_user: bool,
     #[serde(default)]
     generation: u64,
     /// How many times an agent has opened an app on this second screen.
@@ -210,6 +213,12 @@ const REFUSALS: &[Refusal] = &[
         code: ErrorCode::CapabilityUnavailable,
         reason: "the user has the second screen's app",
         guidance: "The user has the app on the main screen and is acting there. Wait for them with visual second_screen, operation wait; the app comes back here when they press Done.",
+    },
+    Refusal {
+        token: "TAKEN_BY_USER",
+        code: ErrorCode::CapabilityUnavailable,
+        reason: "the user took the app to the main screen",
+        guidance: TAKEN,
     },
     Refusal {
         token: WAIT_OVER,
@@ -322,14 +331,15 @@ const BORROWED: &str = " The user already had this app open, so this is their ow
 const WAITING: &str = "Handed over: the user has the app on the main screen and has not pressed Done yet. Call visual second_screen, operation wait, to go on waiting.";
 const WAITED: &str = "The user still has the app and has not pressed Done, and waiting is over: do not call wait again now. End your turn: tell them what to do, to press Done (操作完成) in the small window, and then to write to you here, because nothing can wake you by itself. Start with wait when they do.";
 const UNSEEN: &str = "Handed over, but the app in front hides floating windows, so the user sees neither your message nor the Done button, and waiting is no use. End your turn now: tell them what to do, that the Done button (操作完成) appears once they leave the app, for example by going to the home screen, and to write to you here after pressing it. Start with wait when they do.";
-const LAST_STEP: &str = "Handed over: the user does the last step on the main screen, and their Done closes the app. Nothing is left for you there; tell them what to do and end your turn.";
+const LAST_STEP: &str = "Handed over: the user does the last step on the main screen, and their Done ends the second screen: an app you opened closes, one they had open before stays with them. Nothing is left for you there; tell them what to do and end your turn.";
 const LAST_STEP_UNSEEN: &str = " The app in front hides floating windows, so the user sees neither your message nor the Done button: tell them here what to do, and that the Done button appears once they leave the app, for example by going to the home screen.";
 const KEPT: &str = "Handed over for good: the app is in front of the user and stays open, and the second screen has ended. Nothing was shown to them, so tell them.";
+const TAKEN: &str = "The user moved the app to the main screen themselves and has it now, and the second screen has ended. Leave that app to them: do not open it again or act in it on the main screen unless they ask you to. Tell them how far you got; go on only with what needs another app.";
 const RETURNED: &str = "The user pressed Done and the app is back on the second screen, yours again. Its page has changed since you last saw it, so observe it before you go on.";
 const RETURNED_EMPTY: &str = "The user pressed Done, but the app is no longer open. Open it again if the task still needs it, or use close.";
 const LEFT_THERE: &str = "The second screen has ended. This app is still open on the main screen, where the user has it; tell them if they can close it.";
 const LEFT: &str = "The user closed the app without pressing Done, so it is unknown whether they did their part. Ask them, or open it again and look.";
-const CLOSED: &str = "The user pressed Done and the app was closed. The second screen has ended; nothing is left to do.";
+const CLOSED: &str = "The user pressed Done and the second screen has ended: an app you opened was closed, one they had open before is with them again. Nothing is left to do.";
 
 const USER_WAIT: Duration = crate::ingress::CALL_WAIT;
 /// All calls together wait no longer for one hand-over. The user may be away, and an agent that
@@ -650,6 +660,7 @@ async fn manage<P: VisualPrimitivePort>(
         (Some(HandOverState::Kept), ..) if matches!(input, VisualSecondScreenInput::Close {}) => {
             Some(LEFT_THERE)
         }
+        (Some(HandOverState::Kept), ..) if facts.taken_by_user => Some(TAKEN),
         (Some(HandOverState::Kept), ..) => Some(KEPT),
         (None, true, _) if asked => Some(LEFT),
         (None, true, true) => Some(FINISH),

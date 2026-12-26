@@ -270,6 +270,14 @@ class I6_GatesTest {
                 guard,
             ).let { listOf(it.program.substringAfterLast('/')) + it.arguments },
         )
+        val archive = "/sdcard/Download/a b.xapk"
+        ShizukuGuardedPlanCodec.decode("package_install", "{\"path\":\"$archive\"}".toByteArray(), guard).let {
+            assertEquals("/system/bin/sh", it.program)
+            assertEquals(
+                listOf("-c", java.io.File("../rust/crates/runtime/resources/droidbridge/install.sh").readText(), "sh", archive),
+                it.arguments,
+            )
+        }
         assertThrows(IllegalArgumentException::class.java) {
             ShizukuGuardedPlanCodec.decode(
                 "package_list_third_party",

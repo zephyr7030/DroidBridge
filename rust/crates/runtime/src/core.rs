@@ -1949,14 +1949,14 @@ fn synchronous_result(
 
 /// Tells the time since a call came in, by how long it took. What a call starts and what a repeated
 /// request may still find count from when its work began and ended, not from when it was asked.
-struct CallClock {
+pub(crate) struct CallClock {
     called_at: String,
     called_at_ms: u64,
     since: std::time::Instant,
 }
 
 impl CallClock {
-    fn start(called_at: String, called_at_ms: u64) -> Self {
+    pub(crate) fn start(called_at: String, called_at_ms: u64) -> Self {
         Self {
             called_at,
             called_at_ms,
@@ -1964,7 +1964,7 @@ impl CallClock {
         }
     }
 
-    fn now(&self) -> (String, u64) {
+    pub(crate) fn now(&self) -> (String, u64) {
         let elapsed = self.since.elapsed();
         let timestamp = DateTime::parse_from_rfc3339(&self.called_at)
             .ok()

@@ -39,7 +39,7 @@ pub mod process {
         time::{Duration, Instant},
     };
 
-    /// How long the daemon of a new version has to run without a restart to be taken as working.
+    /// How long the daemon of a new version has to run without a restart, beside a Runtime that works.
     const PROOF_RUN: Duration = Duration::from_secs(10);
     const PROOF_TIMEOUT: Duration = Duration::from_secs(60);
     const POLL: Duration = Duration::from_millis(250);
@@ -154,7 +154,7 @@ pub mod process {
                         hand_over(
                             &staged,
                             &module_root,
-                            &canonical_base.join("replaced-module"),
+                            &StagedModule::replaced(&canonical_base),
                         )
                     }) {
                     Ok(()) => return Ok(()),
@@ -213,7 +213,7 @@ pub mod process {
             .spawn()
             .and_then(|mut service| {
                 let daemon = module_root.join("bin/droidbridged");
-                let proved = proves_itself(&mut service, &daemon);
+                let proved = proves_itself(&mut service, &daemon, replaced);
                 if proved.is_err() {
                     end(&mut service, &daemon);
                 }
@@ -227,7 +227,7 @@ pub mod process {
         Ok(())
     }
 
-    fn proves_itself(service: &mut Child, daemon: &Path) -> std::io::Result<()> {
+    fn proves_itself(service: &mut Child, daemon: &Path, replaced: &Path) -> std::io::Result<()> {
         let deadline = Instant::now() + PROOF_TIMEOUT;
         let mut running: Option<(u32, Instant)> = None;
         while Instant::now() < deadline {
@@ -238,7 +238,7 @@ pub mod process {
             }
             running = match (daemon_of(service.id(), daemon), running) {
                 (Some(now), Some((known, since))) if now == known => {
-                    if since.elapsed() >= PROOF_RUN {
+                    if since.elapsed() >= PROOF_RUN && StagedModule::proved(replaced) {
                         return Ok(());
                     }
                     Some((known, since))

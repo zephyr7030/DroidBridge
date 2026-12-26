@@ -37,6 +37,7 @@ const MAX_GRANTS: usize = 32;
 const MAX_REDIRECT_URIS: usize = 16;
 const MAX_URI_CHARS: usize = 2_048;
 const MAX_CLIENT_NAME_CHARS: usize = 100;
+const MAX_CLIENT_ID_CHARS: usize = 128;
 /// `state` is opaque to us (RFC 6749 §4.1.1); Gemini sends an encrypted one of about 1.1 KiB.
 const MAX_STATE_CHARS: usize = 8_192;
 pub const OAUTH_BODY_LIMIT_BYTES: usize = 16 * 1024;
@@ -367,7 +368,7 @@ impl OAuthServer {
     /// The approved clients, one entry each, newest approval first.
     pub fn clients(&self) -> Vec<RemoteClientSummary> {
         let inner = self.lock();
-        client_summaries(&inner.records, &inner.last_used)
+        client_summaries(&inner.records, &inner.last_used, now_ms())
     }
 
     /// Removes the client and every token issued to it.
@@ -565,15 +566,16 @@ impl OAuthServer {
         inner.pending_clients.push_back(client);
     }
 
-    /// Takes back a client whose registration is gone: a restart, an eviction or a revocation
-    /// forgets it, while Gemini keeps one `client_id` per address and never registers again.
-    /// Anyone may register any acceptable redirect URI, so this grants nothing a new registration
-    /// would not; the pairing code still decides.
-    fn readopt(client_id: &str, redirect_uri: &str, now: u64) -> Option<OAuthClient> {
-        let issued_here = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(client_id)
-            .is_ok_and(|bytes| bytes.len() == 32);
-        (issued_here && redirect_uri_is_acceptable(redirect_uri)).then(|| OAuthClient {
+    /// Takes a client that is not registered. A restart, an eviction or a revocation forgets one,
+    /// while Gemini keeps one `client_id` per address and never registers again; Muse can ask its
+    /// user for an id instead of registering, and any they enter will do. Anyone may register any
+    /// acceptable redirect URI, so this grants nothing a registration would not; the pairing code
+    /// still decides.
+    fn adopt(client_id: &str, redirect_uri: &str, now: u64) -> Option<OAuthClient> {
+        let usable = (1..=MAX_CLIENT_ID_CHARS).contains(&client_id.len())
+            && client_id.bytes().all(|byte| byte.is_ascii_graphic())
+            && !McpCaller::is_connection(client_id);
+        (usable && redirect_uri_is_acceptable(redirect_uri)).then(|| OAuthClient {
             client_id: client_id.to_owned(),
             client_name: None,
             redirect_uris: vec![redirect_uri.to_owned()],
@@ -606,13 +608,13 @@ impl OAuthServer {
             None => {
                 let Some(client) = param("client_id")
                     .zip(param("redirect_uri"))
-                    .and_then(|(id, uri)| Self::readopt(id, uri, now))
+                    .and_then(|(id, uri)| Self::adopt(id, uri, now))
                 else {
                     return page(
                         400,
                         &self.notice(
                             "未知的客户端 / Unknown client",
-                            "这个客户端没有在这台手机上注册。请在智能体里重新添加连接。 / This client is not registered on this phone. Add the connection again in your agent.",
+                            "智能体没有提供可用的 Client ID 或回调地址。请在智能体里重新添加连接。 / The agent sent no usable client ID or redirect URI. Add the connection again in your agent.",
                         ),
                     );
                 };
@@ -893,9 +895,9 @@ impl OAuthServer {
                 {
                     records.grants.remove(index);
                     retain_granted_clients(&mut records);
-                    if self.persistence.commit(&records).is_ok() {
-                        inner.records = records;
-                    }
+                    // It ends here even when that cannot be saved; the next save takes it along.
+                    let _ = self.persistence.commit(&records);
+                    inner.records = records;
                     return refuse(&mut inner, AuthFailure::RefreshReused);
                 }
                 let Some(index) = replaced.or_else(|| {
@@ -1073,33 +1075,29 @@ fn redirect_host(client: &OAuthClient) -> Option<String> {
     uri.host_str().map(str::to_owned)
 }
 
-/// The approved clients in `records`, newest approval first. `last_used` holds when each grant
+/// The clients in `records` whose approval still holds at `now`, newest first. `last_used` holds when each grant
 /// last called, as far as the running server has seen.
 pub fn client_summaries(
     records: &OAuthRecords,
     last_used: &HashMap<String, u64>,
+    now: u64,
 ) -> Vec<RemoteClientSummary> {
     let mut summaries = records
         .clients
         .iter()
-        .map(|client| {
-            let grants = records
-                .grants
-                .iter()
-                .filter(|grant| grant.client_id == client.client_id);
-            RemoteClientSummary {
+        .filter_map(|client| {
+            let grants = records.grants.iter().filter(|grant| {
+                grant.client_id == client.client_id && grant.refresh_expires_ms > now
+            });
+            Some(RemoteClientSummary {
                 client_id: client.client_id.clone(),
                 client_name: client.client_name.clone(),
                 redirect_host: redirect_host(client).unwrap_or_default(),
-                authorized_ms: grants
-                    .clone()
-                    .map(|grant| grant.created_ms)
-                    .max()
-                    .unwrap_or(client.registered_ms),
+                authorized_ms: grants.clone().map(|grant| grant.created_ms).max()?,
                 last_used_ms: grants
                     .filter_map(|grant| last_used.get(&grant.grant_id).copied())
                     .max(),
-            }
+            })
         })
         .collect::<Vec<_>>();
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.authorized_ms));
@@ -1406,7 +1404,7 @@ fn page(status: u16, content: &str) -> HttpReply {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -1732,6 +1730,16 @@ mod tests {
             RemoteOutcome::ServeMcp { .. }
         ));
 
+        // An approval that ran out is no agent that can call.
+        assert_eq!(server.clients().len(), 1);
+        let stored = memory.committed.lock().unwrap().last().unwrap().clone();
+        let expired = now_ms() + REFRESH_TOKEN_MS + 1;
+        assert!(client_summaries(&stored, &HashMap::new(), expired).is_empty());
+
+        // The approval ends even when that cannot be saved.
+        memory
+            .refuse
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let reused = server.token(
             format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}")
                 .as_bytes(),
@@ -1802,7 +1810,11 @@ mod tests {
         assert!(server.clients().is_empty());
 
         for refused in [
-            query.replace(&client_id, "not-an-id-from-here"),
+            query.replace(&client_id, "local"),
+            query.replace(&client_id, "chatgpt_tunnel"),
+            query.replace(&client_id, "a%20b"),
+            query.replace(&client_id, ""),
+            query.replace(&client_id, &"1".repeat(MAX_CLIENT_ID_CHARS + 1)),
             query
                 .replace(&client_id, &random_token())
                 .replace("https%3A%2F%2Fclient", "http%3A%2F%2Fclient"),
@@ -1811,6 +1823,24 @@ mod tests {
             assert_eq!(refused.status, 400);
             assert!(refused.headers.iter().all(|(name, _)| *name != "Location"));
         }
+    }
+
+    #[test]
+    fn a_client_id_the_user_entered_pairs_as_well() {
+        let (server, _) = server();
+        let opened = reply(call(&server, "GET", &authorization_query("1"), &[], ""));
+        assert_eq!(opened.status, 200);
+        let html = String::from_utf8(opened.body).unwrap();
+        let start = html.find("name=request value=\"").unwrap() + "name=request value=\"".len();
+        let request = html[start..start + html[start..].find('"').unwrap()].to_owned();
+        assert_eq!(approve(&server, &request, "123456").status, 401);
+        let pairing = server.start_pairing();
+        let code = code_from(&approve(&server, &request, &pairing.code));
+        let issued = exchange(&server, "1", &code, VERIFIER);
+        assert_eq!(issued.status, 200);
+        // It is held to the callback it was approved with.
+        let elsewhere = authorization_query("1").replace("client.example.com", "evil.example");
+        assert_eq!(reply(call(&server, "GET", &elsewhere, &[], "")).status, 400);
     }
 
     #[test]

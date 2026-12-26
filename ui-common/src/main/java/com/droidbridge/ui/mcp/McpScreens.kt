@@ -46,7 +46,6 @@ import com.droidbridge.ui.R
 import com.droidbridge.ui.settings.BackButton
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.client.RuntimeConnection
-import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.mcp.McpSettingsView
@@ -254,7 +253,7 @@ fun McpRoute(
                         headlineContent = { Text(stringResource(R.string.mcp_runtime_state)) },
                         leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
                         supportingContent = {
-                            Text(stringResource(if (state.unread) R.string.state_error else mcpStateLabel(HomeProjection.mcpRow(settings))))
+                            Text(stringResource(if (state.unread) R.string.state_error else mcpStateLabel(settings)))
                             if (!state.unread && settings.enabled && settings.listener != McpListenerState.Running) {
                                 Text(stringResource(failedReason ?: R.string.state_error))
                             }

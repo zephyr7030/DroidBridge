@@ -6,6 +6,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -84,16 +85,17 @@ class SecondScreenPresenter(
                 override fun frame(afterFrame: Long) = link.frame(afterFrame)
 
                 override fun act(operation: String) {
-                    scope.launch { perform(operation) }
+                    scope.launch { perform(operation, facts["task_id"]) }
                 }
 
-                override suspend fun refresh() = perform("status")
+                override suspend fun refresh() = perform("status", task = null)
 
-                private suspend fun perform(operation: String) {
+                /** [task] is the one the user saw when they pressed. */
+                private suspend fun perform(operation: String, task: JsonElement?) {
                     try {
-                        val facts = link.call(step(operation)).facts
+                        val answered = link.call(step(operation, task)).facts
                         try {
-                            present(link, facts)
+                            present(link, answered)
                         } catch (error: RuntimeException) {
                             if (error is CancellationException) throw error
                             closeUnseen(link, error)
@@ -107,7 +109,10 @@ class SecondScreenPresenter(
         )
     }
 
-    private fun step(name: String) = buildJsonObject { put("operation", name) }
+    private fun step(name: String, task: JsonElement? = null) = buildJsonObject {
+        put("operation", name)
+        task?.let { put("task_id", it) }
+    }
 
     companion object {
         private const val LOG_TAG = "DroidBridgeSecondScreen"
@@ -127,10 +132,14 @@ class SecondScreenPresenter(
 /** Whether a second screen ended with its session since an agent last heard of it. */
 class SecondScreenLosses {
     private var openIn: Long? = null
+    private var latest = 0L
     private var untold = false
 
     @Synchronized
     fun onAnswer(session: Long, facts: JsonObject) {
+        // A late answer of a session before says nothing of the one that followed.
+        if (session < latest) return
+        latest = session
         openIn = session.takeIf { facts["open"]?.jsonPrimitive?.booleanOrNull == true }
         if (facts["refused"] == SecondScreenPresenter.LOST.facts["refused"]) untold = false
     }
