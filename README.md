@@ -201,6 +201,22 @@ The endpoint speaks MCP 2026-07-28 and also serves clients that begin with `init
 
 </details>
 
+### Common errors
+
+For a failed remote connection, first look at **Remote connection** in the app: it shows why the last sign-in failed.
+
+| What you see | Cause and fix |
+|---|---|
+| "Unknown client" | Up to 0.9.5, only client IDs that DroidBridge issued are accepted. Update to 0.9.6 or later, then enter any ID if the agent asks for one, such as `1` |
+| 403 with `error 1010` | Cloudflare refuses the default signature of some programs, such as Python's `urllib`, and the request never reaches the phone. Send a `User-Agent` of your own, for example `DroidBridge-Connector/1.0`. If the agent cannot, turn off **Browser integrity check** in Cloudflare under **Security → Settings**; this applies to the whole domain |
+| 403 without that number, through your own tunnel | The tunnel rewrites the `Host` header. Leave it as it is |
+| 401 before signing in | Normal. The agent has to open the sign-in page and pair |
+| 502 or 530 | The tunnel is up but DroidBridge is not, or the phone is offline. Open DroidBridge, check that the remote connection is on, and try again after a minute |
+| Muse: "We couldn't complete this app connection" after pairing | The browser that opened the sign-in page is signed in to another Muse account than the Muse app. Use the same account in both, then connect again |
+| "Authorization expired", or the pairing code is refused | The sign-in page and the pairing code last 10 minutes, and 5 wrong codes end the pairing. Start again from the agent and get a new code |
+| `invalid_target` | The agent still has an old address. Add the connection again with the address the app shows now |
+| The agent connected before and now has to sign in again | An approval ends when you revoke it or after 30 days without use. Pair again |
+
 ## Automations
 
 Have an agent create one once, and the phone keeps running it, with no agent, computer or open conversation.
