@@ -5,8 +5,9 @@
 <title>DroidBridge poster</title>
 <!--
   One 1280x640 design for every poster. tools/render-poster.ps1 renders it headless; the language
-  comes from the URL hash (#zh or #en). Screens are the files in ../screenshots/<lang>/, so after a
-  UI change: replace those screenshots, then run the script. Nothing here is generated imagery.
+  comes from the URL hash (#zh or #en). The three screens are phone screenshots in <lang>/: the request
+  and its answer, the agent at work in the small window, and the app itself. README.md says how to
+  retake them.
 -->
 <style>
   :root {
@@ -53,15 +54,15 @@
     border-radius: 50%; background: var(--cyan); color: #04307a; font-size: 16px; font-weight: 900;
   }
   .foot { position: absolute; left: 0; bottom: 0; font-size: 18px; opacity: .82; letter-spacing: .3px; }
-  .phones { position: absolute; left: 640px; top: 0; width: 640px; height: 640px; }
+  .phones { position: absolute; left: 632px; top: 0; width: 640px; height: 640px; }
   .phone {
     position: absolute; width: 238px; padding: 8px; border-radius: 40px; background: #0a1226;
     box-shadow: 0 34px 60px rgba(3, 20, 70, .5), inset 0 0 0 1px rgba(255, 255, 255, .12);
   }
-  .phone img { display: block; width: 222px; border-radius: 32px; }
-  .phone.back-left { left: 6px; top: 118px; transform: rotate(-5deg); }
-  .phone.front { left: 196px; top: 50px; z-index: 2; }
-  .phone.back-right { left: 386px; top: 136px; transform: rotate(5deg); }
+  .phone img { display: block; width: 100%; border-radius: 32px; }
+  .phone.back-left { left: 2px; top: 122px; width: 218px; transform: rotate(-5deg); }
+  .phone.front { left: 194px; top: 44px; width: 250px; z-index: 2; }
+  .phone.back-right { left: 416px; top: 134px; width: 218px; transform: rotate(5deg); }
 </style>
 </head>
 <body>
@@ -73,9 +74,9 @@
     <div class="foot" id="foot"></div>
   </div>
   <div class="phones">
-    <div class="phone back-left"><img id="shot-home" alt=""></div>
-    <div class="phone back-right"><img id="shot-capabilities" alt=""></div>
-    <div class="phone front"><img id="shot-second-screen" alt=""></div>
+    <div class="phone back-left"><img id="shot-chat" alt=""></div>
+    <div class="phone back-right"><img id="shot-home" alt=""></div>
+    <div class="phone front"><img id="shot-work" alt=""></div>
   </div>
   <script id="strings" type="application/json">
   {
@@ -109,8 +110,8 @@
       item.textContent = chip;
       chips.appendChild(item);
     }
-    for (const name of ['home', 'capabilities', 'second-screen']) {
-      document.getElementById('shot-' + name).src = '../screenshots/' + lang + '/' + name + '.png';
+    for (const name of ['chat', 'work', 'home']) {
+      document.getElementById('shot-' + name).src = lang + '/' + name + '.png';
     }
   </script>
 </body>

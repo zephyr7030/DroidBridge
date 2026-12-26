@@ -21,8 +21,10 @@ pwsh tools/render-poster.ps1
    It sets the dark theme, a clean status bar and each language, taps through Home, Settings,
    Execution & access and Agent connection, and writes `../screenshots/{zh,en}/*.png` (540 px wide).
    The taps are at fractions of the screen, so check the pages after a layout change.
-   `second-screen.png` (an app in the small window over a page without private content) and the
-   README recordings in `../demo/{zh,en}/` are taken by hand.
-2. Run `pwsh tools/render-poster.ps1` and commit the screenshots and the four posters.
+   The README recordings in `../demo/{zh,en}/` are taken by hand.
+2. When a page on the posters changed, retake it by hand in the light theme on a phone, 540 px wide,
+   without private content: `{zh,en}/chat.png` (a request in Gemini and its answer), `work.png` (the
+   agent in the small window over another page) and `home.png` (Home with that agent's activity).
+3. Run `pwsh tools/render-poster.ps1` and commit the pictures and the four posters.
 
 Wording, colors and layout live in `poster.html` (the strings are one JSON block at the bottom).
