@@ -6,11 +6,11 @@
     <string name="action_continue">继续</string>
     <string name="action_download_update">下载更新</string>
     <string name="action_not_yet">还没有</string>
-    <string name="agent_chatgpt">ChatGPT 官方隧道</string>
-    <string name="agent_chatgpt_body">用于网页版 ChatGPT</string>
+    <string name="agent_chatgpt">ChatGPT（dot）官方隧道</string>
+    <string name="agent_chatgpt_body">用于 ChatGPT 客户端和 dot</string>
     <string name="agent_local_mcp">本地 MCP</string>
     <string name="agent_local_mcp_body">用于本机或连接到手机的电脑上的智能体</string>
-    <string name="agent_other">远程连接（含 Claude、Gemini、Antigravity）</string>
+    <string name="agent_other">远程连接（含 Gemini、Claude、Antigravity）</string>
     <string name="agent_other_body">用于云端或其他设备上的智能体</string>
     <string name="autostart_confirm_body">本应用无法获取本设置状态，请自行确认。</string>
     <string name="autostart_confirm_title">已经允许自启动了吗？</string>

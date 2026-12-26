@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PointF
-import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -31,8 +30,6 @@ import com.droidbridge.secondscreen.collectHierarchy
 import com.droidbridge.secondscreen.identity
 import com.droidbridge.secondscreen.nodeFacts
 import com.droidbridge.standalone.DroidBridgeApplication
-import java.security.MessageDigest
-import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -42,7 +39,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -138,13 +134,6 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
                         display = graph.visualDisplay,
                         validatesFence = graph.hostController::validatesFence,
                         onSceneStored = ::scheduleSceneExpiry,
-                    ),
-                    primitives = setOf(
-                        AndroidPrimitive.AccessibilityObserve,
-                        AndroidPrimitive.AccessibilityNodeAction,
-                        AndroidPrimitive.AccessibilityGesture,
-                        AndroidPrimitive.AccessibilityText,
-                        AndroidPrimitive.AccessibilityKey,
                     ),
                 ),
             ),

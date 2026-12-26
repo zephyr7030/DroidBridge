@@ -34,16 +34,6 @@ impl MaintenanceBlocker {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CommitPhase {
-    LockWait,
-    Parse,
-    DomainMutation,
-    Serialize,
-    TempWriteFsync,
-    RenameDirectoryFsync,
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CommitInstrumentation {
     pub lock_wait_ns: u128,

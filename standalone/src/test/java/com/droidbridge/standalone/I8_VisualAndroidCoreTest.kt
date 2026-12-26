@@ -6,7 +6,6 @@ import com.droidbridge.standalone.execution.android.AccessibilitySceneStore
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
 import com.droidbridge.standalone.execution.android.AndroidExecutionRegistry
 import com.droidbridge.standalone.execution.android.AndroidExecutionResult
-import com.droidbridge.standalone.execution.android.AndroidPrimitive
 import com.droidbridge.standalone.execution.android.CapabilityRegistration
 import com.droidbridge.standalone.execution.android.RegisteredCapabilityState
 import com.droidbridge.standalone.execution.android.VisualDisplaySnapshot
@@ -135,50 +134,15 @@ class I8_VisualAndroidCoreTest {
         val slot = ProjectionSessionSlot<String>()
         val generation = slot.publish("session-one")
 
-        assertSame("session-one", slot.current(generation))
+        assertSame("session-one", slot.current())
         assertThrows(IllegalStateException::class.java) { slot.publish("session-two") }
         val removed = slot.take()
         assertEquals("session-one", removed)
-        assertNull(slot.current(generation))
+        assertNull(slot.current())
         released.add(requireNotNull(removed))
         assertEquals(listOf("session-one"), released)
         assertNull(slot.take())
         assertTrue(slot.publish("session-three") > generation)
-    }
-
-    @Test
-    fun I8_VIS_G04_sharedPrimitiveNameRemainsAddressableAtEachCapabilityGeneration() {
-        val registry = AndroidExecutionRegistry { _, _, _, _, _ -> true }
-        val framework = AndroidExecutionBridge { AndroidExecutionResult(byteArrayOf(1)) }
-        val accessibility = AndroidExecutionBridge { AndroidExecutionResult(byteArrayOf(2)) }
-        registry.register(
-            CapabilityRegistration(
-                "android.framework",
-                RegisteredCapabilityState.Available,
-                null,
-                7,
-                framework,
-                setOf(AndroidPrimitive.AccessibilityObserve),
-            ),
-        )
-        registry.register(
-            CapabilityRegistration(
-                "visual.accessibility",
-                RegisteredCapabilityState.Available,
-                null,
-                11,
-                accessibility,
-                setOf(AndroidPrimitive.AccessibilityObserve),
-            ),
-        )
-
-        assertSame(framework, registry.executor(AndroidPrimitive.AccessibilityObserve, 7))
-        assertSame(accessibility, registry.executor(AndroidPrimitive.AccessibilityObserve, 11))
-        // A companion call carries the execution's fence, not a capability generation, so the
-        // observation has to reach the component registered under the key that owns it.
-        assertSame(accessibility, registry.executor("visual.accessibility"))
-        assertSame(framework, registry.executor("android.framework"))
-        assertNull(registry.executor("visual.media_projection_session"))
     }
 
     @Test
@@ -205,7 +169,6 @@ class I8_VisualAndroidCoreTest {
                     null,
                     99,
                     service,
-                    setOf(AndroidPrimitive.AccessibilityObserve),
                 ),
             ),
         )
@@ -220,44 +183,6 @@ class I8_VisualAndroidCoreTest {
             ),
             sunk,
         )
-    }
-
-    @Test
-    fun I8_VIS_G04_conflictingPrimitiveRegistrationIsRejectedWithoutPartialMutation() {
-        var sinkCalls = 0
-        val registry = AndroidExecutionRegistry { _, _, _, _, _ ->
-            sinkCalls += 1
-            true
-        }
-        val first = AndroidExecutionBridge { AndroidExecutionResult(byteArrayOf(1)) }
-        val conflicting = AndroidExecutionBridge { AndroidExecutionResult(byteArrayOf(2)) }
-        registry.register(
-            CapabilityRegistration(
-                "first",
-                RegisteredCapabilityState.Available,
-                null,
-                7,
-                first,
-                setOf(AndroidPrimitive.AccessibilityObserve),
-            ),
-        )
-
-        assertThrows(IllegalArgumentException::class.java) {
-            registry.register(
-                CapabilityRegistration(
-                    "conflicting",
-                    RegisteredCapabilityState.Available,
-                    null,
-                    7,
-                    conflicting,
-                    setOf(AndroidPrimitive.AccessibilityObserve),
-                ),
-            )
-        }
-
-        assertEquals(1, sinkCalls)
-        assertSame(first, registry.executor(AndroidPrimitive.AccessibilityObserve, 7))
-        assertNull(registry.executor("conflicting", 7))
     }
 
     private fun proof(revision: Long, hash: String) = AccessibilitySceneProof(

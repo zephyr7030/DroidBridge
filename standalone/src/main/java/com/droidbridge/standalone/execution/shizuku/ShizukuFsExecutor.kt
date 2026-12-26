@@ -129,6 +129,11 @@ internal object ShizukuFsExecutor {
             Os.remove(operation.path)
             ShizukuFsResult(completed())
         }
+        is ShizukuFsOperation.RemoveDirectory -> {
+            // The trailing slash makes the kernel refuse anything but a directory.
+            Os.remove(operation.path + "/")
+            ShizukuFsResult(completed())
+        }
         is ShizukuFsOperation.Readlink -> ShizukuFsResult(
             JSONObject().put("target", Os.readlink(operation.path)).toString().toByteArray(),
         )

@@ -15,7 +15,7 @@ foreach($pair in @(
     $pattern = '(?m)^\s*{0}\s*=\s*"{1}"' -f [regex]::Escape($pair[0]), [regex]::Escape($pair[1])
     Require ($versions -match $pattern) "$($pair[0])=$($pair[1]) required"
 }
-foreach($v in @('1.3.0','1.1.7','1.5.1')) { Require ($versions.Contains($v)) "required stable Android dependency version $v absent" }
+foreach($v in @('1.1.7','1.5.1')) { Require ($versions.Contains($v)) "required stable Android dependency version $v absent" }
 foreach($forbidden in @('androidx.navigation:navigation-','androidx.appcompat','androidx.fragment','room','workmanager','hilt','koin','retrofit','okhttp','rxjava')) {
     if($versions.ToLowerInvariant().Contains($forbidden.ToLowerInvariant())) { throw "DEPENDENCY_CHECK_FAILED: forbidden dependency family in catalog: $forbidden" }
 }
@@ -23,7 +23,7 @@ foreach($forbidden in @('androidx.navigation:navigation-','androidx.appcompat','
 $cargo = Get-Content 'rust/Cargo.toml' -Raw
 $expectedCargo = @(
 'serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }',
-'serde_json = "=1.0.151"','schemars = "=1.2.2"','thiserror = "=2.0.20"',
+'serde_json = "=1.0.151"','schemars = "=1.2.2"',
 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net", "fs"] }',
 'uuid = { version = "=1.26.0", default-features = false, features = ["v4", "serde", "std"] }',
 'sha2 = "=0.11.0"','base64 = "=0.23.1"',

@@ -11,7 +11,7 @@ use runtime::{
     AutomationAdmission, AutomationClock, AutomationScheduler, AutomationWakeDue,
     AutomationWakeProjection, CapabilitySnapshot, NetworkDefaultChangedEvent,
     NetworkDefaultEventIngress, NetworkDefaultEventSource, NetworkDefaultSourceRegistration,
-    NetworkEventDelivery, PortFuture, RecoveryProof, RuntimeCore,
+    NetworkEventDelivery, NotificationEvents, PortFuture, RecoveryProof, RuntimeCore,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
 };
 use serde_json::{Value, json};
@@ -265,6 +265,29 @@ async fn settled(persistence: &FakePersistence, executions: usize) {
 }
 
 #[tokio::test]
+async fn i9_the_app_can_tell_the_run_it_asked_for() {
+    let (core, persistence) = make_core();
+    let minutely = json!({"type": "interval", "every_ms": 60_000});
+    let id = save(&core, 1, "minutely", true, minutely).await;
+    let run = json!({"automation_id": id});
+    let get = json!({"automation_id": id, "history_limit": 20});
+    let asked = mutate(&core, 2, "run", run.clone()).await;
+    let waiting = mutate(&core, 3, "get", get.clone()).await;
+    assert_eq!(waiting["result"]["run_waiting"], true, "{waiting}");
+
+    let clock = ManualClock::at(&at_minutes(0));
+    AutomationScheduler::new(core.clone(), clock)
+        .admit_requested_runs()
+        .await
+        .unwrap();
+    settled(&persistence, 1).await;
+    let begun = mutate(&core, 4, "get", get.clone()).await;
+    assert_eq!(begun["result"]["run_waiting"], false, "{begun}");
+    let begun = &begun["result"]["history"][0];
+    assert_eq!(begun["triggered_at"], asked["result"]["requested_at"]);
+}
+
+#[tokio::test]
 async fn i9_g02_every_host_wake_projects_the_same_persisted_due() {
     let (core, persistence) = make_core();
     let minutely = save(
@@ -301,7 +324,9 @@ async fn i9_g02_every_host_wake_projects_the_same_persisted_due() {
     .await;
 
     assert_eq!(
-        core.earliest_automation_due().await.unwrap(),
+        core.earliest_automation_due(&at_minutes(0), &[])
+            .await
+            .unwrap(),
         Some(at_minutes(1))
     );
     assert_eq!(
@@ -322,7 +347,9 @@ async fn i9_g02_every_host_wake_projects_the_same_persisted_due() {
         panic!("the minutely due is admitted");
     };
     assert_eq!(
-        core.earliest_automation_due().await.unwrap(),
+        core.earliest_automation_due(&at_minutes(0), &[])
+            .await
+            .unwrap(),
         Some(at_minutes(60))
     );
     assert!(
@@ -341,7 +368,9 @@ async fn i9_g02_every_host_wake_projects_the_same_persisted_due() {
         Some(at_minutes(2).as_str())
     );
     assert_eq!(
-        core.earliest_automation_due().await.unwrap(),
+        core.earliest_automation_due(&at_minutes(0), &[])
+            .await
+            .unwrap(),
         Some(at_minutes(2))
     );
 }
@@ -375,7 +404,9 @@ async fn i9_g02_scheduler_wake_admits_dues_and_returns_the_next_arm() {
     settled(&persistence, 1).await;
     assert_eq!(persistence.snapshot().automation_executions.len(), 1);
     assert_eq!(
-        core.earliest_automation_due().await.unwrap(),
+        core.earliest_automation_due(&at_minutes(0), &[])
+            .await
+            .unwrap(),
         Some(at_minutes(4))
     );
 }
@@ -453,6 +484,7 @@ async fn i9_g03_only_the_registered_events_admit_exact_matches() {
 #[tokio::test]
 async fn a_new_notification_runs_the_automation_waiting_for_its_app_and_words() {
     let (core, persistence) = make_core();
+    let core = core.with_notification_events(NotificationEvents::new("com.example.own"));
     let events = core.notification_events().clone();
     let scheduler = Arc::new(AutomationScheduler::new(
         core.clone(),
@@ -510,6 +542,19 @@ async fn a_new_notification_runs_the_automation_waiting_for_its_app_and_words() 
         .map(|execution| execution.automation_id.clone())
         .collect::<Vec<_>>();
     assert_eq!(owners, vec![code]);
+
+    // What an Automation shows could start it again, so it cannot wait for DroidBridge's own.
+    let own = submit(
+        &core,
+        3,
+        "save",
+        json!({"name": "own", "enabled": true,
+            "trigger": {"type": "event", "name": "notification.posted",
+                "match": {"package_name": "com.example.own"}},
+            "action": {"type": "delay", "duration_ms": 1}}),
+    )
+    .await;
+    assert_eq!(own["error"]["code"], "INVALID_ARGUMENT", "{own}");
     running.abort();
 }
 

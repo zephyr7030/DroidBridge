@@ -104,6 +104,7 @@ import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
 import com.droidbridge.ui.product.tasks.TaskFilter
 import com.droidbridge.ui.product.tasks.TaskRepository
+import com.droidbridge.ui.product.tasks.TaskSummary
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.common.ReasonText
 import com.droidbridge.ui.common.RefreshIndicator
@@ -122,8 +123,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.droidbridge.ui.common.answer
 import com.droidbridge.ui.common.readIfFree
-import com.droidbridge.ui.product.home.HomeTasks
+import com.droidbridge.ui.product.home.HomeFeed
+import com.droidbridge.ui.product.home.HomeFeedRow
+import com.droidbridge.ui.product.activity.ActivityEntry
+import com.droidbridge.ui.product.activity.ActivityReplies
+import com.droidbridge.ui.activity.ActivityRow
+import com.droidbridge.ui.common.KeepCurrent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -142,8 +150,8 @@ data class HomeUiState(
     val tunnelFailed: Boolean = false,
     val remote: RemoteSettings? = null,
     val remoteFailed: Boolean = false,
-    val tasks: HomeTasks? = null,
-    val tasksFailed: Boolean = false,
+    val feed: HomeFeed? = null,
+    val feedFailed: Boolean = false,
     val refreshing: Boolean = false,
     /** Executions a lost instance left running, when that authority has answered. */
     val strandedExecutions: Int? = null,
@@ -152,9 +160,9 @@ data class HomeUiState(
     /** The error token of the last clear that did not succeed. */
     val strandedClearError: String? = null,
 ) {
-    /** Home has something to show once any connection or the Tasks have been read. */
-    val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || tasks != null
-    val loadFailed: Boolean get() = !loaded && mcpFailed && tasksFailed
+    /** Home has something to show once any connection or the feed has been read. */
+    val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || feed != null
+    val loadFailed: Boolean get() = !loaded && mcpFailed && feedFailed
 
     /** Whether any connection is switched on, as last read. */
     val connectionEnabled: Boolean
@@ -176,6 +184,9 @@ class HomeViewModel(
     private val tasks: TaskRepository,
 ) : ViewModel() {
     private val requests = Mutex()
+    private val feedRequests = Mutex()
+    private var lastCalls = emptyList<ActivityEntry>()
+    private var lastEnded = emptyList<TaskSummary>()
     private val mutableState = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = mutableState.asStateFlow()
 
@@ -192,18 +203,24 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun read() = coroutineScope {
-        val taskRows = async {
-            val active = tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) as? PublicResult.Success
-            val ended = tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) as? PublicResult.Success
-            if (active == null || ended == null) null else HomeProjection.tasks(active.value, ended.value)
+    suspend fun pollFeed() = feedRequests.readIfFree {
+        val calls = answer { client.activity() }?.let(ActivityReplies::entries)?.also { lastCalls = it }
+        val active = tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) as? PublicResult.Success
+        val ended = tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) as? PublicResult.Success
+        ended?.let { lastEnded = it.value }
+        // What is over stays as it was last read; what was running then may be over by now.
+        val feed = withContext(Dispatchers.Default) {
+            HomeProjection.feed(lastCalls, active?.value.orEmpty(), lastEnded)
         }
+        mutableState.update { it.copy(feed = feed, feedFailed = calls == null || active == null || ended == null) }
+    }
+
+    private suspend fun read() = coroutineScope {
         val mcp = async { answer { client.mcpSettings() }?.let(McpSettingsReplies::settings) }
         val tunnel = async { answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings) }
         val remote = async { answer { client.remoteSettings() }?.let(RemoteReplies::parse)?.first }
         // The App answers a store it could not read with a negative count.
         val stranded = async { answer { client.strandedExecutions() }?.takeIf { it >= 0 } }
-        val rows = taskRows.await()
         val mcpSettings = mcp.await()
         val tunnelSettings = tunnel.await()
         val remoteSettings = remote.await()
@@ -216,8 +233,6 @@ class HomeViewModel(
                 tunnelFailed = tunnelSettings == null,
                 remote = remoteSettings ?: current.remote,
                 remoteFailed = remoteSettings == null,
-                tasks = rows ?: current.tasks,
-                tasksFailed = rows == null,
                 strandedExecutions = strandedExecutions ?: current.strandedExecutions,
                 strandedReadFailed = strandedExecutions == null,
             )
@@ -284,6 +299,7 @@ fun HomeRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     KeepHomeCurrent(viewModel)
+    KeepCurrent { viewModel.pollFeed() }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     // A Runtime that has not started yet reports itself unavailable, which is indistinguishable
     // from one that cannot start until this grace passes; until then Home reads as loading.
@@ -408,35 +424,42 @@ private fun HomeContent(
         if (state.strandedReadFailed && snapshot?.readiness != RuntimeReadiness.Ready) {
             item(key = "stranded:error") { Box(Modifier.padding(top = 16.dp)) { StrandedReadErrorCard(refreshStranded) } }
         }
-        val tasks = state.tasks
-        item(key = "tasks") {
+        val feed = state.feed
+        item(key = "feed") {
             Row(Modifier.padding(top = 16.dp)) {
-                SectionTitle(R.string.nav_tasks)
-                if (tasks != null && !state.tasksFailed && tasks.activeCount > 0) {
-                    Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:tasks:badge")) {
-                        Text(HomeProjection.countLabel(tasks.activeCount, HomeProjection.TASK_PAGE_LIMIT))
+                SectionTitle(R.string.home_feed_title)
+                if (feed != null && !state.feedFailed && feed.activeCount > 0) {
+                    Badge(modifier = Modifier.padding(start = 8.dp).testTag("home:feed:badge")) {
+                        Text(HomeProjection.countLabel(feed.activeCount, HomeProjection.TASK_PAGE_LIMIT))
                     }
                 }
             }
         }
-        if (state.tasksFailed) {
-            item(key = "tasks:error") {
-                GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("home:tasks", retry = null) }
+        if (state.feedFailed) {
+            item(key = "feed:error") {
+                GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("home:feed", retry = null) }
             }
-        } else if (tasks != null && tasks.rows.isEmpty()) {
-            item(key = "tasks:empty") {
+        } else if (feed != null && feed.rows.isEmpty()) {
+            item(key = "feed:empty") {
                 GroupCard {
                     GroupItem(
-                        headlineContent = { Text(stringResource(R.string.tasks_empty)) },
-                        modifier = Modifier.testTag("home:tasks:empty"),
+                        headlineContent = { Text(stringResource(R.string.activity_empty)) },
+                        modifier = Modifier.testTag("home:feed:empty"),
                     )
                 }
             }
         }
         // Each row on its own, so that opening Home builds only the ones on screen.
-        val rows = tasks?.rows.orEmpty()
-        itemsIndexed(rows, key = { _, task -> task.taskId }, contentType = { _, _ -> "task" }) { index, task ->
-            TaskRow(task, Modifier.inGroup(index, rows.size)) { openTask(task.taskId) }
+        val rows = feed?.rows.orEmpty()
+        itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { index, row ->
+            val modifier = Modifier.animateItem().inGroup(index, rows.size)
+            when (row) {
+                is HomeFeedRow.Task -> TaskRow(row.task, modifier) { openTask(row.task.taskId) }
+                is HomeFeedRow.Call -> {
+                    val task = row.entry.taskId
+                    ActivityRow(row.entry, if (task == null) modifier else modifier.clickable { openTask(task) })
+                }
+            }
         }
     }
 }

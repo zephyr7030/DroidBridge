@@ -120,25 +120,6 @@ class I8_NetSubscriptionAdapterTest {
     }
 
     @Test
-    fun I8_NET_G12_companionLossCleansTheCallbackLocallyBeforeSourceReplacement() {
-        val order = mutableListOf<String>()
-        val access = RecordingCallbackAccess(order)
-        val foreground = mutableListOf<Boolean>()
-        val adapter = NetworkDefaultCallbackAdapter(
-            access,
-            publishes = {},
-            validatesFence = ::validatesFence,
-            setsSpecialUse = foreground::add,
-        )
-        runBlocking { adapter.execute(request(AndroidPrimitive.NetworkDefaultSubscribe)) }
-
-        assertTrue(adapter.close())
-        assertFalse(access.registered)
-        assertEquals(listOf(true, false), foreground)
-        assertTrue("connection-loss cleanup is idempotent", adapter.close())
-    }
-
-    @Test
     fun I8_NET_G12_sourceControlValidatesFencePayloadAndDescriptorBoundary() {
         val adapter = adapter(RecordingCallbackAccess(mutableListOf()))
         assertEquals(

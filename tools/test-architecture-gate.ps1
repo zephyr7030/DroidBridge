@@ -40,6 +40,8 @@ $sources = @{
     'rust/crates/runtime/src/core.rs' = 'pub struct RuntimeCore;'
     'rust/crates/runtime/src/ports.rs' = 'pub trait ExecutionPort { fn claim_and_start(&self); fn cancel(&self); }'
     'rust/crates/persistence/src/recovery.rs' = 'pub struct GuardRecoveryPlan; pub struct CleanGuardRecord;'
+    'rust/crates/persistence/src/guarded_run.rs' = 'fn guard_command() { command.arg("--lifetime-fd"); }'
+    'rust/crates/app_native/src/bin/droidbridge_exec_guard.rs' = 'fn main() { parse("--lifetime-fd") }'
     'rust/crates/app_native/src/command.rs' = 'impl CommandProcessPort for Apk {}'
     'rust/crates/daemon/src/command.rs' = $rootOnly
     "$standalone/runtimehost/RuntimeHostController.kt" = $session
@@ -65,6 +67,7 @@ try {
     Assert-Rejected 'rust/crates/runtime/src/core.rs' 'match payload { PublicPayload::Visual { call } => {} }' 'routes a tool'
     Assert-Rejected 'rust/crates/runtime/src/ports.rs' 'pub trait ExecutionPort { fn filesystem_preflight(&self); }' 'preflight of one tool'
     Assert-Rejected 'rust/crates/app_native/src/other.rs' 'pub struct GuardRecoveryPlan;' 'guard recovery belongs to'
+    Assert-Rejected 'rust/crates/daemon/src/other.rs' 'fn start() { command.arg("--lifetime-fd"); }' 'starting the guard belongs to'
     Assert-Rejected 'rust/crates/runtime/src/other.rs' 'impl CommandProcessPort for Third {}' 'a command surface belongs to'
     Assert-Rejected 'rust/crates/app_native/src/command.rs' 'impl CommandProcessPort for Apk { fn run() { libc::setuid(0) } }' 'the App changes its identity'
     Assert-Rejected 'rust/crates/daemon/src/command.rs' ($rootOnly + ' fn other() { libc::setresuid(2000) }') 'the daemon changes its identity'

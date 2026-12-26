@@ -101,7 +101,7 @@ where
             self.start(admission);
         }
         self.core
-            .earliest_automation_due_excluding(&timestamp, &blocked)
+            .earliest_automation_due(&timestamp, &blocked)
             .await
     }
 

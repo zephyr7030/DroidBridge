@@ -20,12 +20,10 @@ data class TunnelSettingsView(
     val lastCallEpochMs: Long?,
     /** The control plane's last failure token while the tunnel is not running, e.g. `http_401`. */
     val lastError: String? = null,
-    val protocolVersion: String,
 )
 
 const val OPENAI_TUNNELS_URL = "https://platform.openai.com/settings/organization/tunnels"
 const val OPENAI_API_KEYS_URL = "https://platform.openai.com/api-keys"
-const val CHATGPT_DEVELOPER_SETTINGS_URL = "https://chatgpt.com/settings/security"
 const val CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins"
 
 fun isTunnelPluginCreationReady(
@@ -76,7 +74,6 @@ object TunnelSettingsReplies {
             reason = reason,
             lastCallEpochMs = lastCallEpochMs,
             lastError = lastError,
-            protocolVersion = value.string("protocol_version"),
         )
     }.getOrNull()
 

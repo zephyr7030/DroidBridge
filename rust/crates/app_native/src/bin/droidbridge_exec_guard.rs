@@ -3,7 +3,8 @@
 #[cfg(unix)]
 mod unix_guard {
     use persistence::{
-        GuardClean, GuardCleanCause, GuardSpawned, GuardStarted, encode_guard_frame,
+        GUARD_PROOF_SEAL, GuardClean, GuardCleanCause, GuardSpawned, GuardStarted,
+        encode_guard_frame,
     };
     use std::{
         env,
@@ -11,7 +12,7 @@ mod unix_guard {
         io::{Read, Write},
         os::{
             fd::{FromRawFd, RawFd},
-            unix::process::CommandExt,
+            unix::{fs::PermissionsExt, process::CommandExt},
         },
         path::Path,
         process::{Command, ExitCode},
@@ -85,6 +86,19 @@ mod unix_guard {
                 start_ticks: read_start_ticks(Path::new("/proc/self/stat"))?,
             },
         )?;
+
+        // Its Runtime may have ended meanwhile, and a later one settled this execution as unstarted.
+        let sealed = proof.metadata().map_err(|_| ())?.permissions().mode() & GUARD_PROOF_SEAL != 0;
+        if sealed {
+            append_frame(
+                &mut proof,
+                &GuardClean {
+                    shell_exit_code: None,
+                    cause: GuardCleanCause::OwnerLost,
+                },
+            )?;
+            return Err(());
+        }
 
         let mut command = Command::new(&arguments.program);
         command.args(&arguments.arguments);

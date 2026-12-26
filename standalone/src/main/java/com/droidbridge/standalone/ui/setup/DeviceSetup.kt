@@ -8,13 +8,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import com.droidbridge.standalone.client.BackgroundFacts
-import java.io.File
 
 /**
  * Reads the device facts the setup guide needs and opens the settings pages it points to. Every

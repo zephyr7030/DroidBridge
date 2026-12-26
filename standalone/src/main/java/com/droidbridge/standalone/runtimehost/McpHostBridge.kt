@@ -4,9 +4,6 @@ import android.os.ParcelFileDescriptor
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicReference
 
-internal const val MCP_ARTIFACT_ROLE = "mcp_artifact"
-internal const val ARTIFACT_QUERY_TIMEOUT_MILLIS = 30_000L
-
 /** One S-MCP-006 artifact query answer; a `read` carries its one read-only descriptor. */
 internal class McpArtifactQueryReply(
     val payload: ByteArray,

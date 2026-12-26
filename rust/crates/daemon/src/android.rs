@@ -15,16 +15,17 @@ use runtime::{
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -184,6 +185,18 @@ impl HelperPort {
         result
     }
 
+    /// Puts [text] on the clipboard until what this returns is released.
+    pub(crate) fn hold_text(
+        &self,
+        text: &str,
+        claim: &LocalExecutionClaim,
+    ) -> Result<HeldText, DomainError> {
+        let jar = self.published()?.jar;
+        let result = HeldText::put(&jar, text, claim);
+        self.observe_denial(HelperFamily::Clipboard, &result);
+        result
+    }
+
     /// The default display's geometry, read from the framework instead of the App process.
     pub(crate) fn display_snapshot(&self) -> Result<Value, DomainError> {
         self.published()?
@@ -213,30 +226,19 @@ impl HelperPort {
         }))
     }
 
-    fn observe_denial(&self, family: HelperFamily, result: &Result<Value, DomainError>) {
+    fn observe_denial<T>(&self, family: HelperFamily, result: &Result<T, DomainError>) {
         if matches!(result, Err(error) if error.code == ErrorCode::PermissionDenied) {
             self.denied[family.index()].store(true, Ordering::Release);
         }
     }
 }
 
-/// Runs one fixed clipboard child from the API-specific jar. This native launcher clears
+/// Starts one fixed clipboard child from the API-specific jar. This native launcher clears
 /// supplementary groups and sets only GID/UID 2000 before `app_process`; the jar travels
 /// as an inherited descriptor because the module root is not traversable by UID 2000.
-pub(crate) fn run_clipboard_child(
-    jar: &Path,
-    operation: &str,
-    input: &Value,
-    claim: Option<&LocalExecutionClaim>,
-) -> Result<Value, DomainError> {
+fn start_clipboard_child(jar: &Path, operation: &str) -> Result<Child, DomainError> {
     let jar_file = File::open(jar).map_err(|_| child_failure())?;
     let jar_fd = jar_file.as_raw_fd();
-    let payload = serde_json::to_vec(input).map_err(|_| {
-        DomainError::new(
-            ErrorCode::InternalError,
-            "clipboard request encoding failed",
-        )
-    })?;
     let mut command = Command::new("/system/bin/app_process");
     command
         .env(
@@ -264,8 +266,104 @@ pub(crate) fn run_clipboard_child(
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|_| child_failure())?;
-    drop(jar_file);
+    command.spawn().map_err(|_| child_failure())
+}
+
+/// A text on the clipboard, which its child takes back once its input ends.
+pub(crate) struct HeldText {
+    child: Child,
+    input: Option<ChildStdin>,
+    answers: Receiver<String>,
+}
+
+impl HeldText {
+    fn put(jar: &Path, text: &str, claim: &LocalExecutionClaim) -> Result<Self, DomainError> {
+        let mut request = json!({"text": text}).to_string();
+        request.push('\n');
+        let mut child = start_clipboard_child(jar, "hold")?;
+        let mut input = child.stdin.take().ok_or_else(child_failure)?;
+        let output = child.stdout.take().ok_or_else(child_failure)?;
+        let (sender, answers) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output.take(CLIPBOARD_CHILD_MAX_OUTPUT)).lines() {
+                if line.is_ok_and(|line| sender.send(line).is_err()) {
+                    return;
+                }
+            }
+        });
+        let written = input.write_all(request.as_bytes());
+        let mut held = Self {
+            child,
+            input: Some(input),
+            answers,
+        };
+        match written
+            .map_err(|_| child_failure())
+            .and_then(|()| held.answer(Some(claim)))
+        {
+            Ok(()) => Ok(held),
+            Err(error) => {
+                held.release()?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Puts back what the clipboard held before, unless something else was copied since then.
+    pub(crate) fn release(mut self) -> Result<(), DomainError> {
+        self.input = None;
+        let deadline = Instant::now() + CLIPBOARD_CHILD_TIMEOUT;
+        loop {
+            match self.child.try_wait() {
+                // It fails only when the text could not be taken back.
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return Err(DomainError::new(
+                        ErrorCode::ExecutionFailed,
+                        runtime::TEXT_LEFT_ON_CLIPBOARD.reason,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn answer(&mut self, claim: Option<&LocalExecutionClaim>) -> Result<(), DomainError> {
+        let deadline = Instant::now() + CLIPBOARD_CHILD_TIMEOUT;
+        loop {
+            if let Some(claim) = claim {
+                claim.checkpoint()?;
+            }
+            match self.answers.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => {
+                    let response = serde_json::from_str(&line).map_err(|_| child_failure())?;
+                    return decode_operation_response(&response).map(|_| ());
+                }
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(_) => return Err(child_failure()),
+            }
+        }
+    }
+}
+
+/// Runs one clipboard child to its end.
+pub(crate) fn run_clipboard_child(
+    jar: &Path,
+    operation: &str,
+    input: &Value,
+    claim: Option<&LocalExecutionClaim>,
+) -> Result<Value, DomainError> {
+    let payload = serde_json::to_vec(input).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InternalError,
+            "clipboard request encoding failed",
+        )
+    })?;
+    let mut child = start_clipboard_child(jar, operation)?;
     let mut stdin = child.stdin.take().ok_or_else(child_failure)?;
     let writer = thread::spawn(move || {
         let _ = stdin.write_all(&payload);

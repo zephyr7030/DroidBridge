@@ -61,10 +61,12 @@ internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineSco
                     reply.await()
                 }
             } catch (_: android.os.RemoteException) {
+                if (!lease.remote.asBinder().isBinderAlive) return@withContext SecondScreenPresenter.LOST
                 throw ShizukuExecutionException("STALE_AUTHORITY")
             } catch (_: SecurityException) {
                 throw ShizukuExecutionException("STALE_AUTHORITY")
             } catch (_: IOException) {
+                if (!lease.remote.asBinder().isBinderAlive) return@withContext SecondScreenPresenter.LOST
                 throw ShizukuExecutionException("IO_ERROR")
             }
         }

@@ -255,31 +255,6 @@ impl RuntimeState {
         self.tasks.iter().find(|task| &task.task_id == task_id)
     }
 
-    pub fn non_terminal_count(&self) -> usize {
-        let tasks = self
-            .tasks
-            .iter()
-            .filter(|task| !task.lifecycle.is_terminal())
-            .count();
-        let synchronous = self
-            .synchronous_executions
-            .iter()
-            .filter(|execution| !execution.state.is_terminal())
-            .count();
-        let automations = self
-            .automation_executions
-            .iter()
-            .filter(|execution| {
-                matches!(
-                    execution.summary.state,
-                    contract::AutomationExecutionState::Queued
-                        | contract::AutomationExecutionState::Running
-                )
-            })
-            .count();
-        tasks + synchronous + automations
-    }
-
     pub fn total_committed_and_reserved(&self) -> Option<u64> {
         self.used_bytes.checked_add(self.reserved_bytes)
     }

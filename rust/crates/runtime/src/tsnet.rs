@@ -45,19 +45,6 @@ pub enum TsnetPhase {
     Failed,
 }
 
-impl TsnetPhase {
-    pub fn as_wire(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::NeedsLogin => "needs_login",
-            Self::FunnelUnavailable => "funnel_unavailable",
-            Self::Running => "running",
-            Self::Stopped => "stopped",
-            Self::Failed => "failed",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TsnetStatus {
     pub phase: TsnetPhase,
@@ -117,7 +104,7 @@ impl TsnetHandle {
         state_dir: &Path,
         route: TsnetRoute,
         dns_servers: &[String],
-        on_origin: Arc<dyn Fn(String) + Send + Sync>,
+        on_running: Arc<dyn Fn() + Send + Sync>,
         on_exit: Box<dyn FnOnce() + Send>,
     ) -> Result<Self, String> {
         if !binary.is_file() {
@@ -157,7 +144,7 @@ impl TsnetHandle {
             .name("droidbridge-tsnet-reader".to_owned())
             .spawn(move || {
                 let exited =
-                    read_events(stdout, status_for_reader, stopping_for_reader, on_origin);
+                    read_events(stdout, status_for_reader, stopping_for_reader, on_running);
                 if exited {
                     // Off the reader thread, which a replacement of this handle joins.
                     let _ = thread::Builder::new()
@@ -188,8 +175,19 @@ impl TsnetHandle {
             .clone()
     }
 
+    /// The address it is reached at now, once it serves there.
+    pub fn running_origin(&self) -> Option<String> {
+        let status = self.status();
+        status
+            .origin
+            .filter(|_| status.phase == TsnetPhase::Running)
+    }
+
     pub fn is_failed(&self) -> bool {
-        matches!(self.status().phase, TsnetPhase::Failed | TsnetPhase::Stopped)
+        matches!(
+            self.status().phase,
+            TsnetPhase::Failed | TsnetPhase::Stopped
+        )
     }
 
     pub fn update_dns(&self, servers: &[String]) {
@@ -245,7 +243,7 @@ fn read_events(
     stdout: impl std::io::Read,
     status: Arc<Mutex<TsnetStatus>>,
     stopping: Arc<AtomicBool>,
-    on_origin: Arc<dyn Fn(String) + Send + Sync>,
+    on_running: Arc<dyn Fn() + Send + Sync>,
 ) -> bool {
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
@@ -255,7 +253,7 @@ fn read_events(
         let Ok(event) = serde_json::from_str::<HelperEvent>(&line) else {
             continue;
         };
-        let mut ready_origin: Option<String> = None;
+        let mut running = false;
         {
             let mut current = status.lock().unwrap_or_else(PoisonError::into_inner);
             match event.event.as_str() {
@@ -270,18 +268,22 @@ fn read_events(
                 }
                 "funnel_unavailable" => {
                     current.phase = TsnetPhase::FunnelUnavailable;
-                    current.origin = event.origin.and_then(|o| crate::normalize_public_origin(&o));
+                    current.origin = event
+                        .origin
+                        .and_then(|o| crate::normalize_public_origin(&o));
                     current.enable_url = event.enable_url.filter(|u| !u.is_empty());
                     current.detail = event.detail;
                 }
                 "running" => {
-                    let normalized = event.origin.and_then(|o| crate::normalize_public_origin(&o));
+                    let normalized = event
+                        .origin
+                        .and_then(|o| crate::normalize_public_origin(&o));
                     current.phase = TsnetPhase::Running;
                     current.auth_url = None;
                     current.enable_url = None;
                     current.detail = None;
-                    current.origin = normalized.clone();
-                    ready_origin = normalized;
+                    running = normalized.is_some();
+                    current.origin = normalized;
                 }
                 "stopped" => {
                     current.phase = TsnetPhase::Stopped;
@@ -294,11 +296,11 @@ fn read_events(
             }
         }
         // Invoke callback off the reader thread so stop() joining reader can never deadlock on parent locks.
-        if let Some(origin) = ready_origin {
-            let callback = Arc::clone(&on_origin);
+        if running {
+            let callback = Arc::clone(&on_running);
             let _ = thread::Builder::new()
                 .name("droidbridge-tsnet-origin".to_owned())
-                .spawn(move || callback(origin));
+                .spawn(move || callback());
         }
     }
     let unasked = !stopping.load(Ordering::SeqCst);
@@ -344,11 +346,7 @@ pub fn tsnet_state_dir(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{TsnetPhase, TsnetStatus, device_name, read_events};
-    use std::sync::{
-        Arc, Mutex,
-        atomic::AtomicBool,
-        mpsc,
-    };
+    use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
     use std::time::Duration;
 
     #[test]
@@ -367,12 +365,11 @@ mod tests {
             input.as_bytes(),
             Arc::clone(&status),
             stopping,
-            Arc::new(move |origin| {
-                let _ = tx.send(origin);
+            Arc::new(move || {
+                let _ = tx.send(());
             }),
         );
-        let discovered = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(discovered, "https://droidbridge.tail123.ts.net");
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let final_status = status.lock().unwrap().clone();
         assert_eq!(final_status.phase, TsnetPhase::Stopped);
         assert_eq!(
@@ -400,14 +397,14 @@ mod tests {
             input.as_bytes(),
             Arc::clone(&status),
             stopping,
-            Arc::new(|_| {}),
+            Arc::new(|| {}),
         ));
         let asked = Arc::new(AtomicBool::new(true));
         assert!(!read_events(
             input.as_bytes(),
             Arc::default(),
             asked,
-            Arc::new(|_| {})
+            Arc::new(|| {})
         ));
         let final_status = status.lock().unwrap().clone();
         assert_eq!(final_status.phase, TsnetPhase::Failed);

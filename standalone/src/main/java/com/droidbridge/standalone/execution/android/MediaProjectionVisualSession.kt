@@ -88,7 +88,6 @@ internal class MediaProjectionVisualController(
                             validatesFence,
                             onFatal = { stopped(session) },
                         ),
-                        primitives = setOf(AndroidPrimitive.MediaProjectionCapture),
                     ),
                 ),
             )

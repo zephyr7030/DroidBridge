@@ -285,8 +285,7 @@ object AutomationPlans {
                 }
                 is PlanStep.OpenUrl -> call("android", "intent") {
                     put("operation", "view")
-                    val url = step.url.trim()
-                    put("data_uri", if (SCHEME.containsMatchIn(url)) url else "https://$url")
+                    put("data_uri", linkUri(step.url))
                 }
                 is PlanStep.Notify -> call("android", "notification") {
                     put("operation", "post")
@@ -307,6 +306,12 @@ object AutomationPlans {
         put("tool", tool)
         put("action", action)
         put("args", buildJsonObject(args))
+    }
+
+    /** What a link the user typed opens; one without a scheme is a web address. */
+    private fun linkUri(typed: String): String {
+        val url = typed.trim()
+        return if (SCHEME.containsMatchIn(url)) url else "https://$url"
     }
 
     private fun decodeStep(node: JsonObject): PlanStep? {
@@ -336,6 +341,7 @@ object AutomationPlans {
             "android.intent" -> args.only("operation", "data_uri")
                 ?.takeIf { it.str("operation") == "view" }
                 ?.str("data_uri")
+                ?.takeIf { linkUri(it) == it }
                 ?.let { PlanStep.OpenUrl(it, continueOnFailure) }
             "android.notification" -> args.only("operation", "title", "text")
                 ?.takeIf { it.str("operation") == "post" }

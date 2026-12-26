@@ -17,6 +17,8 @@ data class ActivityEntry(
     val tool: String,
     val action: String,
     val outcome: ActivityOutcome,
+    /** The Task the call started, which tells how the work itself ended. */
+    val taskId: String? = null,
 )
 
 object ActivityReplies {
@@ -38,6 +40,7 @@ object ActivityReplies {
                 "unknown" -> ActivityOutcome.Unknown
                 else -> error("outcome")
             },
+            taskId = if ("task_id" in this) string("task_id") else null,
         )
     }
 

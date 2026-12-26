@@ -120,10 +120,6 @@ impl McpListener {
         Ok(())
     }
 
-    pub fn state(&self) -> &'static str {
-        "running"
-    }
-
     /// `running` only while Local MCP is enabled on this listener, `stopped` while it serves
     /// remote access only, or `failed` if the token slot was poisoned.
     pub fn local_state(&self) -> &'static str {
@@ -520,7 +516,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
         let served = McpListener::serve(listener, Some(TOKEN.to_owned()), facade).unwrap();
-        assert_eq!(served.state(), "running");
 
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "task_control", "arguments": {"action": "list", "input": {}}, "_meta": meta(),

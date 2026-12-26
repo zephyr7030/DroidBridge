@@ -362,6 +362,7 @@ fun McpRoute(
 private fun listenerReason(settings: McpSettingsView): Int? = when (settings.reason) {
     "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed
     "FGS_START_REJECTED" -> R.string.reason_fgs_start_rejected
+    "SETTING_NOT_SAVED" -> R.string.reason_setting_not_saved
     else -> null
 }
 

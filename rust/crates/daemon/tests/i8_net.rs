@@ -12,11 +12,10 @@ use contract::{
     UuidV4,
 };
 use daemon::network::{
-    CaptureActivation, CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress,
-    CaptureRegistry, CaptureStep, LinkFacts, NativeNetworkPort, NetworkHostSource, SOCKET_TABLES,
-    SourceDump, complete_prefix, default_interface_of, dns_servers_from_snapshot,
-    interface_entries, link_facts, parse_sockets, reply_is_complete, route_entries, route_prefix,
-    socket_protocol_for_table,
+    CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress, CaptureRegistry, CaptureStep,
+    LinkFacts, NativeNetworkPort, NetworkHostSource, SOCKET_TABLES, SourceDump, complete_prefix,
+    default_interface_of, dns_servers_from_snapshot, interface_entries, link_facts, parse_sockets,
+    reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -211,7 +210,7 @@ struct Facts {
     tables: BTreeMap<String, Option<String>>,
     dns: Option<Vec<String>>,
     /// The execution id the DNS query was asked under, so a test can prove this host asks the
-    /// companion under the admitted execution instead of minting one of its own.
+    /// framework helper under the admitted execution instead of minting one of its own.
     dns_execution: Option<String>,
 }
 
@@ -467,28 +466,17 @@ struct Script {
     gate: Gate,
     inject_error: bool,
     /// What this device answers at activation, which is the device's own link fact.
-    activation: Result<CaptureActivation, String>,
+    activation: Result<u32, String>,
 }
 
 impl Script {
     fn new(steps: Vec<Step>) -> Arc<Self> {
-        Self::with_activation(
-            steps,
-            Ok(CaptureActivation::Active(runtime::PCAP_LINKTYPE_ETHERNET)),
-        )
+        Self::with_activation(steps, Ok(runtime::PCAP_LINKTYPE_ETHERNET))
     }
 
     /// A TUN interface: one bare IPv4 or IPv6 packet per record.
     fn raw_ip(steps: Vec<Step>) -> Arc<Self> {
-        Self::with_activation(
-            steps,
-            Ok(CaptureActivation::Active(runtime::PCAP_LINKTYPE_RAW)),
-        )
-    }
-
-    /// A device whose link type the classic-PCAP format cannot express.
-    fn unrepresentable(steps: Vec<Step>) -> Arc<Self> {
-        Self::with_activation(steps, Ok(CaptureActivation::NoPcapLinkType))
+        Self::with_activation(steps, Ok(runtime::PCAP_LINKTYPE_RAW))
     }
 
     /// A device that cannot be activated at all, which is a device fault.
@@ -499,10 +487,7 @@ impl Script {
         )
     }
 
-    fn with_activation(
-        steps: Vec<Step>,
-        activation: Result<CaptureActivation, String>,
-    ) -> Arc<Self> {
+    fn with_activation(steps: Vec<Step>, activation: Result<u32, String>) -> Arc<Self> {
         Arc::new(Self {
             steps: Mutex::new(steps.into()),
             gate: Gate::default(),
@@ -516,7 +501,7 @@ impl Script {
             steps: Mutex::new(VecDeque::new()),
             gate: Gate::default(),
             inject_error: true,
-            activation: Ok(CaptureActivation::Active(runtime::PCAP_LINKTYPE_ETHERNET)),
+            activation: Ok(runtime::PCAP_LINKTYPE_ETHERNET),
         })
     }
 }
@@ -565,7 +550,7 @@ struct ScriptDevice {
 }
 
 impl CaptureDevice for ScriptDevice {
-    fn activate(&mut self) -> Result<CaptureActivation, String> {
+    fn activate(&mut self) -> Result<u32, String> {
         self.ledger.activated.fetch_add(1, Ordering::SeqCst);
         self.script.activation.clone()
     }
@@ -1086,7 +1071,7 @@ fn i8_net_g05_inspect_drives_every_family_from_the_daemon_sources_and_omits_unkn
     let dns = settlement.dns.expect("dns established");
     assert_eq!(dns.entries.len(), 1);
     assert_eq!(dns.entries[0].server, "192.0.2.53");
-    // The companion query carries the admitted execution rather than an identity this host
+    // The helper query carries the admitted execution rather than an identity this host
     // mints for itself.
     assert_eq!(
         source
@@ -1159,7 +1144,7 @@ fn i8_net_g05_inspect_drives_every_family_from_the_daemon_sources_and_omits_unkn
         );
     }
 
-    // The companion's `LinkProperties` answer is the one DNS observation this host has, in the
+    // The framework helper's `LinkProperties` answer is the one DNS observation this host has, in the
     // reply shape the APK surface encodes.
     assert_eq!(
         dns_servers_from_snapshot(&serde_json::json!({"dns": [{"server": "192.0.2.53"}]})),
@@ -2197,32 +2182,7 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     assert_eq!(read_pcap(&bytes).expect("pcap").len(), 1);
     assert_eq!(Ledger::count(&ledger.closed), 1);
 
-    // A link type the classic-PCAP format cannot express is refused as its own named fact, and
-    // that fact is not the device fault.
-    let ledger = Arc::new(Ledger::default());
-    let script = Script::unrepresentable(vec![packet(1, 1, 16, 0x01), Step::End]);
-    let observed = port(
-        ScriptedSource::new(),
-        backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
-    );
-    let refusal = run(
-        &observed,
-        capture_request(&uuid(61), generous(), None),
-        &claim,
-    )
-    .expect_err("an unrepresentable link type is not a capture");
-    assert_eq!(
-        refusal.error.code,
-        ErrorCode::Unsupported,
-        "refused with: {}",
-        refusal.error.reason
-    );
-    assert!(refusal.cleanup_verified);
-    assert_eq!(Ledger::count(&ledger.closed), 1);
-    assert_eq!(Ledger::count(&ledger.broken), 0);
-
-    // A device that cannot be activated is a device fault, and a caller can tell the two apart.
+    // A device that cannot be activated is a device fault.
     let ledger = Arc::new(Ledger::default());
     let script = Script::failing_activation(vec![Step::End]);
     let observed = port(
@@ -2244,10 +2204,6 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     );
     assert!(fault.cleanup_verified);
     assert_eq!(Ledger::count(&ledger.closed), 1);
-    assert_ne!(
-        refusal.error.reason, fault.error.reason,
-        "a named refusal is not the device fault"
-    );
 }
 
 #[cfg(not(target_os = "android"))]

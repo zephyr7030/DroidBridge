@@ -2,7 +2,6 @@ use crate::*;
 use schemars::{Schema, schema_for};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const GENERATED_ROOT: &str = "tools/fixtures/contract";
@@ -395,15 +394,4 @@ pub fn generated_artifacts() -> Vec<GeneratedArtifact> {
         bytes,
     })
     .collect()
-}
-
-pub fn generated_artifact_hashes() -> BTreeMap<&'static str, String> {
-    generated_artifacts()
-        .into_iter()
-        .map(|artifact| {
-            let digest = Sha256::digest(&artifact.bytes);
-            let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-            (artifact.relative_path, hex)
-        })
-        .collect()
 }

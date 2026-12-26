@@ -15,7 +15,7 @@ use contract::{
 };
 use domain::{
     DedupDecision, DomainError, ExecutorRequest, MAX_QUEUED_TASKS, MAX_RUNNING_TASKS, TaskEvent,
-    TaskLifecycle, derive_capabilities,
+    TaskLifecycle,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -85,6 +85,8 @@ pub struct RuntimeCore<P, A, E, C, H> {
     notification_events: NotificationEvents,
     automation_cancellations: Arc<StdMutex<BTreeMap<String, Arc<crate::AutomationCancellation>>>>,
     canonical_changes: Arc<Notify>,
+    /// The last committed revision, for those who wait for a Task to end.
+    commits: watch::Sender<u64>,
     /// The last canonical write failed and none has succeeded since.
     store_failed: Arc<AtomicBool>,
     /// Changed and read under the mutation lock, so nothing is admitted once it is closed.
@@ -108,6 +110,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             notification_events: self.notification_events.clone(),
             automation_cancellations: Arc::clone(&self.automation_cancellations),
             canonical_changes: Arc::clone(&self.canonical_changes),
+            commits: self.commits.clone(),
             store_failed: Arc::clone(&self.store_failed),
             admission_open: Arc::clone(&self.admission_open),
             user_stops: Arc::clone(&self.user_stops),
@@ -141,9 +144,10 @@ where
             synchronous_waiters: Arc::new(StdMutex::new(BTreeMap::new())),
             network_events: NetworkDefaultEventPlane::new(),
             network_event_source: Arc::new(StdMutex::new(None)),
-            notification_events: NotificationEvents::default(),
+            notification_events: NotificationEvents::new(""),
             automation_cancellations: Arc::new(StdMutex::new(BTreeMap::new())),
             canonical_changes: Arc::new(Notify::new()),
+            commits: watch::Sender::new(0),
             store_failed: Arc::new(AtomicBool::new(false)),
             admission_open: Arc::new(AtomicBool::new(true)),
             user_stops: Arc::default(),
@@ -270,19 +274,6 @@ where
         self
     }
 
-    pub fn replace_network_default_event_source(
-        &self,
-        source: Arc<dyn NetworkDefaultEventSource>,
-    ) -> Result<(), DomainError> {
-        *self.network_event_source.lock().map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "network source lock failed")
-        })? = Some(Arc::clone(&source));
-        if let Some(generation) = self.network_events.active_subscription_generation()? {
-            self.network_events.replace_source(generation, source)?;
-        }
-        Ok(())
-    }
-
     pub fn subscribe_network_default_events(
         &self,
     ) -> Result<NetworkDefaultSubscription, DomainError> {
@@ -332,17 +323,13 @@ where
         self.capabilities.current()
     }
 
-    pub fn capability_projection(&self) -> Result<contract::EffectiveCapabilities, DomainError> {
-        let snapshot = self.capabilities.current()?;
-        derive_capabilities(&snapshot.grants, snapshot.context)
-    }
-
     pub async fn run_synchronous(
         &self,
         admission: SynchronousAdmission,
-        ended_at: String,
-        terminal_at_ms: u64,
+        called_at: String,
+        called_at_ms: u64,
     ) -> Result<serde_json::Value, PublicError> {
+        let clock = CallClock::start(called_at, called_at_ms);
         let (execution, permit) = loop {
             let wait_for_terminal;
             {
@@ -483,6 +470,7 @@ where
             require_ready(current.context.readiness)?;
             crate::resolve_execution(&current, admission.route)
         });
+        let (ended_at, terminal_at_ms) = clock.now();
         match current_executor {
             Ok(current) if ExecutorRecord::from(&current) == execution.executor => {}
             Ok(_) => {
@@ -522,6 +510,7 @@ where
         }
         let completion = self.executions.claim_and_start(execution.clone()).await;
         drop(permit);
+        let (ended_at, terminal_at_ms) = clock.now();
         match completion {
             Ok(completion)
                 if completion.fence.runtime_epoch == execution.executor.fence.runtime_epoch
@@ -676,13 +665,15 @@ where
     pub async fn run_task(
         &self,
         task_id: &TaskId,
-        started_at: String,
-        terminal_at_ms: u64,
+        called_at: String,
+        called_at_ms: u64,
     ) -> Result<TaskSnapshot, DomainError> {
+        let clock = CallClock::start(called_at, called_at_ms);
         let permit =
             self.leaf_permits.acquire().await.map_err(|_| {
                 DomainError::new(ErrorCode::InternalError, "execution permits closed")
             })?;
+        let (started_at, terminal_at_ms) = clock.now();
         let (execution, completion) = {
             let _guard = self.mutation.lock().await;
             let mut state = self.persistence.load()?;
@@ -748,7 +739,9 @@ where
             let completion = self.executions.claim_and_start(execution.clone());
             (execution, completion)
         };
-        let completion = match completion.await {
+        let completion = completion.await;
+        let (_, terminal_at_ms) = clock.now();
+        let completion = match completion {
             Ok(completion) => completion,
             Err(failure) => {
                 drop(permit);
@@ -1104,6 +1097,31 @@ where
         Ok(())
     }
 
+    /// Tells the App how a run it asked for goes: when it did, by which the run is known in the
+    /// history, and whether one still waits to begin.
+    pub(crate) fn describe_automation(
+        &self,
+        answer: &mut serde_json::Value,
+        now: &str,
+    ) -> Result<(), DomainError> {
+        if answer.get("run_requested").is_some() {
+            answer["requested_at"] = now.into();
+        }
+        if answer.get("history").is_some() {
+            let state = self.persistence.read()?;
+            answer["run_waiting"] = state
+                .automations
+                .iter()
+                .any(|record| {
+                    answer["automation"]["automation_id"]
+                        == record.automation.automation_id.as_str()
+                        && record.run_requested_at.is_some()
+                })
+                .into();
+        }
+        Ok(())
+    }
+
     pub async fn get_task(
         &self,
         task_id: &TaskId,
@@ -1120,6 +1138,22 @@ where
             self.commit(state)?;
         }
         snapshot
+    }
+
+    /// Waits until the Task has ended or cannot be read, and no longer than `limit`.
+    pub(crate) async fn await_task_end(
+        &self,
+        task_id: &TaskId,
+        now_ms: u64,
+        limit: std::time::Duration,
+    ) {
+        let mut commits = self.commits.subscribe();
+        let _ = tokio::time::timeout(limit, async {
+            while matches!(self.get_task(task_id, now_ms).await, Ok(task) if task.ended_at.is_none())
+                && commits.changed().await.is_ok()
+            {}
+        })
+        .await;
     }
 
     pub async fn list_tasks(
@@ -1685,6 +1719,7 @@ where
         self.host_control
             .task_activity_changed(active_tasks, canonical_revision);
         self.canonical_changes.notify_one();
+        self.commits.send_replace(canonical_revision);
         Ok(())
     }
 }
@@ -1909,6 +1944,40 @@ fn synchronous_result(
             &record.operation,
             false,
         )),
+    }
+}
+
+/// Tells the time since a call came in, by how long it took. What a call starts and what a repeated
+/// request may still find count from when its work began and ended, not from when it was asked.
+struct CallClock {
+    called_at: String,
+    called_at_ms: u64,
+    since: std::time::Instant,
+}
+
+impl CallClock {
+    fn start(called_at: String, called_at_ms: u64) -> Self {
+        Self {
+            called_at,
+            called_at_ms,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    fn now(&self) -> (String, u64) {
+        let elapsed = self.since.elapsed();
+        let timestamp = DateTime::parse_from_rfc3339(&self.called_at)
+            .ok()
+            .and_then(|called| called.checked_add_signed(chrono::Duration::from_std(elapsed).ok()?))
+            .map(|now| {
+                now.to_utc()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            });
+        (
+            timestamp.unwrap_or_else(|| self.called_at.clone()),
+            self.called_at_ms
+                .saturating_add(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+        )
     }
 }
 

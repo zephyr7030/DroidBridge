@@ -16,7 +16,6 @@ import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.RuntimeSnapshot
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.droidbridge.standalone.client.KeepAlive

@@ -1,10 +1,10 @@
 package com.droidbridge.ui.product.automation
 
 import com.droidbridge.ui.product.runtime.PublicCalls
-import com.droidbridge.ui.product.runtime.PublicError
 import com.droidbridge.ui.product.runtime.PublicResult
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -23,8 +23,17 @@ data class AutomationExecutionRow(
     val failedStep: FailedStep? = null,
 )
 
-/** [number] counts the steps of the automation itself; none when it has only that one. */
-data class FailedStep(val number: Int?, val errorCode: String, val exitCode: Int?)
+/**
+ * [number] counts the steps of the automation, and after a point those within one that holds others,
+ * such as `2.3`; none when it has only that one. [tool] and [action] are the call it makes.
+ */
+data class FailedStep(
+    val number: String?,
+    val tool: String,
+    val action: String,
+    val errorCode: String,
+    val exitCode: Int?,
+)
 
 /** One `automation.list` summary; the trigger is filled from that row's `automation.get`. */
 data class AutomationRow(
@@ -42,6 +51,8 @@ data class AutomationDetail(
     val automation: JsonObject,
     val history: List<AutomationExecutionRow>,
     val nextRunAt: String? = null,
+    /** A run was asked for and has not begun yet. */
+    val runWaiting: Boolean = false,
 ) {
     val automationId: String get() = automation.getValue("automation_id").jsonPrimitive.content
     val revision: Long get() = requireNotNull(automation.getValue("revision").jsonPrimitive.longOrNull)
@@ -87,13 +98,17 @@ class AutomationRepository(
                     automation = fetched.value.getValue("automation").jsonObject,
                     history = fetched.value.getValue("history").jsonArray.map { execution(it.jsonObject) },
                     nextRunAt = fetched.value["next_run_at"]?.jsonPrimitive?.contentOrNull,
+                    runWaiting = fetched.value["run_waiting"]?.jsonPrimitive?.booleanOrNull == true,
                 ),
             )
         }
 
-    /** Asks for one run now, outside the trigger; it appears in the history once admitted. */
-    suspend fun run(automationId: String): PublicResult<JsonObject> =
-        call("run", buildJsonObject { put("automation_id", automationId) })
+    /** Asks for one run now, outside the trigger. Once admitted, it is in the history as triggered then. */
+    suspend fun run(automationId: String): PublicResult<String> =
+        when (val asked = call("run", buildJsonObject { put("automation_id", automationId) })) {
+            is PublicResult.Failure -> asked
+            is PublicResult.Success -> PublicResult.Success(asked.value.string("requested_at"))
+        }
 
     suspend fun save(input: JsonObject): PublicResult<JsonObject> = call("save", input)
 
@@ -145,7 +160,11 @@ class AutomationRepository(
         errorCode = execution["error_code"]?.jsonPrimitive?.contentOrNull,
         failedStep = execution["failed_step"]?.jsonObject?.let { step ->
             FailedStep(
-                number = FIRST_CHILD.find(step.string("path"))?.groupValues?.get(1)?.toInt()?.plus(1),
+                number = CHILD.findAll(step.string("path"))
+                    .joinToString(".") { (it.groupValues[1].toInt() + 1).toString() }
+                    .ifEmpty { null },
+                tool = step.string("call").substringBefore('.'),
+                action = step.string("call").substringAfter('.'),
                 errorCode = step.string("error_code"),
                 exitCode = step["exit_code"]?.jsonPrimitive?.intOrNull,
             )
@@ -155,6 +174,6 @@ class AutomationRepository(
     companion object {
         /** The Contract maximum, so delete-all reloads the complete bounded list. */
         const val LIST_LIMIT = 500
-        private val FIRST_CHILD = Regex("^children\\[(\\d+)]")
+        private val CHILD = Regex("children\\[(\\d+)]")
     }
 }

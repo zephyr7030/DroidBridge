@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 
 /** The presentation subset of one Runtime `update-maintenance.json` record. */
 data class MaintenanceRecordView(
@@ -21,8 +20,6 @@ data class MaintenanceRecordView(
 
 /** One `getUpdateMaintenance` reply. */
 data class UpdateMaintenanceView(
-    val configured: Boolean,
-    val installedVersionCode: Long,
     val record: MaintenanceRecordView?,
 )
 
@@ -38,8 +35,6 @@ object UpdateMaintenanceReplies {
         require(value.keys == setOf("schema_version", "configured", "installed_version_code", "record"))
         require(value["schema_version"] == JsonPrimitive(1))
         UpdateMaintenanceView(
-            configured = value.boolean("configured"),
-            installedVersionCode = requireNotNull((value.getValue("installed_version_code") as JsonPrimitive).longOrNull),
             record = record(value.getValue("record")),
         )
     }.getOrNull()

@@ -4,7 +4,7 @@
 //! request runs, and the Runtime delivers that assignment as `NetworkSourcePlan`. This
 //! port honours the delivered plan instead of re-deciding it: an `AppFramework` family
 //! comes from this process's own `getifaddrs` view plus the `AndroidNetworkSnapshot`
-//! companion primitive, a `ShizukuSupplement` family comes from the read-only procfs
+//! framework primitive, a `ShizukuSupplement` family comes from the read-only procfs
 //! supplement this host already reaches through the Shizuku filesystem primitive, and a
 //! family the plan assigns to the daemon is left to its owner. A family whose assigned
 //! provider cannot be consulted stays unresolved (`None`), which R-NET-002 reports as
@@ -1203,7 +1203,7 @@ wlan0\t007E1EAC\t00000000\t0001\t0\t0\t0\t00FEFFFF\t0\t0\t0
         }
     }
 
-    /// The APK companion and the Shizuku supplement are both reachable.
+    /// The App and the Shizuku supplement are both reachable.
     fn apk_plan() -> NetworkSourcePlan {
         network_source_plan(
             &capability(Facts {
@@ -1214,9 +1214,9 @@ wlan0\t007E1EAC\t00000000\t0001\t0\t0\t0\t00FEFFFF\t0\t0\t0
         )
     }
 
-    /// The APK companion exists but no Shizuku shell does, so S-NET-001 keeps sockets
+    /// The App is there but no Shizuku shell is, so S-NET-001 keeps sockets
     /// assigned to no reachable provider and falls routes back to the framework facts.
-    fn companion_only_plan() -> NetworkSourcePlan {
+    fn app_only_plan() -> NetworkSourcePlan {
         network_source_plan(
             &capability(Facts {
                 app_execution_surface: CapabilityState::Available,
@@ -1521,13 +1521,7 @@ wlan0\t007E1EAC\t00000000\t0001\t0\t0\t0\t00FEFFFF\t0\t0\t0
             supplement,
         );
         let execution = admitted();
-        let settlement = inspect(
-            &port,
-            &execution,
-            companion_only_plan(),
-            NetworkScope::All,
-            200,
-        );
+        let settlement = inspect(&port, &execution, app_only_plan(), NetworkScope::All, 200);
 
         assert_eq!(framework.calls(), vec![SNAPSHOT_PRIMITIVE.to_owned()]);
         assert!(observed.opened().is_empty());
@@ -1916,7 +1910,7 @@ wlan0\t007E1EAC\t00000000\t0001\t0\t0\t0\t00FEFFFF\t0\t0\t0
         let generations = observed.generations();
         assert!(!generations.is_empty());
         assert!(generations.iter().all(|generation| *generation == shizuku));
-        assert!(companion_only_plan().supplement_generation().is_none());
+        assert!(app_only_plan().supplement_generation().is_none());
     }
 
     /// S-NET-001: interfaces come from this process's own `getifaddrs` facts, and the

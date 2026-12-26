@@ -6,11 +6,11 @@
     <string name="action_continue">Continue</string>
     <string name="action_download_update">Download update</string>
     <string name="action_not_yet">Not yet</string>
-    <string name="agent_chatgpt">ChatGPT official tunnel</string>
-    <string name="agent_chatgpt_body">For ChatGPT on the web</string>
+    <string name="agent_chatgpt">ChatGPT (dot) official tunnel</string>
+    <string name="agent_chatgpt_body">For ChatGPT clients and dot</string>
     <string name="agent_local_mcp">Local MCP</string>
     <string name="agent_local_mcp_body">For agents on this phone or a computer connected to it</string>
-    <string name="agent_other">Remote connection (incl. Claude, Gemini, Antigravity)</string>
+    <string name="agent_other">Remote connection (incl. Gemini, Claude, Antigravity)</string>
     <string name="agent_other_body">For agents in the cloud or on other devices</string>
     <string name="autostart_confirm_body">DroidBridge cannot read this setting. Please confirm it yourself.</string>
     <string name="autostart_confirm_title">Did you allow autostart?</string>

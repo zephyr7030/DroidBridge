@@ -1,5 +1,29 @@
 # Changelog / 更新日志
 
+## 0.9.5
+
+New
+- Home shows everything agents did, newest first and as it happens.
+- The approved agents of a remote connection show how they connect, such as Tailscale Funnel or Cloudflare Tunnel.
+- The small window of the second screen can start collapsed at the side of the screen. It still opens when the agent needs you.
+- The ChatGPT connection is now called "ChatGPT (dot) official tunnel", as your dot uses it too, and its guide follows the new steps in ChatGPT.
+- Agents that wait for a running task get the answer when it ends, instead of asking again and again.
+- The "in use" sign on the main screen goes 1 minute after the agent's last step, an unused second screen after 2.
+- Root edition: when your Cloudflare route does not lead to this phone, the remote connection says so and shows the address to enter.
+- Root edition: when an updated version does not start, the previous one comes back by itself.
+
+Fixed
+- Root edition: a remote connection through Cloudflare reconnects by itself after a VPN app such as Clash restarted.
+- Root edition: typing Chinese and similar text gives back what you had copied.
+- After an update or a sudden end of the App, commands could be refused until the phone was restarted.
+- End stops only the agent it names, not others that work at the same time.
+- An agent no longer types or taps on a second screen page that has changed since it looked.
+- Automations no longer start on DroidBridge's own notifications, and "Run now" shows the run it started.
+- An archive no longer contains itself, and undoing a failed copy never deletes other files.
+- Result files left behind by a sudden end are removed at the next start.
+
+Gemini may ask for your permission again after this update, because the tool descriptions changed.
+
 ## 0.9.4
 
 ### English

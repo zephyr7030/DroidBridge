@@ -27,8 +27,6 @@ const CODE_MS: u64 = 60 * 1000;
 /// workers at once.
 const REFRESH_REPLAY_MS: u64 = 60 * 1000;
 const PIN_ATTEMPTS: u32 = 5;
-pub const PIN_MIN_CHARS: usize = 6;
-pub const PIN_MAX_CHARS: usize = 64;
 /// Registration needs no credential, so unapproved clients stay in memory and the oldest one
 /// makes room for a new one.
 const MAX_PENDING_CLIENTS: usize = 32;
@@ -292,10 +290,6 @@ impl OAuthServer {
                 refreshed: HashMap::new(),
             }),
         })
-    }
-
-    pub fn public_origin(&self) -> &str {
-        &self.config.public_origin
     }
 
     /// Whether the request names the public origin. Requests to any other host are the loopback
@@ -1162,11 +1156,6 @@ pub fn normalize_public_origin(value: &str) -> Option<String> {
     })
 }
 
-pub fn valid_pin(pin: &str) -> bool {
-    let count = pin.chars().count();
-    (PIN_MIN_CHARS..=PIN_MAX_CHARS).contains(&count) && !pin.chars().any(char::is_control)
-}
-
 /// The stored verifier of a PIN: SHA-256 over the salt bytes and the PIN. Guessing is bounded by the
 /// attempt limit, and the file holding it is readable only by root.
 pub fn hash_pin(salt: &[u8], pin: &str) -> String {
@@ -2024,8 +2013,5 @@ mod tests {
         ] {
             assert_eq!(normalize_public_origin(value), None, "{value}");
         }
-        assert!(valid_pin("246813"));
-        assert!(!valid_pin("12345"));
-        assert!(!valid_pin("123456\n"));
     }
 }

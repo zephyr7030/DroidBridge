@@ -227,9 +227,7 @@ class RemoteAccessDeviceGateTest {
             client.setMcpEnabled(false)
             client.clearRemote()
 
-            val (initial, initError) = RemoteReplies.parse(client.remoteSettings())
-            assertEquals(null, initError)
-            assertTrue("expected libdroidbridge_tsnet.so to be available: $initial", initial!!.tsnetAvailable)
+            assertEquals(null, RemoteReplies.parse(client.remoteSettings()).second)
 
             val (started, startError) = RemoteReplies.parse(
                 client.configureRemote("", "tailscale_funnel"),

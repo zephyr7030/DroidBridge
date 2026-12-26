@@ -34,6 +34,9 @@ pub(crate) struct Activity {
     agent: Option<String>,
     operation: String,
     outcome: ActivityOutcome,
+    /// The Task that the call started, which tells how the work itself ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
 }
 
 pub struct ActivityLog {
@@ -51,6 +54,10 @@ pub(crate) struct ActivityEntry<'a> {
 impl ActivityEntry<'_> {
     pub(crate) fn ended(&mut self, outcome: ActivityOutcome) {
         self.activity.outcome = outcome;
+    }
+
+    pub(crate) fn started(&mut self, task_id: &str) {
+        self.activity.task_id = Some(task_id.to_owned());
     }
 }
 
@@ -81,6 +88,7 @@ pub(crate) fn begin<'a>(
             agent: caller.agent.as_deref().map(str::to_owned),
             operation: operation.to_owned(),
             outcome: ActivityOutcome::Unknown,
+            task_id: None,
         },
     }
 }
@@ -96,16 +104,8 @@ impl ActivityLog {
     /// The newest first, by when they began: a call is recorded as it ends.
     pub(crate) fn recent(&self) -> Result<Vec<Activity>, DomainError> {
         let _lines = self.lines();
-        let kept = self.read().map_err(|error| failed(&error))?;
-        // A line cut short by a power loss is no call.
-        let mut recent: Vec<Activity> = kept
-            .iter()
-            .rev()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .take(KEPT)
-            .collect();
-        recent.sort_by_key(|activity| std::cmp::Reverse(activity.at_epoch_ms));
-        Ok(recent)
+        let recorded = self.read().map_err(|error| failed(&error))?;
+        Ok(newest(&recorded))
     }
 
     pub fn clear(&self) -> Result<(), DomainError> {
@@ -132,8 +132,11 @@ impl ActivityLog {
             .write_all(line.as_bytes())?;
         *lines = Some(known + 1);
         if known + 1 >= REWRITTEN_AT {
-            let all = self.read()?;
-            let kept = &all[all.len().saturating_sub(KEPT)..];
+            let kept = newest(&self.read()?)
+                .iter()
+                .rev()
+                .map(serde_json::to_string)
+                .collect::<Result<Vec<_>, _>>()?;
             let temporary = self.path.with_extension("tmp");
             owner_only(
                 fs::OpenOptions::new()
@@ -163,6 +166,19 @@ impl ActivityLog {
     fn lines(&self) -> MutexGuard<'_, Option<usize>> {
         self.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The [KEPT] calls that began last, the newest first.
+fn newest(recorded: &[String]) -> Vec<Activity> {
+    // A line cut short by a power loss is no call.
+    let mut calls: Vec<Activity> = recorded
+        .iter()
+        .rev()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    calls.sort_by_key(|activity| std::cmp::Reverse(activity.at_epoch_ms));
+    calls.truncate(KEPT);
+    calls
 }
 
 fn failed(error: &io::Error) -> DomainError {
@@ -210,6 +226,11 @@ mod tests {
         assert_eq!(recent[1].outcome, ActivityOutcome::Unknown);
         assert_eq!(log.read().unwrap().len(), KEPT + 3);
 
+        let mut started = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "command.run");
+        started.started("task");
+        drop(started);
+        assert_eq!(log.recent().unwrap()[0].task_id.as_deref(), Some("task"));
+
         log.clear().unwrap();
         assert_eq!(log.recent().unwrap(), []);
         drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.after"));
@@ -219,6 +240,21 @@ mod tests {
         long.activity.at_epoch_ms = 1;
         drop(long);
         assert_eq!(log.recent().unwrap()[1].operation, "tool.long");
+
+        // One that began before all the others does not push a newer one out by ending last.
+        for index in 0..KEPT - 1 {
+            drop(begin(
+                Some(&log),
+                &McpCaller::CHATGPT_TUNNEL,
+                &format!("tool.{index}"),
+            ));
+        }
+        let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
+        long.activity.at_epoch_ms = 1;
+        drop(long);
+        let recent = log.recent().unwrap();
+        assert_eq!(recent.len(), KEPT);
+        assert_eq!(recent[KEPT - 1].operation, "tool.after");
         fs::remove_dir_all(&base).unwrap();
     }
 }

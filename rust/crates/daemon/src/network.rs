@@ -2,7 +2,7 @@
 //!
 //! This host owns every field family: interfaces, addresses and routes come from this
 //! daemon's own netlink queries, sockets from its own `/proc/net/{tcp,tcp6,udp,udp6}` reads
-//! and DNS from the authenticated APK companion's `LinkProperties` facts. Raw capture and
+//! and DNS from the framework helper's `LinkProperties` facts. Raw capture and
 //! injection run over the bundled static libpcap through one private FFI module, and the
 //! capture bytes stay in the classic-PCAP little-endian microsecond format the Runtime owns,
 //! so no second capture abstraction and no second PCAP owner exists.
@@ -102,7 +102,7 @@ pub struct SourceDump {
 }
 
 /// The Magisk host's observation surface. The real implementation performs this daemon's own
-/// netlink queries, `/proc/net` reads and the authenticated companion's `LinkProperties` query;
+/// netlink queries, `/proc/net` reads and the framework helper's `LinkProperties` query;
 /// a test supplies scripted byte vectors. A method that cannot establish its fact says so here,
 /// and the inspect settlement turns that into the R-NET-002 `unknown` state with the family's
 /// data omitted.
@@ -112,7 +112,7 @@ pub trait NetworkHostSource: Send + Sync {
     fn route_dump(&self) -> Result<SourceDump, DomainError>;
     /// `/proc/net/<table>` text, or `None` when this host cannot see that table at all.
     fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError>;
-    /// The companion's `LinkProperties` DNS servers, or `None` while no companion answers.
+    /// The framework helper's `LinkProperties` DNS servers, or `None` while it does not answer.
     /// The query is an S-ANDROID-001 primitive of `execution`, so it carries that execution's
     /// own fence rather than an identity this host invents.
     fn dns_servers(
@@ -761,23 +761,13 @@ pub enum CaptureStep {
     Failed,
 }
 
-/// The outcome of activating one capture device. A device whose link type the classic-PCAP
-/// format cannot express is refused as its own fact: the caller must not report a device fault
-/// for a link type it can name, and it must not write a file that mislabels its records.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CaptureActivation {
-    /// The device is active; its records carry this PCAP link type.
-    Active(u32),
-    /// The device's link type has no classic-PCAP representation.
-    NoPcapLinkType,
-}
-
 /// One open capture device. The real implementation is the bundled static libpcap adapter and a
 /// test supplies a scripted one, so every bound and settlement above the seam is exercised
 /// without a device. This is not a fallback path: on Android the Magisk host always installs the
 /// libpcap adapter.
 pub trait CaptureDevice: Send {
-    fn activate(&mut self) -> Result<CaptureActivation, String>;
+    /// Activates the device and returns the PCAP link type of its records.
+    fn activate(&mut self) -> Result<u32, String>;
     fn next_packet(&mut self) -> CaptureStep;
     fn break_loop(&mut self);
     /// Sends one already-admitted packet and reports local send-path acceptance only.
@@ -827,10 +817,7 @@ impl CaptureBackend for MagiskCaptureBackend {
 
 #[cfg(target_os = "android")]
 mod pcap_ffi {
-    use super::{
-        CAPTURE_READ_SLICE_MS, CaptureActivation, CaptureBackend, CaptureDevice, CaptureStep,
-        PCAP_SNAPLEN,
-    };
+    use super::{CAPTURE_READ_SLICE_MS, CaptureBackend, CaptureDevice, CaptureStep, PCAP_SNAPLEN};
     use runtime::{PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW};
     use std::{
         ffi::{CStr, CString, c_char, c_int, c_uchar, c_uint, c_void},
@@ -992,7 +979,7 @@ mod pcap_ffi {
     }
 
     impl CaptureDevice for PcapDevice {
-        fn activate(&mut self) -> Result<CaptureActivation, String> {
+        fn activate(&mut self) -> Result<u32, String> {
             let handle = self.handle()?;
             if unsafe { pcap_activate(handle) } < 0 {
                 return Err(self.record_error());
@@ -1014,7 +1001,7 @@ mod pcap_ffi {
                 other => return Err(format!("capture device reports link type {other}")),
             };
             let Some(filter) = self.filter.as_ref() else {
-                return Ok(CaptureActivation::Active(link_type));
+                return Ok(link_type);
             };
             let mut program = BpfProgram {
                 length: 0,
@@ -1028,7 +1015,7 @@ mod pcap_ffi {
             if applied != 0 {
                 return Err(self.record_error());
             }
-            Ok(CaptureActivation::Active(link_type))
+            Ok(link_type)
         }
 
         fn next_packet(&mut self) -> CaptureStep {
@@ -1440,8 +1427,7 @@ struct NativeRouteObserver {
     thread: JoinHandle<()>,
 }
 
-/// The Magisk Runtime fallback when no authenticated APK companion owns the Android callback.
-/// One netlink subscription watches the link, route and rule groups; each notification triggers a
+/// The root edition's observer of the default network. One netlink subscription watches the link, route and rule groups; each notification triggers a
 /// bounded fresh dump, while the shared event plane owns baseline, equality and saturation.
 #[derive(Default)]
 pub struct NativeNetworkDefaultEventSource {
@@ -1845,8 +1831,8 @@ where
     /// R-NET-009 `connectivity` consumes exactly this host's own observed facts: the links that
     /// are up, are not loopback and carry at least one address establish
     /// `active_network_present`; the routing table's default route establishes
-    /// `default_route_present`; and the companion's `LinkProperties` answer establishes
-    /// `dns_configured`, which is omitted while no companion can answer. A probe that ran is
+    /// `default_route_present`; and the framework helper's `LinkProperties` answer establishes
+    /// `dns_configured`, which is omitted while it cannot answer. A probe that ran is
     /// `completed`, so a negative network outcome stays an outcome rather than an error.
     fn connectivity(
         &self,
@@ -1988,14 +1974,7 @@ where
             Err(_) => return Err(device_failure("capture device cannot be opened")),
         };
         let outcome = match device.activate() {
-            Ok(CaptureActivation::Active(link_type)) => {
-                self.read_device(slot, limits, device.as_mut(), claim, link_type)
-            }
-            Ok(CaptureActivation::NoPcapLinkType) => Err(failure(
-                ErrorCode::Unsupported,
-                "capture interface link type has no classic-PCAP representation",
-                claim,
-            )),
+            Ok(link_type) => self.read_device(slot, limits, device.as_mut(), claim, link_type),
             Err(_) => Err(device_failure("capture device cannot be activated")),
         };
         if device.close().is_err() {
@@ -2075,7 +2054,7 @@ where
         // into the device's framing, so injection stays on the one framing those bytes are
         // admitted for (S-NET-004).
         let outcome = match device.activate() {
-            Ok(CaptureActivation::Active(PCAP_LINKTYPE_ETHERNET)) => {
+            Ok(PCAP_LINKTYPE_ETHERNET) => {
                 self.send_repetitions(device.as_mut(), packet, count, interval_ms, claim)
             }
             Ok(_) => Err(failure(

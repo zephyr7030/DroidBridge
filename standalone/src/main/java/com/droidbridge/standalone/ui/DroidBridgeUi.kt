@@ -12,46 +12,29 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,15 +56,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
-import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import com.droidbridge.standalone.AppGraph
-import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.DroidBridgeApplication
 import com.droidbridge.standalone.R as AppR
 import com.droidbridge.standalone.client.BackgroundFacts
@@ -97,63 +72,53 @@ import com.droidbridge.standalone.ui.state.AppViewModel
 import com.droidbridge.standalone.ui.updates.UpdatesRoute
 import com.droidbridge.standalone.ui.updates.UpdatesViewModel
 import com.droidbridge.ui.R
-import com.droidbridge.ui.activity.ActivityRoute
-import com.droidbridge.ui.activity.ActivityViewModel
-import com.droidbridge.ui.automation.AutomationDetailRoute
-import com.droidbridge.ui.automation.AutomationDetailViewModel
-import com.droidbridge.ui.automation.AutomationEditorRoute
-import com.droidbridge.ui.automation.AutomationEditorViewModel
 import com.droidbridge.ui.automation.AutomationListViewModel
 import com.droidbridge.ui.automation.AutomationsRoute
-import com.droidbridge.ui.client.AvailabilityState
 import com.droidbridge.ui.client.CapabilityAction
 import com.droidbridge.ui.client.CapabilityRowKey
-import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.checkingCapabilityStates
 import com.droidbridge.ui.common.AppIcon
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.common.KeepCurrent
-import com.droidbridge.ui.common.ReasonText
 import com.droidbridge.ui.common.SectionTitle
-import com.droidbridge.ui.common.TabPager
 import com.droidbridge.ui.common.inGroup
-import com.droidbridge.ui.common.rememberKeptPage
 import com.droidbridge.ui.common.setupSummary
-import com.droidbridge.ui.diagnostics.DiagnosticsRoute
-import com.droidbridge.ui.diagnostics.DiagnosticsViewModel
 import com.droidbridge.ui.home.HomeDestination
 import com.droidbridge.ui.home.HomeRoute
 import com.droidbridge.ui.home.HomeViewModel
 import com.droidbridge.ui.home.KeepHomeCurrent
 import com.droidbridge.ui.home.agentSummary
-import com.droidbridge.ui.maintenance.MaintenanceRecoveryRoute
-import com.droidbridge.ui.maintenance.MaintenanceViewModel
-import com.droidbridge.ui.mcp.AgentConnectionRoute
-import com.droidbridge.ui.mcp.McpRoute
-import com.droidbridge.ui.mcp.McpViewModel
-import com.droidbridge.ui.mcp.RemoteAccessRoute
-import com.droidbridge.ui.mcp.RemoteAccessViewModel
-import com.droidbridge.ui.mcp.TunnelRoute
-import com.droidbridge.ui.mcp.TunnelViewModel
-import com.droidbridge.ui.product.about.ProductInfo
+import com.droidbridge.ui.navigation.About
+import com.droidbridge.ui.navigation.ActivityHistory
+import com.droidbridge.ui.navigation.AgentConnections
+import com.droidbridge.ui.navigation.AutomationDetail
+import com.droidbridge.ui.navigation.AutomationEditor
+import com.droidbridge.ui.navigation.Capabilities
+import com.droidbridge.ui.navigation.Data
+import com.droidbridge.ui.navigation.Diagnostics
+import com.droidbridge.ui.navigation.MCP
+import com.droidbridge.ui.navigation.Main
+import com.droidbridge.ui.navigation.PrimaryShell
+import com.droidbridge.ui.navigation.PrimaryTab
+import com.droidbridge.ui.navigation.ProductNavigation
+import com.droidbridge.ui.navigation.ProductPages
+import com.droidbridge.ui.navigation.RemoteAccess
+import com.droidbridge.ui.navigation.TaskDetail
+import com.droidbridge.ui.navigation.TunnelSetup
+import com.droidbridge.ui.navigation.rememberProductNavigation
+import com.droidbridge.ui.navigation.sharedPages
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.settings.AgentType
 import com.droidbridge.ui.product.settings.ThemePreference
-import com.droidbridge.ui.settings.AboutRoute
 import com.droidbridge.ui.settings.BackButton
-import com.droidbridge.ui.settings.DataRoute
-import com.droidbridge.ui.settings.DataViewModel
-import com.droidbridge.ui.settings.LicensesRoute
 import com.droidbridge.ui.settings.SettingsDestination
 import com.droidbridge.ui.settings.SettingsRoute
 import com.droidbridge.ui.settings.SettingsStatus
 import com.droidbridge.ui.settings.StopControlsViewModel
-import com.droidbridge.ui.tasks.TaskDetailRoute
-import com.droidbridge.ui.tasks.TaskDetailViewModel
 import com.droidbridge.ui.theme.DroidBridgeTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -162,80 +127,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Welcome : NavKey
 @Serializable data object SetupChoice : NavKey
-@Serializable data object Main : NavKey
-@Serializable data object Home : NavKey
-@Serializable data object Capabilities : NavKey
-@Serializable data class TaskDetail(val taskId: String) : NavKey
-@Serializable data object Automations : NavKey
-@Serializable data class AutomationDetail(val automationId: String) : NavKey
-@Serializable data class AutomationEditor(val automationId: String? = null) : NavKey
-@Serializable data object AgentConnections : NavKey
-@Serializable data object MCP : NavKey
-@Serializable data object RemoteAccess : NavKey
-@Serializable data object TunnelSetup : NavKey
-@Serializable data object ActivityHistory : NavKey
-@Serializable data object Diagnostics : NavKey
-@Serializable data object Settings : NavKey
 @Serializable data object Updates : NavKey
-@Serializable data object Data : NavKey
-@Serializable data object About : NavKey
-@Serializable data object Licenses : NavKey
-@Serializable data object MaintenanceRecovery : NavKey
-
-private data class PrimaryDestination(
-    val key: NavKey,
-    @StringRes val label: Int,
-    @DrawableRes val icon: Int,
-    val tag: String,
-)
-
-/**
- * The swipeable tabs in their spatial order, Home in the middle one swipe from each; the order also
- * fixes each tab switch's slide direction. Tasks live on Home, running work first.
- */
-private val primaryDestinations = listOf(
-    PrimaryDestination(Settings, R.string.nav_settings, R.drawable.ic_nav_settings, "nav:settings"),
-    PrimaryDestination(Home, R.string.nav_home, R.drawable.ic_nav_home, "nav:home"),
-    PrimaryDestination(Automations, R.string.nav_automations, R.drawable.ic_nav_automations, "nav:automations"),
-)
-
-private const val SETTINGS_TAB = 0
-private const val HOME_TAB = 1
-private const val AUTOMATIONS_TAB = 2
-
-private const val PAGE_SLIDE_MILLIS = 300
-
-/** Pages keep a readable line length on wide windows such as a landscape phone; the page ground fills the rest. */
-private val READABLE_PAGE_WIDTH = 720.dp
-
-/** The primary shell spans the window so its navigation rail stays at the edge; it bounds each tab page itself. */
-private const val FULL_WIDTH_ENTRY = "droidbridge.full_width"
-
-private val ReadableWidthDecorator = NavEntryDecorator<NavKey> { entry ->
-    if (entry.metadata[FULL_WIDTH_ENTRY] == true) entry.Content() else ReadableWidth { entry.Content() }
-}
-
-@Composable
-private fun ReadableWidth(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.TopCenter) {
-        Box(Modifier.widthIn(max = READABLE_PAGE_WIDTH).fillMaxHeight()) { content() }
-    }
-}
-
-/** A child page slides in from the right over the page that stays beneath it. */
-private val PushTransition = ContentTransform(
-    targetContentEnter = slideInHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> width },
-    // Fully opaque for the whole slide, so the parent stays visible beneath the incoming page.
-    initialContentExit = fadeOut(tween(PAGE_SLIDE_MILLIS), targetAlpha = 1f),
-    targetContentZIndex = 1f,
-)
-
-/** Going back slides the child page out to the right, uncovering the page beneath. */
-private val PopTransition = ContentTransform(
-    targetContentEnter = EnterTransition.None,
-    initialContentExit = slideOutHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> width },
-    targetContentZIndex = -1f,
-)
 
 /**
  * Device facts read outside the Runtime: they change in system settings, so they are reread on every
@@ -308,7 +200,6 @@ private fun LoadingRoute(@StringRes title: Int, tag: String) {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3AdaptiveApi::class)
 private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: AppGraph) {
     // First setup left midway resumes after its choice, with the steps before it still reachable by
     // Back. This is settled once: a choice made on a page must not move the user off it.
@@ -319,29 +210,15 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
             else -> listOf(Welcome)
         }
     }
-    val backStack = rememberNavBackStack(*start.toTypedArray())
-    val tabs = rememberPagerState(initialPage = HOME_TAB) { primaryDestinations.size }
+    val navigation = rememberProductNavigation(*start.toTypedArray())
     val setup = rememberDeviceSetup(state)
-    val navigate: (NavKey) -> Unit = { destination ->
-        val tab = primaryDestinations.indexOfFirst { it.key == destination }
-        if (tab < 0) {
-            backStack.add(destination)
-        } else {
-            tabs.requestScrollToPage(tab)
-            if (backStack.size != 1 || backStack.first() != Main) {
-                backStack.clear()
-                backStack.add(Main)
-            }
-        }
-    }
     // During first setup or when re-entering the setup guide via SetupChoice, the agent page
     // finishes the guide and lands on Home.
-    val inSetupGuide = state.onboardingCompleted != true || SetupChoice in backStack
+    val inSetupGuide = state.onboardingCompleted != true || SetupChoice in navigation.backStack
     val finishSetup: (() -> Unit)? = if (inSetupGuide) {
         {
             if (state.onboardingCompleted != true) viewModel.completeOnboarding()
-            backStack.clear()
-            backStack.add(Main)
+            navigation.home()
         }
     } else {
         null
@@ -350,270 +227,98 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
     // leave does once confirmed.
     var leavingSetup by remember { mutableStateOf<(() -> Unit)?>(null) }
     val activity = LocalActivity.current
-    // MaintenanceRecovery is the bootstrap root exactly while a maintenance blocker exists.
-    LaunchedEffect(state.maintenance?.recoveryRequired) {
-        if (state.maintenance?.recoveryRequired == true && backStack.lastOrNull() != MaintenanceRecovery) {
-            backStack.clear()
-            backStack.add(MaintenanceRecovery)
+    ProductPages(
+        navigation = navigation,
+        recoveryRequired = state.maintenance?.recoveryRequired == true,
+        primary = { PrimaryPage(state, viewModel, graph, navigation, setup) },
+    ) {
+        entry<Welcome> { WelcomeScreen { navigation.open(SetupChoice) } }
+        entry<SetupChoice> {
+            SetupChoiceRoute(
+                agent = state.agentType,
+                selectAgent = viewModel::setAgentType,
+                continueSetup = {
+                    // Also commits a choice left at its default, so setup resumes after it.
+                    viewModel.setAgentType(state.agentType)
+                    navigation.open(Capabilities)
+                },
+            ) { navigation.back() }
         }
-    }
-    val main = rememberKeptPage()
-    if (Main in backStack) main.Page {
-        val home = viewModel { HomeViewModel(graph.client, graph.tasks) }
-        val homeState by home.state.collectAsStateWithLifecycle()
-        val updateState by graph.updates.state.collectAsStateWithLifecycle()
-        val available = state.clientState is ClientState.Available
-        LaunchedEffect(available) { home.refresh() }
-        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckRuntime() }
-        val capabilityAction = rememberCapabilityActionHandler(viewModel, navigate)
-        val snapshot = (state.clientState as? ClientState.Available)?.snapshot
-        val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
-        val attention = CapabilityRows.faults(rows) +
-            BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive), homeState.connectionEnabled)
-        // Without a snapshot nothing has been checked yet, which is not the same as all set.
-        val checking = snapshot == null || rows.any { it.state in checkingCapabilityStates }
-        val steps = setupSteps(state, setup)
-        PrimaryShell(
-            pager = tabs,
-            backToHome = backStack.size == 1,
-        ) { page ->
-            when (page) {
-                HOME_TAB -> HomeRoute(
-                    viewModel = home,
-                    clientState = state.clientState,
-                    attention = attention,
-                    remaining = steps.pending.size,
-                    checking = checking,
-                    onCapabilityAction = { row -> row.action?.let { capabilityAction(row.key, it) } },
-                    newerVersionAvailable = updateState.newerVersionAvailable,
-                    openTask = { taskId -> backStack.add(TaskDetail(taskId)) },
-                ) { destination ->
-                    backStack.add(
-                        when (destination) {
-                            HomeDestination.Diagnostics -> Diagnostics
-                            HomeDestination.Capabilities -> Capabilities
-                            HomeDestination.AgentConnections -> AgentConnections
-                            HomeDestination.Updates -> Updates
-                        },
-                    )
+        entry<Capabilities> {
+            val ready = (state.clientState as? ClientState.Available)?.snapshot?.readiness ==
+                RuntimeReadiness.Ready
+            val fromSetupChoice = SetupChoice in navigation.backStack
+            var selectedAgentConfigured by remember(state.agentType, ready) { mutableStateOf<Boolean?>(null) }
+            LaunchedEffect(state.agentType, ready, fromSetupChoice) {
+                if (!ready || !fromSetupChoice) {
+                    selectedAgentConfigured = null
+                    return@LaunchedEffect
                 }
-                AUTOMATIONS_TAB -> AutomationsRoute(
-                    viewModel = viewModel { AutomationListViewModel(graph.automations) },
-                    openDetail = { id -> backStack.add(AutomationDetail(id)) },
-                    openEditor = { backStack.add(AutomationEditor()) },
-                )
-                SETTINGS_TAB -> {
-                    KeepHomeCurrent(home)
-                    SettingsRoute(
-                        theme = state.theme,
-                        setTheme = viewModel::setTheme,
-                        status = SettingsStatus(
-                            pendingSetup = steps.pending.size,
-                            checking = checking,
-                            agent = homeState.agentSummary(),
-                            versionName = graph.apkVersionName,
-                            newerVersionAvailable = updateState.newerVersionAvailable,
-                            offersSetupGuide = true,
-                        ),
-                        stopControls = viewModel { StopControlsViewModel(graph.client) },
-                    ) { destination ->
-                        backStack.add(
-                            when (destination) {
-                                SettingsDestination.Capabilities -> Capabilities
-                                SettingsDestination.AgentConnections -> AgentConnections
-                                SettingsDestination.Activity -> ActivityHistory
-                                SettingsDestination.Diagnostics -> Diagnostics
-                                SettingsDestination.Updates -> Updates
-                                SettingsDestination.Data -> Data
-                                SettingsDestination.About -> About
-                                SettingsDestination.Welcome -> Welcome
-                            },
-                        )
-                    }
+                selectedAgentConfigured = when (state.agentType) {
+                    AgentType.Other -> runCatching { graph.client.remoteSettings() }.getOrNull()
+                        ?.let(RemoteReplies::parse)?.first?.let { it.configured && it.enabled } == true
+                    AgentType.ChatGpt -> runCatching { graph.client.tunnelSettings() }.getOrNull()
+                        ?.let(TunnelSettingsReplies::settings)?.let { it.configured && it.enabled } == true
+                    AgentType.LocalMcp -> runCatching { graph.client.mcpSettings() }.getOrNull()
+                        ?.let(McpSettingsReplies::settings)?.enabled == true
                 }
             }
+            val continuesToAgentConfig = ready && (
+                state.onboardingCompleted != true ||
+                    (fromSetupChoice && selectedAgentConfigured != true)
+                )
+            CapabilitiesScreen(
+                state = state,
+                setup = setup,
+                viewModel = viewModel,
+                continuesToAgentConfig = continuesToAgentConfig,
+                // Only the setup guide leads on from here; opened from Home or Settings, back leaves.
+                onEnter = if (state.onboardingCompleted == true && !fromSetupChoice) null else ({
+                    // First setup, or a setup guide visit whose chosen connection is not yet
+                    // configured, steps directly into that connection's configuration page.
+                    val next = when (state.agentType.takeIf { continuesToAgentConfig }) {
+                        AgentType.ChatGpt -> TunnelSetup
+                        AgentType.LocalMcp -> MCP
+                        AgentType.Other -> RemoteAccess
+                        null -> null
+                    }
+                    if (next != null) {
+                        navigation.open(next)
+                    } else if (state.onboardingCompleted != true) {
+                        leavingSetup = {
+                            viewModel.completeOnboarding()
+                            navigation.home()
+                        }
+                    } else {
+                        navigation.home()
+                    }
+                }),
+                onBack = { navigation.back() },
+                navigation = navigation,
+            )
         }
+        entry<Updates> {
+            UpdatesRoute(
+                viewModel = viewModel { UpdatesViewModel(graph.client, graph.updates, graph.scope) },
+                apkVersion = graph.versionName,
+            ) { navigation.back() }
+        }
+        sharedPages(
+            navigation = navigation,
+            graph = graph,
+            clientState = state.clientState,
+            shouldAskToNotify = ::shouldRequestPostNotifications,
+            finishSetup = finishSetup,
+            recovered = {
+                // Successful recovery re-evaluates onboarding/Main instead of creating a second stack.
+                viewModel.refreshMaintenance()
+                navigation.restart(if (state.onboardingCompleted == true) Main else Welcome)
+            },
+        )
     }
-    NavDisplay(
-        backStack = backStack,
-        onBack = { backStack.removeLastOrNull() },
-        // Each route entry owns its screen ViewModel, so a reopened editor requeries its owner.
-        entryDecorators = listOf(
-            rememberSaveableStateHolderNavEntryDecorator(),
-            rememberViewModelStoreNavEntryDecorator(),
-            ReadableWidthDecorator,
-        ),
-        transitionSpec = { PushTransition },
-        popTransitionSpec = { PopTransition },
-        predictivePopTransitionSpec = { PopTransition },
-        entryProvider = entryProvider {
-            entry<Welcome> { WelcomeScreen { navigate(SetupChoice) } }
-            entry<SetupChoice> {
-                SetupChoiceRoute(
-                    agent = state.agentType,
-                    selectAgent = viewModel::setAgentType,
-                    continueSetup = {
-                        // Also commits a choice left at its default, so setup resumes after it.
-                        viewModel.setAgentType(state.agentType)
-                        navigate(Capabilities)
-                    },
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<Main>(metadata = mapOf(FULL_WIDTH_ENTRY to true)){ main.Entry() }
-            entry<Capabilities> {
-                val ready = (state.clientState as? ClientState.Available)?.snapshot?.readiness ==
-                    RuntimeReadiness.Ready
-                val fromSetupChoice = SetupChoice in backStack
-                var selectedAgentConfigured by remember(state.agentType, ready) { mutableStateOf<Boolean?>(null) }
-                LaunchedEffect(state.agentType, ready, fromSetupChoice) {
-                    if (!ready || !fromSetupChoice) {
-                        selectedAgentConfigured = null
-                        return@LaunchedEffect
-                    }
-                    selectedAgentConfigured = when (state.agentType) {
-                        AgentType.Other -> runCatching { graph.client.remoteSettings() }.getOrNull()
-                            ?.let(RemoteReplies::parse)?.first?.let { it.configured && it.enabled } == true
-                        AgentType.ChatGpt -> runCatching { graph.client.tunnelSettings() }.getOrNull()
-                            ?.let(TunnelSettingsReplies::settings)?.let { it.configured && it.enabled } == true
-                        AgentType.LocalMcp -> runCatching { graph.client.mcpSettings() }.getOrNull()
-                            ?.let(McpSettingsReplies::settings)?.enabled == true
-                    }
-                }
-                val continuesToAgentConfig = ready && (
-                    state.onboardingCompleted != true ||
-                        (fromSetupChoice && selectedAgentConfigured != true)
-                    )
-                CapabilitiesScreen(
-                    state = state,
-                    setup = setup,
-                    viewModel = viewModel,
-                    continuesToAgentConfig = continuesToAgentConfig,
-                    // Only the setup guide leads on from here; opened from Home or Settings, back leaves.
-                    onEnter = if (state.onboardingCompleted == true && !fromSetupChoice) null else ({
-                        // First setup, or a setup guide visit whose chosen connection is not yet
-                        // configured, steps directly into that connection's configuration page.
-                        val next = when (state.agentType.takeIf { continuesToAgentConfig }) {
-                            AgentType.ChatGpt -> TunnelSetup
-                            AgentType.LocalMcp -> MCP
-                            AgentType.Other -> RemoteAccess
-                            null -> null
-                        }
-                        if (next != null) {
-                            backStack.add(next)
-                        } else if (state.onboardingCompleted != true) {
-                            leavingSetup = {
-                                viewModel.completeOnboarding()
-                                navigate(Home)
-                            }
-                        } else {
-                            navigate(Home)
-                        }
-                    }),
-                    onBack = { backStack.removeLastOrNull() },
-                    navigate = navigate,
-                )
-            }
-            entry<TaskDetail> { key ->
-                TaskDetailRoute(viewModel { TaskDetailViewModel(graph.tasks, key.taskId) }) { backStack.removeLastOrNull() }
-            }
-            entry<AutomationDetail> { key ->
-                AutomationDetailRoute(
-                    viewModel = viewModel { AutomationDetailViewModel(graph.automations, key.automationId) },
-                    edit = { backStack.add(AutomationEditor(key.automationId)) },
-                    openTask = { taskId -> backStack.add(TaskDetail(taskId)) },
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<AutomationEditor> { key ->
-                AutomationEditorRoute(
-                    viewModel = viewModel { AutomationEditorViewModel(graph.automations, key.automationId) },
-                    notificationsMissing = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.capabilities?.get("android.notification_access")?.state == AvailabilityState.Unavailable,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<AgentConnections> {
-                AgentConnectionRoute(
-                    viewModel = viewModel { McpViewModel(graph.client) },
-                    openMcp = { backStack.add(MCP) },
-                    openTunnel = { backStack.add(TunnelSetup) },
-                    openRemote = { backStack.add(RemoteAccess) },
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<RemoteAccess> {
-                val context = LocalContext.current
-                RemoteAccessRoute(
-                    viewModel = viewModel { RemoteAccessViewModel(graph.client) },
-                    notificationsUnavailable = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.grants?.get("android.notifications")?.state == AvailabilityState.Unavailable,
-                    shouldRequestNotifications = { shouldRequestPostNotifications(context) },
-                    finishSetup = finishSetup,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<MCP> {
-                val context = LocalContext.current
-                McpRoute(
-                    viewModel = viewModel { McpViewModel(graph.client) },
-                    notificationsUnavailable = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.grants?.get("android.notifications")?.state == AvailabilityState.Unavailable,
-                    shouldRequestNotifications = { shouldRequestPostNotifications(context) },
-                    finishSetup = finishSetup,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<TunnelSetup> {
-                val context = LocalContext.current
-                TunnelRoute(
-                    viewModel = viewModel { TunnelViewModel(graph.client) },
-                    runtimeReady = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.readiness == RuntimeReadiness.Ready,
-                    notificationsUnavailable = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.grants?.get("android.notifications")?.state == AvailabilityState.Unavailable,
-                    shouldRequestNotifications = { shouldRequestPostNotifications(context) },
-                    done = {
-                        backStack.clear()
-                        backStack.add(Main)
-                    },
-                    finishSetup = finishSetup,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<ActivityHistory> {
-                ActivityRoute(viewModel { ActivityViewModel(graph.client) }) { backStack.removeLastOrNull() }
-            }
-            entry<Diagnostics> {
-                DiagnosticsRoute(
-                    viewModel = viewModel { DiagnosticsViewModel(graph.diagnosticsExporter) },
-                    apkVersion = graph.apkVersionName,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<Updates> {
-                UpdatesRoute(
-                    viewModel = viewModel { UpdatesViewModel(graph.client, graph.updates, graph.scope) },
-                    apkVersion = graph.apkVersionName,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<Data> {
-                DataRoute(viewModel { DataViewModel(graph.client, graph.updateCache) }) { backStack.removeLastOrNull() }
-            }
-            entry<About> {
-                AboutRoute(
-                    repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
-                    openLicenses = { backStack.add(Licenses) },
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<Licenses> {
-                LicensesRoute(graph.licenses, notices = { graph.thirdPartyNotices }) { backStack.removeLastOrNull() }
-            }
-            entry<MaintenanceRecovery> {
-                MaintenanceRecoveryRoute(viewModel { MaintenanceViewModel(graph.client, graph.diagnosticsExporter) }) {
-                    // Successful recovery re-evaluates onboarding/Main instead of creating a second stack.
-                    viewModel.refreshMaintenance()
-                    backStack.clear()
-                    backStack.add(if (state.onboardingCompleted == true) Main else Welcome)
-                }
-            }
-        },
-    )
     // Back from the guide's first page would close the App with setup unfinished.
     BackHandler(
-        enabled = state.onboardingCompleted != true && backStack.size == 1 && backStack.first() == Welcome,
+        enabled = state.onboardingCompleted != true && navigation.backStack.size == 1 && navigation.backStack.first() == Welcome,
     ) { leavingSetup = { activity?.finish() } }
     leavingSetup?.let { leave ->
         AlertDialog(
@@ -639,41 +344,84 @@ private fun NavigationRoot(state: AppUiState, viewModel: AppViewModel, graph: Ap
     }
 }
 
-/**
- * The tab bar and the horizontal pager are two views of one selection: a tap slides the pager to the
- * tab in its spatial direction, and a settled swipe selects its tab. Back from another tab returns to
- * Home first.
- */
 @Composable
-private fun PrimaryShell(
-    pager: PagerState,
-    backToHome: Boolean,
-    page: @Composable (Int) -> Unit,
+private fun PrimaryPage(
+    state: AppUiState,
+    viewModel: AppViewModel,
+    graph: AppGraph,
+    navigation: ProductNavigation,
+    setup: DeviceSetupState,
 ) {
-    val scope = rememberCoroutineScope()
-    fun select(tab: Int) {
-        scope.launch { pager.animateScrollToPage(tab) }
-    }
-    BackHandler(enabled = backToHome && pager.targetPage != HOME_TAB) { select(HOME_TAB) }
-    NavigationSuiteScaffold(
-        navigationSuiteItems = {
-            primaryDestinations.forEachIndexed { index, destination ->
-                item(
-                    selected = pager.currentPage == index,
-                    onClick = { select(index) },
-                    icon = {
-                        Icon(
-                            painterResource(destination.icon),
-                            contentDescription = stringResource(destination.label),
-                            modifier = Modifier.testTag(destination.tag),
-                        )
+    val home = viewModel { HomeViewModel(graph.client, graph.tasks) }
+    val homeState by home.state.collectAsStateWithLifecycle()
+    val updateState by graph.updates.state.collectAsStateWithLifecycle()
+    val available = state.clientState is ClientState.Available
+    LaunchedEffect(available) { home.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckRuntime() }
+    val capabilityAction = rememberCapabilityActionHandler(viewModel, navigation)
+    val snapshot = (state.clientState as? ClientState.Available)?.snapshot
+    val rows = snapshot?.let { CapabilityRows.project(it, setup.notificationListenerGranted, setup.overlayGranted) }.orEmpty()
+    val attention = CapabilityRows.faults(rows) +
+        BackgroundRows.attention(setup.background, BackgroundRows.keeper(snapshot, state.keepAlive), homeState.connectionEnabled)
+    // Without a snapshot nothing has been checked yet, which is not the same as all set.
+    val checking = snapshot == null || rows.any { it.state in checkingCapabilityStates }
+    val steps = setupSteps(state, setup)
+    PrimaryShell(navigation) { tab ->
+        when (tab) {
+            PrimaryTab.Home -> HomeRoute(
+                viewModel = home,
+                clientState = state.clientState,
+                attention = attention,
+                remaining = steps.pending.size,
+                checking = checking,
+                onCapabilityAction = { row -> row.action?.let { capabilityAction(row.key, it) } },
+                newerVersionAvailable = updateState.newerVersionAvailable,
+                openTask = { taskId -> navigation.open(TaskDetail(taskId)) },
+            ) { destination ->
+                navigation.open(
+                    when (destination) {
+                        HomeDestination.Diagnostics -> Diagnostics
+                        HomeDestination.Capabilities -> Capabilities
+                        HomeDestination.AgentConnections -> AgentConnections
+                        HomeDestination.Updates -> Updates
                     },
-                    label = { Text(stringResource(destination.label)) },
                 )
             }
-        },
-    ) {
-        TabPager(pager, key = { primaryDestinations[it].tag }) { index -> ReadableWidth { page(index) } }
+            PrimaryTab.Automations -> AutomationsRoute(
+                viewModel = viewModel { AutomationListViewModel(graph.automations) },
+                openDetail = { id -> navigation.open(AutomationDetail(id)) },
+                openEditor = { navigation.open(AutomationEditor()) },
+            )
+            PrimaryTab.Settings -> {
+                KeepHomeCurrent(home)
+                SettingsRoute(
+                    theme = state.theme,
+                    setTheme = viewModel::setTheme,
+                    status = SettingsStatus(
+                        pendingSetup = steps.pending.size,
+                        checking = checking,
+                        agent = homeState.agentSummary(),
+                        versionName = graph.versionName,
+                        newerVersionAvailable = updateState.newerVersionAvailable,
+                        offersSetupGuide = true,
+                    ),
+                    stopControls = viewModel { StopControlsViewModel(graph.client) },
+                ) { destination ->
+                    navigation.open(
+                        when (destination) {
+                            SettingsDestination.Capabilities -> Capabilities
+                            SettingsDestination.AgentConnections -> AgentConnections
+                            SettingsDestination.Activity -> ActivityHistory
+                            SettingsDestination.Diagnostics -> Diagnostics
+                            SettingsDestination.Updates -> Updates
+                            SettingsDestination.Data -> Data
+                            SettingsDestination.About -> About
+                            SettingsDestination.Welcome -> Welcome
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -715,14 +463,14 @@ private fun CapabilitiesScreen(
     /** The next step of the setup guide; null outside it. */
     onEnter: (() -> Unit)?,
     onBack: () -> Unit,
-    navigate: (NavKey) -> Unit,
+    navigation: ProductNavigation,
 ) {
     LaunchedEffect(Unit) { viewModel.startRuntime() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckRuntime() }
     KeepCurrent { viewModel.readKeepAlive() }
     val available = state.clientState as? ClientState.Available
     val snapshot = available?.snapshot
-    val actionHandler = rememberCapabilityActionHandler(viewModel, navigate)
+    val actionHandler = rememberCapabilityActionHandler(viewModel, navigation)
     Scaffold(
         modifier = Modifier.testTag("route:Capabilities"),
         topBar = {
@@ -821,7 +569,7 @@ private enum class SetupDialog { RestrictedSettings, AutostartConfirm, RecentsLo
 @Composable
 private fun rememberCapabilityActionHandler(
     viewModel: AppViewModel,
-    navigate: (NavKey) -> Unit,
+    navigation: ProductNavigation,
 ): (CapabilityRowKey, CapabilityAction) -> Unit {
     val context = LocalContext.current
     val notificationListener = remember(context) {
@@ -934,7 +682,7 @@ private fun rememberCapabilityActionHandler(
                     dialog = SetupDialog.ShizukuHelp
                 }
             }
-            CapabilityAction.Diagnostics -> navigate(Diagnostics)
+            CapabilityAction.Diagnostics -> navigation.open(Diagnostics)
             CapabilityAction.InstallShizuku -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
             CapabilityAction.OpenShizuku -> {
                 val launchers = ShizukuManagers.launchers(context)

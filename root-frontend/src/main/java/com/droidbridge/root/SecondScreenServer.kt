@@ -66,10 +66,9 @@ internal object SecondScreenServer {
                 .invoke(activityThread.getMethod("systemMain").invoke(null)) as Context,
         )
         thread(name = "second-screen-requests") {
-            val served = runCatching { serve(frontend) }
+            runCatching { serve(frontend) }
                 .onFailure { Log.w(LOG_TAG, "second screen requests ended", it) }
-            host.release()
-            exitProcess(if (served.isSuccess) 0 else 1)
+            exitProcess(if (host.release()) 0 else 1)
         }
         thread(name = "second-screen-watch") {
             do {
@@ -189,6 +188,6 @@ internal object SecondScreenServer {
     private val FAILED = buildJsonObject { put("refused", "FAILED") }
     private const val USER = 0
     private const val MAX_REQUEST_BYTES = 1_048_576
-    private const val WATCH_MS = 60_000L
+    private const val WATCH_MS = 15_000L
     private const val IDLE_MS = 30 * 60 * 1_000L
 }

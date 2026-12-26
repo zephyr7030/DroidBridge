@@ -1,16 +1,29 @@
 package com.droidbridge.ui.product.home
 
+import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.mcp.McpListenerState
 import com.droidbridge.ui.product.mcp.McpSettingsView
 import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
 import com.droidbridge.ui.product.tasks.TaskSummary
+import java.time.Instant
 
 enum class HomeMcpRow { Off, Running, EnabledNotRunning }
 
-/** The Tasks Home lists: running work first, then the most recent ones that ended. */
-data class HomeTasks(val activeCount: Int, val rows: List<TaskSummary>)
+/** What happened on this phone, for Home: running work first, then everything else, newest first. */
+data class HomeFeed(val activeCount: Int, val rows: List<HomeFeedRow>)
+
+sealed interface HomeFeedRow {
+    /** The same for one row in every reading, and no other row's. */
+    val key: String
+
+    data class Task(val task: TaskSummary) : HomeFeedRow {
+        override val key: String get() = task.taskId
+    }
+
+    data class Call(val entry: ActivityEntry, override val key: String) : HomeFeedRow
+}
 
 /** An agent a live connection serves; the declaration order is the display order. */
 enum class ConnectedAgent { RemoteAccess, ChatGpt, LocalMcp }
@@ -58,14 +71,29 @@ object HomeProjection {
         if (count >= pageLimit) "$pageLimit+" else count.toString()
 
     /**
-     * [active] is read before [ended], so a Task that ends in between is in both lists, never in
-     * neither, and its ended row is the newer one.
+     * [calls] are read before [active] and that before [ended], so a call whose Task is listed is
+     * shown as that Task only, and a Task that ends in between is in both lists, never in neither,
+     * and its ended row is the newer one.
      */
-    fun tasks(active: List<TaskSummary>, ended: List<TaskSummary>): HomeTasks {
+    fun feed(calls: List<ActivityEntry>, active: List<TaskSummary>, ended: List<TaskSummary>): HomeFeed {
         val endedIds = ended.mapTo(HashSet(), TaskSummary::taskId)
         val running = active.filter { it.taskId !in endedIds }
-        return HomeTasks(running.size, running + ended)
+        val listed = endedIds + running.map(TaskSummary::taskId)
+        val alike = HashMap<String, Int>()
+        // Counted from the oldest on, so that a new call changes the key of none before it.
+        val called = calls.asReversed().map { entry ->
+            val name = "${entry.atEpochMs}:${entry.tool}.${entry.action}"
+            entry.atEpochMs to HomeFeedRow.Call(entry, "$name:${alike.merge(name, 1, Int::plus)}")
+        }.asReversed().filter { (_, call) -> call.entry.taskId !in listed }
+        val past = ended.map { it.beganAt() to HomeFeedRow.Task(it) } + called
+        return HomeFeed(
+            running.size,
+            running.sortedByDescending { it.beganAt() }.map(HomeFeedRow::Task) +
+                past.sortedByDescending { it.first }.map { it.second },
+        )
     }
+
+    private fun TaskSummary.beganAt(): Long = Instant.parse(startedAt ?: createdAt).toEpochMilli()
 
     fun mcpRow(settings: McpSettingsView): HomeMcpRow = when {
         !settings.enabled -> HomeMcpRow.Off

@@ -12,7 +12,6 @@ import com.droidbridge.ui.product.automation.AutomationRow
 import com.droidbridge.ui.product.automation.BulkDeleteOutcome
 import com.droidbridge.ui.product.automation.PlanStep
 import com.droidbridge.ui.product.automation.PlanTrigger
-import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -169,33 +168,38 @@ class AutomationDetailViewModel(
     }
 
     /**
-     * Requests one run and waits for the scheduler to begin it: an accepted request is only
-     * stored, and the scheduler may still drop it, which shows as no new entry in the history.
+     * Requests one run and waits for the scheduler to take it up: an accepted request is only
+     * stored, and one that comes while another run is under way is dropped.
      */
     fun runNow() {
         if (state.value.runPending) return
         mutableState.update { it.copy(runPending = true, runStarted = false, runNotStarted = false, error = null) }
         viewModelScope.launch {
-            val (previous, requested) = requests.withLock {
-                load()
-                newestRun() to repository.run(automationId)
+            val requestedAt = when (val requested = requests.withLock { repository.run(automationId) }) {
+                is PublicResult.Success -> requested.value
+                is PublicResult.Failure -> {
+                    mutableState.update { it.copy(runPending = false, error = requested.error) }
+                    return@launch
+                }
             }
-            if (requested is PublicResult.Failure) {
-                mutableState.update { it.copy(runPending = false, error = requested.error) }
-                return@launch
-            }
-            var started = false
             var polls = 0
-            while (!started && polls++ < RUN_START_POLLS) {
+            do {
                 delay(RUN_START_INTERVAL_MS)
                 requests.withLock { load() }
-                started = newestRun() != previous
+                // Until it is read again, what is shown may be from before the request.
+                val known = state.value.detail?.takeIf { state.value.loadError == null }
+            } while (known?.runWaiting != false && ++polls < RUN_START_POLLS)
+            mutableState.update {
+                val started = it.loadError == null && it.detail?.history.orEmpty().any { run -> run.triggeredAt == requestedAt }
+                it.copy(
+                    runPending = false,
+                    runStarted = started,
+                    runNotStarted = it.loadError == null && !started,
+                    error = it.loadError,
+                )
             }
-            mutableState.update { it.copy(runPending = false, runStarted = started, runNotStarted = !started) }
         }
     }
-
-    private fun newestRun(): String? = state.value.detail?.history?.firstOrNull()?.taskId
 
     fun consumeRunFeedback() = mutableState.update { it.copy(runStarted = false, runNotStarted = false, error = null) }
 

@@ -38,6 +38,7 @@ internal sealed interface ShizukuFsOperation {
     data class FsyncDirectory(val path: String) : ShizukuFsOperation
     data class Mkdir(val path: String, val mode: Int) : ShizukuFsOperation
     data class Unlink(val path: String) : ShizukuFsOperation
+    data class RemoveDirectory(val path: String) : ShizukuFsOperation
     data class Readlink(val path: String) : ShizukuFsOperation
     data class Symlink(val target: String, val destination: String) : ShizukuFsOperation
 }
@@ -104,6 +105,7 @@ internal object ShizukuFsCodec {
                 ShizukuFsOperation.Mkdir(value.requiredPath("path"), value.requiredMode())
             }
             "unlink" -> ShizukuFsOperation.Unlink(value.pathOnly("path"))
+            "remove_directory" -> ShizukuFsOperation.RemoveDirectory(value.pathOnly("path"))
             "readlink" -> ShizukuFsOperation.Readlink(value.pathOnly("path"))
             "symlink" -> {
                 requireKeys(value, "operation", "target", "destination")

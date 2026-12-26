@@ -277,6 +277,7 @@ internal class ShizukuPackageExecutor(
         .put("package_name", packageName)
         .put("version_code", versionCode)
         .put("system", system)
+        .put("code_path", codePath)
 
     private fun requireJsonKeys(value: JSONObject, required: Set<String>) {
         if (value.keys().asSequence().toSet() != required) {

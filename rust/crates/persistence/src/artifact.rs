@@ -101,13 +101,6 @@ pub struct ArtifactAdmission {
     pub evict: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ArtifactReconciliation {
-    pub removed_temporaries: usize,
-    pub removed_orphans: usize,
-    pub missing_refs: Vec<String>,
-}
-
 pub fn plan_artifact_admission(
     manifest: &[ArtifactRecord],
     kind: ArtifactKind,
@@ -341,23 +334,16 @@ impl ArtifactStore {
         sync_directory(path.parent().expect("artifact path has parent"))
     }
 
-    pub fn reconcile(&self) -> Result<ArtifactReconciliation, DomainError> {
-        let state = self.state_store.load(&self.lease)?;
-        let manifest = &state.artifact_manifest;
-        let expected = manifest
+    /// Removes every artifact file the manifest does not list. An end between writing a file and
+    /// committing its record, or between dropping a record and deleting its file, leaves one behind.
+    pub fn remove_unlisted(&self) -> Result<(), DomainError> {
+        let listed = self
+            .state_store
+            .load(&self.lease)?
+            .artifact_manifest
             .iter()
-            .map(|record| {
-                self.path_for_ref(&record.artifact_ref)
-                    .map(|path| (path, record.artifact_ref.clone()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let expected_paths = expected
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect::<BTreeSet<_>>();
-        let mut removed_temporaries = 0;
-        let mut removed_orphans = 0;
-        let root = self.base.join("artifacts");
+            .map(|record| self.path_for_ref(&record.artifact_ref))
+            .collect::<Result<BTreeSet<_>, _>>()?;
         for kind in [
             ArtifactKind::Stdout,
             ArtifactKind::Stderr,
@@ -366,42 +352,19 @@ impl ArtifactStore {
             ArtifactKind::Capture,
             ArtifactKind::Packet,
         ] {
-            let directory = root.join(kind.token());
+            let directory = self.base.join("artifacts").join(kind.token());
             if !directory.exists() {
                 continue;
             }
             for entry in fs::read_dir(&directory).map_err(io_error)? {
                 let entry = entry.map_err(io_error)?;
-                let file_type = entry.file_type().map_err(io_error)?;
-                if !file_type.is_file() {
-                    return Err(DomainError::new(
-                        ErrorCode::IoError,
-                        "artifact directory contains a non-file entry",
-                    ));
-                }
-                let name = entry.file_name();
-                let path = entry.path();
-                if name.to_string_lossy().starts_with('.')
-                    && name.to_string_lossy().ends_with(".tmp")
+                if entry.file_type().map_err(io_error)?.is_file() && !listed.contains(&entry.path())
                 {
-                    fs::remove_file(&path).map_err(io_error)?;
-                    removed_temporaries += 1;
-                } else if !expected_paths.contains(&path) {
-                    fs::remove_file(&path).map_err(io_error)?;
-                    removed_orphans += 1;
+                    fs::remove_file(entry.path()).map_err(io_error)?;
                 }
             }
-            sync_directory(&directory)?;
         }
-        let missing_refs = expected
-            .into_iter()
-            .filter_map(|(path, artifact_ref)| (!path.is_file()).then_some(artifact_ref))
-            .collect();
-        Ok(ArtifactReconciliation {
-            removed_temporaries,
-            removed_orphans,
-            missing_refs,
-        })
+        Ok(())
     }
 
     fn path_for_ref(&self, artifact_ref: &str) -> Result<PathBuf, DomainError> {
@@ -472,6 +435,11 @@ impl RuntimeArtifactPort {
             lease,
             mutation: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Clears what an earlier instance left behind; only right for a start, before anything runs.
+    pub fn remove_unlisted(&self) -> Result<(), DomainError> {
+        self.store.remove_unlisted()
     }
 
     /// Publishes bytes as one artifact of `kind` (S-ART-002). The kind owns the byte limit
@@ -892,7 +860,7 @@ fn parse_kind(value: &str) -> Option<ArtifactKind> {
     }
 }
 
-pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), DomainError> {
+pub fn sync_directory(path: &std::path::Path) -> Result<(), DomainError> {
     #[cfg(unix)]
     {
         fs::File::open(path)

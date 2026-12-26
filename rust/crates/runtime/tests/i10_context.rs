@@ -176,7 +176,7 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
     assert_eq!(
         fields[0],
         json!([
-            "target ({type (path|content_uri), value (string)}), optional max_depth (integer 1..16), optional max_entries (integer 1..5000), optional recursive (boolean)"
+            "target ({type (path|content_uri), value (string)}), optional max_depth (integer 1..16, default 1), optional max_entries (integer 1..5000, default 200), optional recursive (boolean, default false)"
         ])
     );
     assert!(

@@ -1271,6 +1271,48 @@ fn i4_g05_artifact_and_recovery_ports_preserve_opaque_and_proven_truth() {
 }
 
 #[test]
+fn a_start_removes_only_the_artifact_files_the_manifest_does_not_list() {
+    let (directory, state_store, lease) = initialized_store("artifact-unlisted");
+    let lease = Arc::new(lease);
+    let artifacts = ArtifactStore::new(state_store.clone(), lease.clone());
+    let publish = |number| {
+        artifacts
+            .publish(ArtifactPublish {
+                kind: ArtifactKind::Data,
+                id: id(number),
+                bytes: b"bytes".to_vec(),
+                created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                created_at_ms: 1_767_225_600_000,
+                expires_at: "2026-01-02T00:00:00.000Z".to_owned(),
+                expires_at_ms: 1_767_312_000_000,
+                mime: None,
+                task_id: None,
+                request_id: None,
+            })
+            .unwrap()
+    };
+    let listed = publish(50);
+    publish(51);
+    state_store
+        .compare_and_commit(&lease, 0, |state| {
+            state.artifact_manifest.push(listed.clone());
+            Ok(())
+        })
+        .unwrap();
+    let folder = directory.path().join("artifacts/data");
+    fs::write(folder.join(".half.tmp"), b"half").unwrap();
+
+    artifacts.remove_unlisted().unwrap();
+
+    let left = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(left, [id(50).to_string()]);
+    assert_eq!(artifacts.open(&listed.artifact_ref).unwrap(), b"bytes");
+}
+
+#[test]
 fn i4_g05_artifact_publication_is_exclusive_and_never_replaces_published_bytes() {
     let (directory, state_store, lease) = initialized_store("artifact-exclusive");
     let lease = Arc::new(lease);
@@ -2575,4 +2617,54 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
     );
     // A new instance can take the store over again.
     store.acquire_lifetime(live(3)).unwrap();
+}
+
+#[test]
+fn a_guard_that_never_started_leaves_nothing_to_wait_for() {
+    let directory = TestDirectory::new("sealed");
+    let current_boot_id = id(3);
+    let proofs = directory
+        .path()
+        .join("execution-guards")
+        .join(current_boot_id.as_str());
+    fs::create_dir_all(&proofs).unwrap();
+    let prepared = |execution_id: &UuidV4, instance: u64, started: bool| {
+        let identity = GuardIdentity {
+            runtime_epoch: id(1),
+            runtime_instance_id: id(instance),
+            execution_id: execution_id.clone(),
+            boot_id: current_boot_id.clone(),
+        };
+        let mut bytes = encode_guard_frame(&identity).unwrap();
+        if started {
+            let start = GuardStarted {
+                pid: 71,
+                start_ticks: 101,
+            };
+            bytes.extend(encode_guard_frame(&start).unwrap());
+        }
+        let path = proofs.join(format!("{}.proof", execution_id.as_str()));
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    };
+    let plan = || {
+        await_guard_recovery_plan(
+            &CanonicalState::default(),
+            &id(2),
+            &current_boot_id,
+            &GuardProofDirectory::new(directory.path()),
+            &FakeProcessFacts(false),
+        )
+        .unwrap()
+    };
+    prepared(&id(10), 7, false);
+    // This instance may still start the guard of its own proof.
+    let (own, own_bytes) = prepared(&id(11), 2, false);
+    assert!(plan().guards_are_clean());
+    assert_eq!(plan().records().len(), 1);
+    assert_eq!(fs::read(own).unwrap(), own_bytes);
+
+    let (started, started_bytes) = prepared(&id(12), 7, true);
+    assert!(!plan().guards_are_clean());
+    assert_eq!(fs::read(started).unwrap(), started_bytes);
 }

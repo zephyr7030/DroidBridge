@@ -16,7 +16,8 @@ function Invoke-Shell([string]$Command) { & adb -s $Serial shell $Command | Out-
 # Pages are reached by tapping at fractions of the screen, never by reading the UI hierarchy: a
 # running accessibility service makes `uiautomator dump` fail and leave an old file behind.
 $size = (& adb -s $Serial shell wm size) -join ' '
-if ($size -notmatch '(\d+)x(\d+)') { throw "cannot read the screen size: $size" }
+# An overridden size comes after the physical one and is the one in use.
+if ($size -notmatch '.*\b(\d+)x(\d+)') { throw "cannot read the screen size: $size" }
 $width = [int]$Matches[1]; $height = [int]$Matches[2]
 function Tap([double]$x, [double]$y) {
     Invoke-Shell ("input tap {0} {1}" -f [int]($x * $width), [int]($y * $height))

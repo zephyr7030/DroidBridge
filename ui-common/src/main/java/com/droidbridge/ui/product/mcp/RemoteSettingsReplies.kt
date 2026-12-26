@@ -1,6 +1,5 @@
 package com.droidbridge.ui.product.mcp
 
-import java.security.SecureRandom
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.serialization.json.Json
@@ -16,6 +15,8 @@ const val REMOTE_TRANSPORT_EXTERNAL = "external"
 const val REMOTE_TRANSPORT_TAILSCALE_FUNNEL = "tailscale_funnel"
 const val REMOTE_TRANSPORT_TAILSCALE_TAILNET = "tailscale_tailnet"
 const val REMOTE_TRANSPORT_CLOUDFLARE = "cloudflare"
+/** The tunnel is up, but Cloudflare sends this address somewhere other than here. */
+const val REMOTE_ROUTE_MISMATCH = "route_mismatch"
 
 /** The runtime host's remote access settings as the shared UI shows them. */
 data class RemoteSettings(
@@ -23,7 +24,6 @@ data class RemoteSettings(
     val enabled: Boolean,
     val state: String,
     val transport: String = REMOTE_TRANSPORT_TAILSCALE_FUNNEL,
-    val tsnetAvailable: Boolean = false,
     val cloudflaredAvailable: Boolean = false,
     val authUrl: String? = null,
     val enableUrl: String? = null,
@@ -40,6 +40,9 @@ data class RemoteSettings(
 ) {
     val isTailscale: Boolean
         get() = transport == REMOTE_TRANSPORT_TAILSCALE_FUNNEL || transport == REMOTE_TRANSPORT_TAILSCALE_TAILNET
+
+    /** This side runs, so what is left to do is outside this phone. */
+    val serving: Boolean get() = state == "running" || state == REMOTE_ROUTE_MISMATCH
 }
 
 /** The last authorization that was refused; [code] names the reason. */
@@ -67,7 +70,6 @@ object RemoteReplies {
                 enabled = value.flag("enabled")!!,
                 state = value.text("state")!!,
                 transport = value.text("transport") ?: REMOTE_TRANSPORT_EXTERNAL,
-                tsnetAvailable = value.flag("tsnet_available") ?: false,
                 cloudflaredAvailable = value.flag("cloudflared_available") ?: false,
                 authUrl = value.text("auth_url"),
                 enableUrl = value.text("enable_url"),
@@ -129,8 +131,9 @@ object CloudflareSetup {
 
     /** The subdomain and the domain of a public address, as the dashboard asks for them. */
     fun hostname(publicOrigin: String): Pair<String, String> {
-        val host = publicOrigin.substringAfter("://")
-        return if (isBoughtDomain(host)) "" to host else host.substringBefore('.') to host.substringAfter('.')
+        val labels = publicOrigin.substringAfter("://").split('.')
+        val from = labels.indices.firstOrNull { isBoughtDomain(labels.drop(it).joinToString(".")) } ?: 1
+        return labels.take(from).joinToString(".") to labels.drop(from).joinToString(".")
     }
 }
 
@@ -142,11 +145,4 @@ fun completedAddress(typed: String, cloudflare: Boolean): String {
     val address = typed.trim().trimEnd('/')
     if (address.isEmpty() || "://" in address) return address
     return "https://" + if (cloudflare && CloudflareSetup.isBoughtDomain(address)) "phone.$address" else address
-}
-
-object RemotePinGenerator {
-    private val random = SecureRandom()
-
-    /** Generates a 6-digit numeric pairing PIN suitable for OAuth authorization approval. */
-    fun sixDigit(): String = "%06d".format(random.nextInt(1_000_000))
 }

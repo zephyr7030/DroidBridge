@@ -125,6 +125,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import com.droidbridge.ui.common.KeepCurrent
+import com.droidbridge.ui.tasks.taskName
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1267,11 +1268,13 @@ private fun stepText(step: PlanStep): String = when (step) {
 private fun executionText(execution: AutomationExecutionRow): String {
     val failed = execution.failedStep
     val step = failed?.number?.let { stringResource(R.string.run_failed_step, it) }
+    // The steps within one are not listed, so their number alone does not tell which it was.
+    val call = failed?.takeIf { "." in it.number.orEmpty() }?.let { taskName(it.tool, it.action) }
     val state = executionLabel(execution.state)?.let { stringResource(it) } ?: execution.state
     val cause = failed?.exitCode?.let { stringResource(R.string.run_exit_code, it) }
         ?: (failed?.errorCode ?: execution.errorCode)
             ?.let { runErrorLabel(it)?.let { label -> stringResource(label) } ?: it }
-    return listOfNotNull(state.takeUnless { step != null && execution.state == "failed" }, step, cause)
+    return listOfNotNull(state.takeUnless { step != null && execution.state == "failed" }, step, call, cause)
         .joinToString(" · ")
 }
 

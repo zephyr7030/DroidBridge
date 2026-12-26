@@ -4,7 +4,7 @@
 
 use crate::{
     ArtifactPort, AutomationExecutionRecord, AutomationRecord, CapabilityPort, ExecutionPort,
-    HostControlPort, PersistencePort, RuntimeCore, RuntimeState,
+    HostControlPort, PersistencePort, RuntimeCore, RuntimeState, public_call::PublicCall,
 };
 use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 use contract::{
@@ -12,7 +12,7 @@ use contract::{
     AutomationExecutionSummary, AutomationGetInput, AutomationGetResult, AutomationId,
     AutomationListInput, AutomationListResult, AutomationRunInput, AutomationRunResult,
     AutomationSaveInput, AutomationSetEnabledInput, AutomationSummary, AutomationTrigger,
-    ErrorCode, RequestId, True,
+    ErrorCode, True,
 };
 use domain::{AutomationSlot, DeleteDisposition, DomainError};
 use std::{collections::BTreeMap, str::FromStr};
@@ -22,13 +22,10 @@ pub const MAX_AUTOMATION_DEFINITIONS: usize = 256;
 /// S-LIFE-005 bound on one RRULE occurrence search from DTSTART.
 pub const RRULE_OCCURRENCE_SEARCH_LIMIT: usize = 1_000_000;
 
-pub async fn handle_automation_public<P, A, E, C, H>(
+pub(crate) async fn handle_automation_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    payload_sha256: String,
+    request: PublicCall,
     call: AutomationCall,
-    timestamp: String,
-    now_ms: u64,
     business_admission_open: bool,
 ) -> Result<serde_json::Value, DomainError>
 where
@@ -38,6 +35,13 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
+    let PublicCall {
+        request_id,
+        payload_sha256,
+        timestamp,
+        now_ms,
+        ..
+    } = request;
     match call {
         AutomationCall::List(input) => {
             if !(1..=500).contains(&input.limit) {
@@ -57,9 +61,18 @@ where
         }
         _ if !business_admission_open => Err(DomainError::new(
             ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
+            "Runtime maintenance is in progress",
         )),
         AutomationCall::Save(input) => {
+            let trigger = match input.as_ref() {
+                AutomationSaveInput::Create(input) => &input.trigger,
+                AutomationSaveInput::Update(input) => &input.trigger,
+            };
+            if watches_own_notifications(core.notification_events(), trigger) {
+                return Err(DomainError::invalid(
+                    "DroidBridge's own notifications start no Automation; name another app in package_name",
+                ));
+            }
             let commit = commit_instant(&timestamp)?;
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
                 save(state, *input, &timestamp, commit)
@@ -168,6 +181,16 @@ fn history(state: &RuntimeState, automation_id: &AutomationId) -> Vec<Automation
             .then_with(|| right.execution_id.as_str().cmp(left.execution_id.as_str()))
     });
     summaries
+}
+
+fn watches_own_notifications(
+    events: &crate::NotificationEvents,
+    trigger: &AutomationTrigger,
+) -> bool {
+    matches!(trigger, AutomationTrigger::Event { name, r#match: Some(values) }
+        if name == domain::NOTIFICATION_POSTED_EVENT
+            && matches!(values.get("package_name"), Some(contract::ScalarValue::String(package))
+                if events.is_own(package)))
 }
 
 fn save(

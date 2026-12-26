@@ -34,12 +34,12 @@ use runtime::{
     NetworkEventDelivery, NetworkFamily, NetworkFamilyPlan, NetworkFamilySource,
     NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
     NetworkPrimitiveRequest, NetworkPrimitiveSettlement, PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW,
-    PortFuture, ProviderToken, RecoveryProof, RuntimeCore, TaskAdmission,
+    PortFuture, ProviderToken, RecoveryProof, RuntimeCore, SETTLEMENT_BOUND_BYTES, TaskAdmission,
     UnavailableExecutionDelegate,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
-    network_dns_probe, network_executor_request, network_settlement_bound_bytes,
-    network_source_plan, network_tcp_probe, network_tls_client_config, network_tls_probe,
-    pcap_file_header, pcap_record_header, read_pcap, validate_network_input,
+    network_dns_probe, network_executor_request, network_source_plan, network_tcp_probe,
+    network_tls_client_config, network_tls_probe, pcap_file_header, pcap_record_header, read_pcap,
+    validate_network_input,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -875,8 +875,8 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
         }
     }
 
-    // The App path is the authenticated companion surface: without it the App executor
-    // does not exist, so the call is refused rather than sent to another provider.
+    // Without the App execution surface the App executor does not exist, so the call is refused
+    // rather than sent to another provider.
     let unauthenticated = Facts {
         app_execution_surface: CapabilityState::Unavailable,
         ..apk_facts(APK_INSTANCE)
@@ -983,27 +983,6 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
     assert_eq!(
         app.family(NetworkFamily::Sockets),
         NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement)
-    );
-
-    let no_companion = network_source_plan(
-        &capability(Facts {
-            app_execution_surface: CapabilityState::Unavailable,
-            ..apk_facts(APK_INSTANCE)
-        }),
-        ProviderToken::AppNative,
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Interfaces),
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Dns),
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Routes),
-        NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement),
-        "routes keep the supplement when the companion is gone"
     );
 
     let no_supplement = network_source_plan(
@@ -1146,7 +1125,6 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
     assert!(result.get("interfaces").is_none());
 
     // The response stays inside the one Contract frame even with a large entry budget.
-    assert!(network_settlement_bound_bytes() <= runtime::UI_ENVELOPE_LIMIT_BYTES as u64);
     let wide = network_host(magisk);
     wide.port.script(
         Kind::Inspect,
@@ -1447,7 +1425,7 @@ async fn i8_net_g04_capture_task_lifecycle_has_one_owner() {
             route: ExecutorRequest::Network(NetworkRoute::InspectOrDiagnose),
             payload: ExecutionPayload::NetworkCall(decode_raw_call(b"raw")),
             created_at: TIMESTAMP.to_owned(),
-            settlement_bound_bytes: network_settlement_bound_bytes(),
+            settlement_bound_bytes: SETTLEMENT_BOUND_BYTES,
             now_ms: NOW_MS,
         })
         .await
@@ -3211,7 +3189,6 @@ async fn i8_net_g11_default_network_event_plane_is_bounded_and_not_an_artifact()
             .unwrap(),
         NetworkEventDelivery::DroppedSaturated
     );
-    assert_eq!(plane.saturation_dropped(), 1);
 
     assert_eq!(
         source
@@ -3255,13 +3232,12 @@ async fn i8_net_g11_default_network_event_plane_is_bounded_and_not_an_artifact()
     subscription.close().unwrap();
 }
 
-/// Gate 12: one generation-fenced subscription owns source start, replacement and cleanup;
-/// stale callbacks cannot cross replacement, and failed cleanup blocks a second source.
+/// Gate 12: one generation-fenced subscription owns source start and cleanup; stale callbacks
+/// cannot cross into the next one, and failed cleanup blocks a second source.
 #[tokio::test]
 async fn i8_net_g12_subscription_lifecycle_is_single_owned_and_generation_fenced() {
     let plane = NetworkDefaultEventPlane::new();
     let first = Arc::new(RecordingEventSource::default());
-    let second = Arc::new(RecordingEventSource::default());
     let fence = capability(apk_facts(APK_INSTANCE)).fence;
     let mut subscription = plane
         .subscribe(
@@ -3279,14 +3255,25 @@ async fn i8_net_g12_subscription_lifecycle_is_single_owned_and_generation_fenced
         ErrorCode::AlreadyExists
     );
 
-    plane
-        .replace_source(
-            subscription.generation(),
-            Arc::clone(&second) as Arc<dyn NetworkDefaultEventSource>,
+    first.fail_stop.store(true, Ordering::Release);
+    assert_eq!(subscription.close().unwrap_err().code, ErrorCode::IoError);
+    assert_eq!(
+        plane
+            .subscribe(fence.clone(), Arc::new(RecordingEventSource::default()),)
+            .unwrap_err()
+            .code,
+        ErrorCode::AlreadyExists
+    );
+    first.fail_stop.store(false, Ordering::Release);
+    plane.retry_cleanup().unwrap();
+
+    let replacement = Arc::new(RecordingEventSource::default());
+    let subscription = plane
+        .subscribe(
+            fence,
+            Arc::clone(&replacement) as Arc<dyn NetworkDefaultEventSource>,
         )
         .unwrap();
-    assert_eq!(first.stops.lock().unwrap().len(), 1);
-    assert_eq!(second.starts.lock().unwrap().len(), 1);
     assert_eq!(
         stale_ingress
             .observe(NetworkDefaultChangedEvent::new(
@@ -3297,7 +3284,7 @@ async fn i8_net_g12_subscription_lifecycle_is_single_owned_and_generation_fenced
         NetworkEventDelivery::IgnoredStale
     );
     assert_eq!(
-        second
+        replacement
             .emit(NetworkDefaultChangedEvent::new(
                 Some("replacement".to_owned()),
                 None
@@ -3305,26 +3292,6 @@ async fn i8_net_g12_subscription_lifecycle_is_single_owned_and_generation_fenced
             .unwrap(),
         NetworkEventDelivery::Baseline
     );
-
-    second.fail_stop.store(true, Ordering::Release);
-    assert_eq!(subscription.close().unwrap_err().code, ErrorCode::IoError);
-    assert_eq!(
-        plane
-            .subscribe(fence.clone(), Arc::new(RecordingEventSource::default()),)
-            .unwrap_err()
-            .code,
-        ErrorCode::AlreadyExists
-    );
-    second.fail_stop.store(false, Ordering::Release);
-    plane.retry_cleanup().unwrap();
-
-    let replacement = Arc::new(RecordingEventSource::default());
-    let subscription = plane
-        .subscribe(
-            fence,
-            Arc::clone(&replacement) as Arc<dyn NetworkDefaultEventSource>,
-        )
-        .unwrap();
     drop(subscription);
     assert_eq!(replacement.stops.lock().unwrap().len(), 1);
 }

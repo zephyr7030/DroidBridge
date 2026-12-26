@@ -617,12 +617,6 @@ pub enum DeleteDisposition {
     Tombstoned,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettlementDisposition {
-    Retained,
-    PurgedTombstone,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutomationSlot {
     record: Option<Automation>,
@@ -646,10 +640,6 @@ impl AutomationSlot {
         } else {
             self.record.as_ref()
         }
-    }
-
-    pub fn active(&self) -> Option<&ExecutionSnapshot> {
-        self.active.as_ref()
     }
 
     pub fn admit(
@@ -741,40 +731,6 @@ impl AutomationSlot {
         )
     }
 
-    pub fn set_state(
-        &mut self,
-        automation_id: &AutomationId,
-        execution_id: &ExecutionId,
-        key: String,
-        value: ScalarValue,
-    ) -> Result<(), DomainError> {
-        bounded(&key, 1, 64, "Automation state key is out of bounds")?;
-        scalar(&value)?;
-        let active = self.active.as_ref().ok_or_else(|| {
-            DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution is not active",
-            )
-        })?;
-        if &active.automation_id != automation_id || &active.execution_id != execution_id {
-            return Err(DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution does not own this Automation state",
-            ));
-        }
-        let record = self.record.as_mut().ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::NotFound, "Automation is removed")
-        })?;
-        if !record.state.contains_key(&key) && record.state.len() == 64 {
-            return Err(DomainError::new(
-                contract::ErrorCode::ResourceLimit,
-                "Automation state capacity is full",
-            ));
-        }
-        record.state.insert(key, value);
-        Ok(())
-    }
-
     pub fn delete(
         &mut self,
         expected_revision: u64,
@@ -800,31 +756,6 @@ impl AutomationSlot {
             self.record = None;
             self.deleted_at = Some(deleted_at);
             Ok(DeleteDisposition::RemovedImmediately)
-        }
-    }
-
-    pub fn settle(
-        &mut self,
-        execution_id: &ExecutionId,
-    ) -> Result<SettlementDisposition, DomainError> {
-        let active = self.active.as_ref().ok_or_else(|| {
-            DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution is not active",
-            )
-        })?;
-        if &active.execution_id != execution_id {
-            return Err(DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution identity does not match",
-            ));
-        }
-        self.active = None;
-        if self.deleted_at.is_some() {
-            self.record = None;
-            Ok(SettlementDisposition::PurgedTombstone)
-        } else {
-            Ok(SettlementDisposition::Retained)
         }
     }
 }

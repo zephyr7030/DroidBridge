@@ -101,7 +101,7 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 | 你用的智能体 | 选这个 | 需要准备 |
 |---|---|---|
 | Gemini、Claude、Muse、Antigravity，以及不在手机旁边的 Claude Code、Codex | [远程连接](#远程连接) | 免费的 Tailscale 账号，或自有域名 |
-| 网页版 ChatGPT | [ChatGPT 官方隧道](#chatgpt-官方隧道) | 支持开发者模式的套餐（Plus 及以上）和 OpenAI API Key |
+| ChatGPT 客户端和 dot | [ChatGPT（dot）官方隧道](#chatgptdot官方隧道) | Plus 及以上套餐和 OpenAI API Key |
 | 同一台手机上的智能体，或用数据线连着手机的电脑 | [本地 MCP](#本地-mcp) | 无 |
 
 ### 远程连接
@@ -155,7 +155,7 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 
 已授权的智能体会列在同一页，可以改名，也可以随时吊销。
 
-### ChatGPT 官方隧道
+### ChatGPT（dot）官方隧道
 
 手机主动向 OpenAI 取任务，不开放端口，也不需要公网地址。
 
@@ -163,9 +163,9 @@ App 里的 **执行环境与权限** 页会逐项告诉你还缺什么，并直�
 <summary><b>开通步骤</b></summary>
 
 1. 在 [OpenAI 平台](https://platform.openai.com/settings/organization/tunnels)创建一条安全隧道（Secure MCP Tunnel），再创建一个能使用它的 [API Key](https://platform.openai.com/api-keys)。
-2. 在 App 里打开 **ChatGPT 官方隧道**，填入 Tunnel ID 和 Key，打开开关。
-3. 用电脑浏览器打开 [ChatGPT 安全设置](https://chatgpt.com/settings/security)，开启 **开发者模式**（Plus 账号仍在逐步开放）。
-4. 在 [ChatGPT 插件页](https://chatgpt.com/plugins)点 **添加 → 创建 MCP 应用**，选你的隧道，认证选 **无**。
+2. 在 App 里打开 **ChatGPT（dot）官方隧道**，填入 Tunnel ID 和 Key，打开开关。
+3. 用电脑浏览器打开 [ChatGPT 插件页](https://chatgpt.com/plugins)，点 **添加 → 添加自定义 MCP 服务器**。连接选你的隧道，认证选无需认证，创建为插件并安装。
+4. 新建对话，输入 `@` 选择这个插件。
 
 </details>
 
@@ -207,7 +207,7 @@ codex mcp add droidbridge --url http://127.0.0.1:8765/mcp --bearer-token-env-var
 
 - **什么时候运行：** 某个时间点、每隔一段时间（1 分钟到 30 天）、日历规则，收到某个应用的通知时，网络切换或卓爱桥启动时，或者仅在你手动运行时。
 - **能做什么：** 打开应用和网址、点击和输入、发送通知、整理和下载文件、运行命令、检查网络，并支持条件、重复和等待。
-- **看得见：** 每次运行都会出现在首页的任务列表里，可以查看，也可以取消；失败时会指出是哪一步、什么原因。
+- **看得见：** 每次运行都会出现在首页的“最近操作”里，可以查看，也可以取消；失败时会指出是哪一步、什么原因。
 
 Root 版的自动化不依赖 App，重启后照常运行，还会在到点时唤醒手机系统。
 
@@ -259,7 +259,7 @@ Root 版的自动化不依赖 App，重启后照常运行，还会在到点时�
 
 ## 使用前须知
 
-- 手机息屏时，副屏会暂停；卓爱桥不会自己点亮屏幕。闲置 3 分钟后，副屏自动关闭。
+- 手机息屏时，副屏会暂停；卓爱桥不会自己点亮屏幕。闲置 2 分钟后，副屏自动关闭。
 - 你正在前台使用的应用，智能体不能拿走；后台打开的应用可以借用，用完归还。
 - 系统设置和支付等页面会隐藏悬浮小窗，这是安卓的保护，卓爱桥不会绕过。
 - Shizuku 在手机重启后可能需要重新启动。

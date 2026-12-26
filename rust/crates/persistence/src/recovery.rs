@@ -87,7 +87,22 @@ pub trait GuardProofReader: Send + Sync {
     ) -> Result<Option<Vec<u8>>, DomainError>;
 
     fn list_proofs(&self) -> Result<Vec<GuardProofRecord>, DomainError>;
+
+    /// Takes back a proof whose guard has not started and answers whether it did. A guard that
+    /// comes later finds that out and starts nothing, so the execution is clean from then on.
+    fn seal_unstarted(
+        &self,
+        _boot_id: &UuidV4,
+        _execution_id: &ExecutionId,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
 }
+
+/// Set on a proof that was taken back. The guard records its start and then looks for this, and
+/// who takes the proof back sets this and then looks for a start, so one of them always sees the
+/// other. It is a mode bit because the guard may read a proof's attributes, not its content.
+pub const GUARD_PROOF_SEAL: u32 = 0o100;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GuardProofRecord {
@@ -207,6 +222,52 @@ impl GuardProofReader for GuardProofDirectory {
         });
         Ok(records)
     }
+
+    fn seal_unstarted(
+        &self,
+        boot_id: &UuidV4,
+        execution_id: &ExecutionId,
+    ) -> Result<bool, DomainError> {
+        let is_unstarted = || {
+            Ok::<_, DomainError>(
+                self.read_proof(boot_id, execution_id)?
+                    .is_some_and(|bytes| {
+                        decode_frames(&bytes).is_some_and(|frames| frames.len() == 1)
+                            && proof_identity(&bytes)
+                                .is_some_and(|identity| identity.execution_id == *execution_id)
+                    }),
+            )
+        };
+        if !is_unstarted()? {
+            return Ok(false);
+        }
+        let path = self
+            .root
+            .join(boot_id.as_str())
+            .join(format!("{}.proof", execution_id.as_str()));
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600 | GUARD_PROOF_SEAL),
+        )
+        .map_err(crate::io_error)?;
+        if !is_unstarted()? {
+            return Ok(false);
+        }
+        let sealed = encode_guard_frame(&GuardClean {
+            shell_exit_code: None,
+            cause: GuardCleanCause::OwnerLost,
+        })?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut proof| {
+                std::io::Write::write_all(&mut proof, &sealed)?;
+                proof.sync_all()
+            })
+            .map_err(crate::io_error)?;
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -289,6 +350,15 @@ pub fn await_guard_recovery_plan(
     proofs: &dyn GuardProofReader,
     process_facts: &dyn ProcessFacts,
 ) -> Result<GuardRecoveryPlan, DomainError> {
+    // Only the instance that prepared a proof starts its guard, and those here have ended.
+    for record in proofs.list_proofs()? {
+        if record.containing_boot_id == *current_boot_id
+            && proof_identity(&record.bytes)
+                .is_some_and(|identity| identity.runtime_instance_id != *current_instance_id)
+        {
+            proofs.seal_unstarted(&record.containing_boot_id, &record.execution_id)?;
+        }
+    }
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(GUARD_RECOVERY_WAIT_MILLIS);
     loop {
@@ -658,7 +728,13 @@ pub fn classify_guard_proof(
     }
     let started: GuardStarted = match serde_json::from_slice(frames[1]) {
         Ok(value) => value,
-        Err(_) => return Ok(GuardRecovery::Unverified),
+        // Taken back before its guard started.
+        Err(_) => {
+            return Ok(match (serde_json::from_slice(frames[1]), frames.len()) {
+                (Ok(clean), 2) => GuardRecovery::Clean { clean: Some(clean) },
+                _ => GuardRecovery::Unverified,
+            });
+        }
     };
     let mut rest = &frames[2..];
     let spawned = match rest.first() {

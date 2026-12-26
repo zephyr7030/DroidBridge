@@ -38,11 +38,15 @@ use persistence::GuardProofDirectory;
 use persistence::await_guard_recovery_plan;
 use persistence::{
     CanonicalState, FIXTURE_2_MIB, FIXTURE_8_MIB, FaultFileStore, FaultRecord, FaultRole,
-    JsonPersistencePort, LifetimeLease, ProcessFacts, RuntimeArtifactPort, RuntimeLive,
-    RuntimeOwner, StateStore, decode_canonical_state, realistic_store_fixture,
+    GuardSettlement, JsonPersistencePort, LifetimeLease, ProcFacts, RuntimeArtifactPort,
+    RuntimeLive, RuntimeOwner, StateStore, decode_canonical_state, read_boot_id, read_start_ticks,
+    realistic_store_fixture, sync_directory,
 };
 #[cfg(unix)]
-use persistence::{GuardIdentity, GuardRecovery, classify_guard_proof, encode_guard_frame};
+use persistence::{
+    GuardRecovery, classify_guard_proof, encode_guard_frame, guard_command, guard_pipe,
+    guard_proof_capacity_available,
+};
 use runtime::{
     AdmittedExecution, AndroidExecutionDispatch, AndroidFrameworkFilesystemPort,
     AndroidPrimitiveResult, ApkCapabilityPort, ApkRuntimeVertical, CompositeExecutionSurface,
@@ -66,7 +70,7 @@ use std::{
         fd::{AsRawFd, FromRawFd, RawFd},
         unix::process::ExitStatusExt,
     },
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 
 const SHIZUKU_CANCEL_SIGNAL: i32 = 15;
@@ -95,23 +99,6 @@ const SHELL_GROUPS: [libc::gid_t; 14] = [
 ];
 #[cfg(unix)]
 const SHIZUKU_CLIENT_CLEANUP_WAIT_MS: u64 = 6_000;
-
-#[cfg(unix)]
-pub(crate) fn block_guard_termination_signals() -> std::io::Result<()> {
-    let mut signals = unsafe { std::mem::zeroed::<libc::sigset_t>() };
-    if unsafe { libc::sigemptyset(&mut signals) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGALRM] {
-        if unsafe { libc::sigaddset(&mut signals, signal) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    if unsafe { libc::sigprocmask(libc::SIG_BLOCK, &signals, ptr::null_mut()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
 
 #[cfg(any(unix, test))]
 fn validate_shizuku_launch(
@@ -721,6 +708,32 @@ impl FilesystemPrimitivePort for AndroidShizukuFilesystemPort {
                     None,
                 )?,
                 "filesystem unlink returned an invalid result",
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (execution, path);
+            Err(shizuku_unavailable())
+        }
+    }
+
+    fn remove_directory(
+        &self,
+        execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), DomainError> {
+        #[cfg(target_os = "android")]
+        {
+            shizuku_completed(
+                dispatch_shizuku_filesystem(
+                    execution,
+                    serde_json::json!({
+                        "operation": "remove_directory",
+                        "path": shizuku_path(path)?,
+                    }),
+                    None,
+                )?,
+                "filesystem remove_directory returned an invalid result",
             )
         }
         #[cfg(not(target_os = "android"))]
@@ -1434,7 +1447,7 @@ fn submit_apk_public(host: &NativeHost, encoded: &[u8]) -> Result<Vec<u8>, Domai
                 } else {
                     Err(DomainError::new(
                         ErrorCode::HostTransitionPending,
-                        "Runtime host transition is pending",
+                        "Runtime maintenance is in progress",
                     ))
                 },
             )
@@ -1834,14 +1847,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
                     let unclean = !settlement.cleanup_verified;
                     (settlement, unclean)
                 }
-                Err(_) => (
-                    guard::GuardSettlement {
-                        cleanup_verified: false,
-                        shell_exit_code: None,
-                        cause: None,
-                    },
-                    true,
-                ),
+                Err(_) => (GuardSettlement::UNVERIFIED, true),
             };
             if unclean {
                 let _ = with_host(quarantine_app_guard);
@@ -2197,30 +2203,6 @@ pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_Shizuku
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_ShizukuNativeLauncher_nativeCloseLifetime(
-    mut env: EnvUnowned,
-    _class: JClass,
-    client_id: JString,
-    execution_id: JString,
-    handle: jlong,
-) -> jboolean {
-    match env
-        .with_env(|owned| -> jni::errors::Result<jboolean> {
-            let client_id = client_id.mutf8_chars(owned)?.to_str().into_owned();
-            let execution_id = execution_id.mutf8_chars(owned)?.to_str().into_owned();
-            let closed = u64::try_from(handle)
-                .ok()
-                .is_some_and(|handle| close_shizuku_lifetime(&client_id, &execution_id, handle));
-            Ok(if closed { JNI_TRUE } else { JNI_FALSE })
-        })
-        .into_outcome()
-    {
-        Outcome::Ok(value) => value,
-        Outcome::Err(_) | Outcome::Panic(_) => JNI_FALSE,
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_droidbridge_standalone_execution_shizuku_ShizukuNativeLauncher_nativeCancel(
     mut env: EnvUnowned,
     _class: JClass,
@@ -2566,12 +2548,10 @@ fn reopen_admission(base: &Path) -> Result<(), DomainError> {
     }
     with_host(|host| {
         host.store.validate_lease(&host._lease)?;
-        if base.join("runtime-transition.json").exists()
-            || base.join("runtime-reset-intent.json").exists()
-        {
+        if base.join("runtime-reset-intent.json").exists() {
             return Err(DomainError::new(
                 ErrorCode::HostTransitionPending,
-                "a Runtime intent is pending",
+                "a Runtime reset is pending",
             ));
         }
         host.core.reopen_admission();
@@ -2579,7 +2559,7 @@ fn reopen_admission(base: &Path) -> Result<(), DomainError> {
     })
 }
 
-/// Maintenance keeps admission closed; a refused transition or reset must not reopen it.
+/// Maintenance keeps admission closed; a refused reset must not reopen it.
 fn refuse_recorded_maintenance() -> Result<(), DomainError> {
     let recorded = with_host(|host| Ok(host.base.join(UPDATE_MAINTENANCE_RECORD).exists()))?;
     if recorded {
@@ -2590,8 +2570,6 @@ fn refuse_recorded_maintenance() -> Result<(), DomainError> {
     }
     Ok(())
 }
-
-impl NativeHost {}
 
 #[cfg(unix)]
 fn local_execution_guards_idle() -> bool {
@@ -2650,7 +2628,7 @@ fn prepare_shizuku_guard_proof(_execution_id: &str) -> Result<i32, DomainError> 
     ))
 }
 
-fn settle_shizuku_guard_proof(execution_id: &str) -> Result<guard::GuardSettlement, DomainError> {
+fn settle_shizuku_guard_proof(execution_id: &str) -> Result<GuardSettlement, DomainError> {
     let execution_id = UuidV4::parse(execution_id.to_owned())
         .map_err(|_| DomainError::invalid("invalid execution ID"))?;
     guard::settle_proof(&execution_id)
@@ -2720,23 +2698,10 @@ fn start_shizuku_guard(
     let stdin = duplicate_fd(stdin_fd)?;
     let stdout = duplicate_fd(stdout_fd)?;
     let stderr = duplicate_fd(stderr_fd)?;
-    let mut lifetime_pipe = [0_i32; 2];
-    if unsafe { libc::pipe2(lifetime_pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io_error(std::io::Error::last_os_error()));
-    }
-    let lifetime_reader = unsafe { fs::File::from_raw_fd(lifetime_pipe[0]) };
-    let lifetime_writer = unsafe { fs::File::from_raw_fd(lifetime_pipe[1]) };
-    let proof_raw = proof.as_raw_fd();
-    let lifetime_raw = lifetime_reader.as_raw_fd();
+    let (lifetime_reader, lifetime_writer) = guard_pipe()?;
 
-    let mut command = Command::new(&guard_path);
+    let mut command = guard_command(&guard_path, &proof, &lifetime_reader, &program);
     command
-        .arg("--proof-fd")
-        .arg(proof_raw.to_string())
-        .arg("--lifetime-fd")
-        .arg(lifetime_raw.to_string())
-        .arg("--")
-        .arg(&program)
         .args(&arguments)
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
@@ -2745,9 +2710,6 @@ fn start_shizuku_guard(
     unsafe {
         use std::os::unix::process::CommandExt;
         command.pre_exec(move || {
-            block_guard_termination_signals()?;
-            clear_cloexec(proof_raw)?;
-            clear_cloexec(lifetime_raw)?;
             if effective_uid == 0 && target_uid == 2_000 {
                 if libc::setgroups(SHELL_GROUPS.len(), SHELL_GROUPS.as_ptr()) != 0
                     || libc::setgid(2_000) != 0
@@ -2817,16 +2779,6 @@ fn duplicate_fd(fd: RawFd) -> Result<fs::File, DomainError> {
 }
 
 #[cfg(unix)]
-fn clear_cloexec(fd: RawFd) -> std::io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
 fn shizuku_entry(
     client_id: &str,
     execution_id: &str,
@@ -2835,17 +2787,6 @@ fn shizuku_entry(
     let registry = shizuku_guard_registry().lock().ok()?;
     let entry = registry.entries.get(&handle)?;
     (entry.client_id == client_id && entry.execution_id == execution_id).then(|| Arc::clone(entry))
-}
-
-#[cfg(unix)]
-fn close_shizuku_lifetime(client_id: &str, execution_id: &str, handle: u64) -> bool {
-    let Some(entry) = shizuku_entry(client_id, execution_id, handle) else {
-        return false;
-    };
-    entry
-        .lifetime_writer
-        .lock()
-        .is_ok_and(|mut writer| writer.take().is_some())
 }
 
 fn signal_shizuku_guard_from_jni(
@@ -2885,11 +2826,6 @@ fn signal_shizuku_guard(client_id: &str, execution_id: &str, handle: u64, signal
 
 #[cfg(not(unix))]
 fn signal_shizuku_guard(_client_id: &str, _execution_id: &str, _handle: u64, _signal: i32) -> bool {
-    false
-}
-
-#[cfg(not(unix))]
-fn close_shizuku_lifetime(_client_id: &str, _execution_id: &str, _handle: u64) -> bool {
     false
 }
 
@@ -3115,24 +3051,6 @@ fn nanos_to_millis(value: u128) -> u64 {
     u64::try_from(value.div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
-fn read_boot_id() -> Result<UuidV4, DomainError> {
-    let value = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(io_error)?;
-    UuidV4::parse(value.trim().to_owned())
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "kernel boot ID is invalid"))
-}
-
-fn read_start_ticks(path: &Path) -> Result<u64, DomainError> {
-    let stat = fs::read_to_string(path).map_err(io_error)?;
-    let close = stat
-        .rfind(')')
-        .ok_or_else(|| DomainError::new(ErrorCode::IoError, "process stat is invalid"))?;
-    stat.get(close + 2..)
-        .and_then(|tail| tail.split_whitespace().nth(19))
-        .and_then(|value| value.parse().ok())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| DomainError::new(ErrorCode::IoError, "process start time is invalid"))
-}
-
 fn new_uuid() -> Result<UuidV4, DomainError> {
     UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
@@ -3263,7 +3181,7 @@ fn quarantine_app_guard(host: &NativeHost) -> Result<(), DomainError> {
     // The scope gate and the Runtime readiness withdrawal are independent, so an absent
     // scope still withdraws this host's execution surfaces.
     if let Ok(scope) = guard::scope() {
-        scope.quarantine();
+        scope.guard.quarantine.observe();
     }
     quarantine_runtime(&host.runtime)
 }
@@ -3293,17 +3211,13 @@ fn run_guard_probe(guard_path: &Path, mode: GuardProbe) -> Result<bool, DomainEr
     use std::{
         fs::OpenOptions,
         io::Write,
-        os::{
-            fd::{AsRawFd, FromRawFd},
-            unix::fs::OpenOptionsExt,
-        },
-        process::Command,
+        os::unix::fs::OpenOptionsExt,
         thread,
         time::{Duration, Instant},
     };
 
-    let scope = guard::scope()?;
-    if !guard_proof_capacity_available(scope.base()) {
+    let guard = guard::scope()?.guard;
+    if !guard_proof_capacity_available(&guard.base) {
         return Err(DomainError::new(
             ErrorCode::ResourceLimit,
             "app_guard_probe_proof_capacity",
@@ -3314,14 +3228,14 @@ fn run_guard_probe(guard_path: &Path, mode: GuardProbe) -> Result<bool, DomainEr
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "guard probe lock failed"))?;
     // Only this lease-holding App process probes, so every earlier entry belongs to a finished or
     // killed probe; none of it is execution evidence (S-EXEC-002).
-    let probe_root = scope.base().join(GUARD_PROBE_DIRECTORY);
+    let probe_root = guard.base.join(GUARD_PROBE_DIRECTORY);
     match fs::remove_dir_all(&probe_root) {
-        Ok(()) => sync_directory(scope.base())?,
+        Ok(()) => sync_directory(&guard.base)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(io_error(error)),
     }
     let execution_id = new_uuid()?;
-    let directory = probe_root.join(scope.boot_id().as_str());
+    let directory = probe_root.join(guard.boot_id.as_str());
     fs::create_dir_all(&directory).map_err(io_error)?;
     sync_directory(&directory)?;
     let proof_path = directory.join(format!("{}.proof", execution_id.as_str()));
@@ -3333,33 +3247,14 @@ fn run_guard_probe(guard_path: &Path, mode: GuardProbe) -> Result<bool, DomainEr
         .mode(0o600)
         .open(&proof_path)
         .map_err(io_error)?;
-    let identity = GuardIdentity {
-        runtime_epoch: scope.runtime_epoch().clone(),
-        runtime_instance_id: scope.runtime_instance_id().clone(),
-        execution_id: execution_id.clone(),
-        boot_id: scope.boot_id().clone(),
-    };
+    let identity = guard.identity(&execution_id);
     proof
         .write_all(&encode_guard_frame(&identity)?)
         .map_err(io_error)?;
     proof.sync_all().map_err(io_error)?;
 
-    let mut pipe = [0_i32; 2];
-    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io_error(std::io::Error::last_os_error()));
-    }
-    let lifetime_read = unsafe { fs::File::from_raw_fd(pipe[0]) };
-    let lifetime_write = unsafe { fs::File::from_raw_fd(pipe[1]) };
-    make_inheritable(proof.as_raw_fd())?;
-    make_inheritable(lifetime_read.as_raw_fd())?;
-    let mut command = Command::new(guard_path);
-    command
-        .arg("--proof-fd")
-        .arg(proof.as_raw_fd().to_string())
-        .arg("--lifetime-fd")
-        .arg(lifetime_read.as_raw_fd().to_string())
-        .arg("--")
-        .arg(guard_path);
+    let (lifetime_read, lifetime_write) = guard_pipe()?;
+    let mut command = guard_command(guard_path, &proof, &lifetime_read, guard_path);
     match mode {
         GuardProbe::ChildExit => {
             command.arg("--probe-child");
@@ -3413,8 +3308,8 @@ fn run_guard_probe(guard_path: &Path, mode: GuardProbe) -> Result<bool, DomainEr
         Err(error) => return Err(io_error(error)),
     };
     let recovery = classify_guard_proof(
-        scope.boot_id().as_str(),
-        scope.boot_id(),
+        guard.boot_id.as_str(),
+        &guard.boot_id,
         &identity,
         &bytes,
         &ProcFacts,
@@ -3443,106 +3338,9 @@ fn run_guard_probe(guard_path: &Path, mode: GuardProbe) -> Result<bool, DomainEr
     Ok(clean)
 }
 
-#[cfg(unix)]
-fn guard_proof_capacity_available(base: &Path) -> bool {
-    let root = base.join("execution-guards");
-    let boot_entries = match fs::read_dir(root) {
-        Ok(entries) => match entries.collect::<Result<Vec<_>, _>>() {
-            Ok(entries) => entries,
-            Err(_) => return false,
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-    };
-    let mut count = 0_usize;
-    let mut bytes = 0_u64;
-    for boot_entry in boot_entries {
-        let metadata = match fs::symlink_metadata(boot_entry.path()) {
-            Ok(metadata) if metadata.is_dir() => metadata,
-            _ => return false,
-        };
-        let _ = metadata;
-        let entries = match fs::read_dir(boot_entry.path())
-            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
-        {
-            Ok(entries) => entries,
-            Err(_) => return false,
-        };
-        for entry in entries {
-            let name = match entry.file_name().into_string() {
-                Ok(value) => value,
-                Err(_) => return false,
-            };
-            if !name.ends_with(".proof") {
-                continue;
-            }
-            let metadata = match fs::symlink_metadata(entry.path()) {
-                Ok(metadata) if metadata.is_file() => metadata,
-                _ => return false,
-            };
-            count = match count.checked_add(1) {
-                Some(value) => value,
-                None => return false,
-            };
-            bytes = match bytes.checked_add(metadata.len()) {
-                Some(value) => value,
-                None => return false,
-            };
-        }
-    }
-    count < persistence::GUARD_PROOF_COUNT_LIMIT
-        && bytes
-            .checked_add(persistence::GUARD_PROOF_LIMIT_BYTES as u64)
-            .is_some_and(|value| value <= persistence::GUARD_PROOF_TOTAL_LIMIT_BYTES)
-}
-
 #[cfg(not(unix))]
 fn probe_app_guard(_host: &NativeHost, _guard_path: &Path) -> Result<bool, DomainError> {
     Ok(false)
-}
-
-#[cfg(not(unix))]
-fn verify_app_guard(_guard_path: &Path) -> Result<bool, DomainError> {
-    Ok(false)
-}
-
-#[cfg(unix)]
-fn make_inheritable(fd: std::os::fd::RawFd) -> Result<(), DomainError> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
-        Err(io_error(std::io::Error::last_os_error()))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), DomainError> {
-    fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(io_error)
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<(), DomainError> {
-    Ok(())
-}
-
-struct ProcFacts;
-
-impl ProcessFacts for ProcFacts {
-    fn is_same_process(&self, pid: u32, start_ticks: u64) -> Result<bool, DomainError> {
-        let path = PathBuf::from(format!("/proc/{pid}/stat"));
-        match read_start_ticks(&path) {
-            Ok(actual) => Ok(actual == start_ticks),
-            Err(_) if !path.exists() => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn process_group_exists(&self, group: u32) -> Result<bool, DomainError> {
-        persistence::process_group_exists(group)
-    }
 }
 
 #[cfg(test)]
@@ -3652,18 +3450,6 @@ mod tests {
             }),
             mutation_result: None,
         }
-    }
-
-    #[test]
-    fn process_stat_parser_uses_field_twenty_two() {
-        let path = std::env::temp_dir().join(format!("droidbridge-stat-{}", uuid::Uuid::new_v4()));
-        fs::write(
-            &path,
-            "42 (name with spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 12345 22",
-        )
-        .unwrap();
-        assert_eq!(read_start_ticks(&path).unwrap(), 12345);
-        fs::remove_file(path).unwrap();
     }
 
     #[test]

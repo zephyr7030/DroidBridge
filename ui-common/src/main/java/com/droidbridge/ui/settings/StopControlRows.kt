@@ -98,7 +98,7 @@ internal fun StopControlRows(viewModel: StopControlsViewModel) {
 }
 
 @Composable
-private fun Toggle(
+internal fun Toggle(
     @StringRes title: Int,
     @StringRes summary: Int,
     @DrawableRes icon: Int,

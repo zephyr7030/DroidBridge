@@ -25,7 +25,6 @@ internal object ShizukuNativeLauncher {
         stderrFd: Int,
     ): Long
 
-    external fun nativeCloseLifetime(clientId: String, executionId: String, handle: Long): Boolean
     external fun nativeCancel(clientId: String, executionId: String, handle: Long): Boolean
     external fun nativeTimeout(clientId: String, executionId: String, handle: Long): Boolean
     external fun nativeWait(clientId: String, executionId: String, handle: Long): Int

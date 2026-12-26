@@ -15,7 +15,6 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.droidbridge.standalone.DroidBridgeApplication
 import com.droidbridge.standalone.execution.android.AndroidExecutionException
-import com.droidbridge.standalone.execution.android.AndroidPrimitive
 import com.droidbridge.standalone.execution.android.BackgroundStartOptions
 import com.droidbridge.standalone.execution.android.CapabilityRegistration
 import com.droidbridge.standalone.execution.android.NotificationActionFact
@@ -93,7 +92,6 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
                 reason = if (available) null else "LISTENER_DISCONNECTED",
                 sourceGeneration = generation,
                 executor = operations.takeIf { available },
-                primitives = if (available) NOTIFICATION_PRIMITIVES else emptySet(),
             ),
         )
     }
@@ -199,11 +197,6 @@ class DroidBridgeNotificationListenerService : NotificationListenerService() {
 
     private companion object {
         const val QUIET_UPDATE_FLAGS = Notification.FLAG_ONLY_ALERT_ONCE or Notification.FLAG_ONGOING_EVENT
-        val NOTIFICATION_PRIMITIVES = setOf(
-            AndroidPrimitive.NotificationSnapshot,
-            AndroidPrimitive.NotificationDismiss,
-            AndroidPrimitive.NotificationAction,
-        )
     }
 }
 

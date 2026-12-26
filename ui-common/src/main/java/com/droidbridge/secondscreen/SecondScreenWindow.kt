@@ -481,7 +481,7 @@ class SecondScreenWindow private constructor(
         var state: State? = null
             private set
         private var side = SecondScreenPlacement.Side.RIGHT
-        private var hidden = false
+        private var hidden = notice != null && SecondScreenStart(context.filesDir).collapsed
         private var leaving = false
         private var large = false
 

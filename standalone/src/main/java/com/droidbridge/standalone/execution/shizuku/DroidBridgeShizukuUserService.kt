@@ -438,8 +438,8 @@ class DroidBridgeShizukuUserService : IShizukuUserService.Stub {
                 synchronized(this) { secondScreenWatched = false }
                 if (runCatching { secondScreen.reclaimIdle() }.getOrDefault(true)) watchSecondScreen()
             },
-            1,
-            TimeUnit.MINUTES,
+            15,
+            TimeUnit.SECONDS,
         )
     }
 

@@ -41,7 +41,6 @@ import com.droidbridge.ui.product.diagnostics.FaultFileRead
 import com.droidbridge.ui.common.RefreshIndicator
 import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.settings.BackButton
-import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow

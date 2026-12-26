@@ -30,7 +30,7 @@ function Require-Pattern([string]$Text, [string]$Pattern, [string]$Message) {
 $standalone = 'standalone/src/main/java/com/droidbridge/standalone'
 $sourceRoots = @('ui-common/src/main/java', 'standalone/src/main/java', 'root-frontend/src/main/java') | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) }
 $standaloneSources = '\standalone\src\main\java\com\droidbridge\standalone'
-$sharedScreens = @('automation', 'common', 'diagnostics', 'home', 'maintenance', 'mcp', 'settings', 'tasks', 'theme') | ForEach-Object { "com.droidbridge.ui.$_." }
+$sharedScreens = @('automation', 'common', 'diagnostics', 'home', 'maintenance', 'mcp', 'navigation', 'settings', 'tasks', 'theme') | ForEach-Object { "com.droidbridge.ui.$_." }
 $rules = @(
     @{ Path='\ui-common\'; Forbidden=@('com.droidbridge.standalone', 'com.droidbridge.root', 'rikka.shizuku') },
     @{ Path='\root-frontend\'; Forbidden=@('com.droidbridge.standalone', 'rikka.shizuku') },
@@ -96,6 +96,9 @@ function Require-Owners([string]$Pattern, [string[]]$Owners, [string]$Fact) {
 
 # What a crash left behind is judged once, for both editions.
 Require-Owners '\bstruct\s+(?:GuardRecoveryPlan|CleanGuardRecord)\b' @('persistence/src/recovery.rs') 'guard recovery'
+
+# The guard program is started in one way, so what it inherits cannot differ between editions.
+Require-Owners '"--lifetime-fd"' @('app_native/src/bin/droidbridge_exec_guard.rs', 'persistence/src/guarded_run.rs') 'starting the guard'
 
 # Commands mean the same in both editions. Each surface runs only the identities it owns: it refuses
 # another one, and neither changes its own identity nor forwards the request to get there.

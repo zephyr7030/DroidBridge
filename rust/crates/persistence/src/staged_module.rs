@@ -5,7 +5,8 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
+    thread,
+    time::{Duration, SystemTime},
 };
 
 /// What the new version cannot start without.
@@ -14,6 +15,10 @@ const REQUIRED: [&str; 3] = [
     "bin/droidbridge-supervisor",
     "bin/droidbridged",
 ];
+
+/// How long a staged version stays unchanged before its installer is taken to be done.
+pub const STAGED_QUIET: Duration = Duration::from_secs(3);
+const SETTLE_ATTEMPTS: usize = 5;
 
 /// Set for a daemon whose supervisor could not apply a staged version.
 pub const UPDATE_AT_BOOT: &str = "DROIDBRIDGE_UPDATE_AT_BOOT";
@@ -57,17 +62,35 @@ impl StagedModule {
         ]))
     }
 
-    /// Puts the staged version in the place of the live one, which passes through [replaced] and is
-    /// deleted there. After an error the live version is back in its place and the staged one still
-    /// waits for the next boot.
+    /// The staged version once nothing about it has changed for [`STAGED_QUIET`].
+    pub fn settled(&self) -> Option<StagedIdentity> {
+        let mut known = self.identity()?;
+        let newest = known.0.iter().max()?;
+        if newest.elapsed().is_ok_and(|age| age >= STAGED_QUIET) {
+            return Some(known);
+        }
+        for _ in 0..SETTLE_ATTEMPTS {
+            thread::sleep(STAGED_QUIET);
+            let now = self.identity()?;
+            if now == known {
+                return Some(now);
+            }
+            known = now;
+        }
+        None
+    }
+
+    /// Puts the staged version in the place of the live one, which stays in [replaced] until
+    /// [`Self::keep`] or [`Self::undo`]. After an error the live version is back in its place and
+    /// the staged one still waits for the next boot.
     pub fn apply(&self, replaced: &Path) -> io::Result<()> {
-        // The daemon that asked for this has taken a while to end.
-        if self.identity().is_none() {
-            return Err(io::Error::new(
+        // The daemon that asked for this has taken a while to end, and an installer may have come.
+        let wanted = self.settled().ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::NotFound,
                 "the staged module is not wanted any more",
-            ));
-        }
+            )
+        })?;
         for file in REQUIRED {
             if !self.staged.join(file).is_file() {
                 return Err(io::Error::new(
@@ -79,14 +102,26 @@ impl StagedModule {
         if replaced.exists() {
             fs::remove_dir_all(replaced)?;
         }
+        if self.identity() != Some(wanted) {
+            return Err(io::Error::other("the staged module changed"));
+        }
         fs::rename(&self.live, replaced)?;
         if let Err(error) = fs::rename(&self.staged, &self.live) {
             fs::rename(replaced, &self.live)?;
             return Err(error);
         }
-        // What cannot be deleted now goes with the next update.
-        let _ = fs::remove_dir_all(replaced);
         Ok(())
+    }
+
+    /// The new version works. What cannot be deleted now goes with the next update.
+    pub fn keep(replaced: &Path) {
+        let _ = fs::remove_dir_all(replaced);
+    }
+
+    /// The new version did not start: it waits for the next boot again, and the old one is back.
+    pub fn undo(&self, replaced: &Path) -> io::Result<()> {
+        fs::rename(&self.live, &self.staged)?;
+        fs::rename(replaced, &self.live)
     }
 }
 
@@ -127,7 +162,19 @@ mod tests {
             "new"
         );
         assert!(!StagedModule::announced(&live) && staged.identity().is_none());
-        assert!(!replaced.exists());
+        assert!(replaced.join("module.prop").exists());
+
+        // One that does not start gives its place back and waits for the next boot.
+        staged.undo(&replaced).unwrap();
+        assert_eq!(
+            fs::read_to_string(live.join("bin/droidbridged")).unwrap(),
+            "old"
+        );
+        assert!(staged.identity().is_some() && !replaced.exists());
+
+        staged.apply(&replaced).unwrap();
+        StagedModule::keep(&replaced);
+        assert!(!replaced.exists() && staged.identity().is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

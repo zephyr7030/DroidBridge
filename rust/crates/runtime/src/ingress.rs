@@ -1,10 +1,13 @@
 use crate::{
     ArtifactPort, CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
-    PersistencePort, RuntimeCore,
+    PersistencePort, RuntimeCore, public_call::PublicCall,
 };
 use contract::{ACTION_SPECS, ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId};
 use domain::DomainError;
 use serde_json::Value;
+
+/// How long one call may wait: some clients give up on a call after about a minute.
+pub(crate) const CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Why a public tool call has no result: a refusal before any execution settled, or the
 /// settled execution's own public error, which the reply carries unchanged.
@@ -56,9 +59,26 @@ where
         Ok(guarded) => guarded,
         Err(failure) => return encode_public(failed(request_id, failure, &operation)),
     };
+    // An agent that asks about a running Task waits for its end here, not in calls of its own. The
+    // App shows it as it stands.
+    if request.caller.is_some()
+        && let contract::PublicPayload::TaskControl {
+            call: contract::TaskControlCall::Get(input),
+        } = &request.payload
+    {
+        core.await_task_end(&input.task_id, now_ms, CALL_WAIT).await;
+    }
+    let public_call = PublicCall {
+        caller: request.caller.clone(),
+        request_id: request_id.clone(),
+        agent: request.agent.clone(),
+        payload_sha256,
+        timestamp: ended_at,
+        now_ms,
+    };
     let result: Result<Value, ToolFailure> = match request.payload {
         contract::PublicPayload::TaskControl { call } => core
-            .handle_task_control(call, ended_at, now_ms)
+            .handle_task_control(call, public_call.timestamp, now_ms)
             .await
             .and_then(|mut answer| {
                 if request.caller.is_none() {
@@ -77,104 +97,48 @@ where
                 })
             })
             .map_err(ToolFailure::from),
-        contract::PublicPayload::Filesystem { call } if business_admission_open => {
-            crate::handle_filesystem_public(
-                core,
-                request_id.clone(),
-                request.agent,
-                payload_sha256,
-                call,
-                ended_at,
-                now_ms,
+        contract::PublicPayload::Filesystem { .. }
+        | contract::PublicPayload::Command { .. }
+        | contract::PublicPayload::Network { .. }
+        | contract::PublicPayload::Visual { .. }
+        | contract::PublicPayload::Android { .. }
+            if !business_admission_open =>
+        {
+            Err(DomainError::new(
+                ErrorCode::HostTransitionPending,
+                "Runtime maintenance is in progress",
             )
-            .await
+            .into())
         }
-        contract::PublicPayload::Filesystem { .. } => Err(DomainError::new(
-            ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
-        )
-        .into()),
-        contract::PublicPayload::Command { call } if business_admission_open => {
-            crate::handle_command_public(
-                core,
-                request_id.clone(),
-                request.agent,
-                payload_sha256,
-                call,
-                ended_at,
-                now_ms,
-            )
-            .await
+        contract::PublicPayload::Filesystem { call } => {
+            crate::handle_filesystem_public(core, public_call, call).await
         }
-        contract::PublicPayload::Command { .. } => Err(DomainError::new(
-            ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
-        )
-        .into()),
-        contract::PublicPayload::Network { call } if business_admission_open => {
-            crate::handle_network_public(
-                core,
-                request_id.clone(),
-                request.agent,
-                payload_sha256,
-                call,
-                ended_at,
-                now_ms,
-            )
-            .await
+        contract::PublicPayload::Command { call } => {
+            crate::handle_command_public(core, public_call, call).await
         }
-        contract::PublicPayload::Network { .. } => Err(DomainError::new(
-            ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
-        )
-        .into()),
-        contract::PublicPayload::Visual { call } if business_admission_open => {
-            crate::handle_visual_public(
-                core,
-                request_id.clone(),
-                request.agent,
-                payload_sha256,
-                call,
-                ended_at,
-                now_ms,
-            )
-            .await
+        contract::PublicPayload::Network { call } => {
+            crate::handle_network_public(core, public_call, call).await
         }
-        contract::PublicPayload::Visual { .. } => Err(DomainError::new(
-            ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
-        )
-        .into()),
-        contract::PublicPayload::Android { call } if business_admission_open => {
-            crate::handle_android_public(
-                core,
-                request_id.clone(),
-                request.agent,
-                payload_sha256,
-                call,
-                ended_at,
-                now_ms,
-            )
-            .await
+        contract::PublicPayload::Visual { call } => {
+            crate::handle_visual_public(core, public_call, call).await
         }
-        contract::PublicPayload::Android { .. } => Err(DomainError::new(
-            ErrorCode::HostTransitionPending,
-            "Runtime host transition is pending",
-        )
-        .into()),
+        contract::PublicPayload::Android { call } => {
+            crate::handle_android_public(core, public_call, call).await
+        }
         // Read-only list/get stay available behind the business-admission barrier; the handler
         // refuses definition mutations while it is closed (S-AUTH-001).
-        contract::PublicPayload::Automation { call } => crate::handle_automation_public(
-            core,
-            request_id.clone(),
-            payload_sha256,
-            call,
-            ended_at,
-            now_ms,
-            business_admission_open,
-        )
-        .await
-        .map_err(ToolFailure::from),
+        contract::PublicPayload::Automation { call } => {
+            let now = public_call.timestamp.clone();
+            crate::handle_automation_public(core, public_call, call, business_admission_open)
+                .await
+                .and_then(|mut answer| {
+                    if request.caller.is_none() {
+                        core.describe_automation(&mut answer, &now)?;
+                    }
+                    Ok(answer)
+                })
+                .map_err(ToolFailure::from)
+        }
         _ => dispatch_installed(request).await.map_err(ToolFailure::from),
     };
     if let Some(guarded) = guarded {

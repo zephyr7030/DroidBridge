@@ -168,7 +168,7 @@ where
             ));
         }
         self.second_screen
-            .call(request, None)
+            .call(request, claim)
             .map_err(clean_failure)
     }
 }
@@ -283,15 +283,14 @@ where
     ) -> Result<(), ExecutionFailure> {
         let reply = self
             .main_screen_input
-            .call(input, Some(claim))
+            .call(input, claim)
             .map_err(clean_failure)?;
         input_delivered(&reply.facts, claim)
     }
 
-    /// Delivers text no key types (anything beyond printable ASCII) by pasting it:
-    /// the previous text clip is saved, the text is written marked sensitive so keyboards keep it
-    /// out of clipboard previews and history, `KEYCODE_PASTE` is injected and waited for, and
-    /// the previous clip is put back (or the clipboard cleared when it held no text).
+    /// Delivers text no key types (anything beyond printable ASCII) by pasting it: the clipboard
+    /// holds the text, marked sensitive so keyboards keep it out of clipboard previews and history,
+    /// while `KEYCODE_PASTE` is injected and waited for.
     fn paste_text(
         &self,
         text: String,
@@ -303,46 +302,15 @@ where
                 "clipboard paste lock failed",
             ))
         })?;
-        let previous = self
-            .helper
-            .clipboard("read", &serde_json::json!({}), Some(claim))
-            .and_then(|value| {
-                runtime::decode_clipboard_read(&serde_json::to_vec(&value).map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "clipboard read encoding failed")
-                })?)
-            })
-            .map_err(clean_failure)?;
+        let held = self.helper.hold_text(&text, claim).map_err(clean_failure)?;
         let paste = ScreenInput::Key {
             key_code: KEYCODE_PASTE,
             meta_state: 0,
         };
-        let pasted = self
-            .helper
-            .clipboard(
-                "write",
-                &serde_json::json!({"text": text, "sensitive": true}),
-                Some(claim),
-            )
-            .map_err(clean_failure)
-            .and_then(|_| self.inject(&paste, claim));
-        // Whatever ended the paste, a stop included, the text must not stay behind.
-        let restored = match previous {
-            Some(previous) => {
-                self.helper
-                    .clipboard("write", &serde_json::json!({"text": previous}), None)
-            }
-            None => self.helper.clipboard("clear", &serde_json::json!({}), None),
-        };
-        match (pasted, restored) {
-            (Err(failure), _) => Err(failure),
-            (Ok(()), Ok(_)) => Ok(()),
-            // The text reached the editor; the caller must not retry it, but must learn the
-            // clipboard still holds it.
-            (Ok(()), Err(_)) => Err(clean_failure(DomainError::new(
-                ErrorCode::ExecutionFailed,
-                "text was pasted but the previous clipboard could not be restored",
-            ))),
-        }
+        let pasted = self.inject(&paste, claim);
+        // Whatever ended the paste, a stop included, a text left behind must be told.
+        held.release().map_err(clean_failure)?;
+        pasted
     }
 
     /// Encodes the open image [source] as the bounded JPEG the visual result carries, in the root

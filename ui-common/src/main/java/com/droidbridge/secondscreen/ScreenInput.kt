@@ -163,7 +163,7 @@ class ScreenInput(private val displayId: Int, private val stopped: () -> Boolean
         try {
             for (modifier in heldFor(metaState)) {
                 held.addLast(modifier)
-                send(KeyEvent.ACTION_DOWN, modifier.code)
+                if (!send(KeyEvent.ACTION_DOWN, modifier.code)) throw ScreenRefusal("INPUT_REFUSED")
             }
             if (!send(KeyEvent.ACTION_DOWN, code)) throw ScreenRefusal("INPUT_REFUSED")
             send(KeyEvent.ACTION_UP, code)
@@ -186,8 +186,7 @@ class ScreenInput(private val displayId: Int, private val stopped: () -> Boolean
                     held.addLast(event)
                     if (!send(event)) throw ScreenRefusal("INPUT_REFUSED")
                 } else {
-                    send(event)
-                    held.removeAll { it.keyCode == event.keyCode }
+                    if (send(event)) held.removeAll { it.keyCode == event.keyCode }
                 }
             }
         } finally {

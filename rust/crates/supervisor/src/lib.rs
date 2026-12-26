@@ -34,10 +34,16 @@ pub mod process {
         fs,
         os::unix::process::{CommandExt, ExitStatusExt},
         path::{Path, PathBuf},
-        process::{Command, ExitCode, Stdio},
+        process::{Child, Command, ExitCode, Stdio},
         thread,
-        time::Instant,
+        time::{Duration, Instant},
     };
+
+    /// How long the daemon of a new version has to run without a restart to be taken as working.
+    const PROOF_RUN: Duration = Duration::from_secs(10);
+    const PROOF_TIMEOUT: Duration = Duration::from_secs(60);
+    const POLL: Duration = Duration::from_millis(250);
+    const END_WAIT: Duration = Duration::from_secs(10);
 
     pub fn main() -> ExitCode {
         // Magisk starts services with umask 0; the log and fault files are root's alone.
@@ -144,13 +150,14 @@ pub mod process {
             if status.success() && !update_at_boot {
                 let failure = match StagedModule::of(&module_root)
                     .ok_or_else(|| std::io::ErrorKind::NotFound.into())
-                    .and_then(|staged| staged.apply(&canonical_base.join("replaced-module")))
-                {
-                    // Started as at boot, in the context the root manager gave this process.
-                    Ok(()) => Command::new("/system/bin/sh")
-                        .arg(module_root.join("service.sh"))
-                        .current_dir(&module_root)
-                        .exec(),
+                    .and_then(|staged| {
+                        hand_over(
+                            &staged,
+                            &module_root,
+                            &canonical_base.join("replaced-module"),
+                        )
+                    }) {
+                    Ok(()) => return Ok(()),
                     Err(failure) => failure,
                 };
                 if let Some(directory) = &log_directory {
@@ -187,6 +194,97 @@ pub mod process {
                     .append(record, now_ms);
             }
             thread::sleep(backoff.after_run(started.elapsed()));
+        }
+    }
+
+    /// Puts the staged version to work and answers once its daemon runs. One that does not start is
+    /// taken back, because nobody else would be left to do it.
+    fn hand_over(
+        staged: &StagedModule,
+        module_root: &Path,
+        replaced: &Path,
+    ) -> std::io::Result<()> {
+        staged.apply(replaced)?;
+        // Started as at boot, in the context the root manager gave this process.
+        let tried = Command::new("/system/bin/sh")
+            .arg(module_root.join("service.sh"))
+            .current_dir(module_root)
+            .stdin(Stdio::null())
+            .spawn()
+            .and_then(|mut service| {
+                let daemon = module_root.join("bin/droidbridged");
+                let proved = proves_itself(&mut service, &daemon);
+                if proved.is_err() {
+                    end(&mut service, &daemon);
+                }
+                proved
+            });
+        if let Err(failure) = tried {
+            staged.undo(replaced)?;
+            return Err(failure);
+        }
+        StagedModule::keep(replaced);
+        Ok(())
+    }
+
+    fn proves_itself(service: &mut Child, daemon: &Path) -> std::io::Result<()> {
+        let deadline = Instant::now() + PROOF_TIMEOUT;
+        let mut running: Option<(u32, Instant)> = None;
+        while Instant::now() < deadline {
+            if let Some(status) = service.try_wait()? {
+                return Err(std::io::Error::other(format!(
+                    "the new version ended: {status}"
+                )));
+            }
+            running = match (daemon_of(service.id(), daemon), running) {
+                (Some(now), Some((known, since))) if now == known => {
+                    if since.elapsed() >= PROOF_RUN {
+                        return Ok(());
+                    }
+                    Some((known, since))
+                }
+                (now, _) => now.map(|now| (now, Instant::now())),
+            };
+            thread::sleep(POLL);
+        }
+        Err(std::io::Error::other("the new version did not start"))
+    }
+
+    /// The daemon that the supervisor `parent` runs now.
+    fn daemon_of(parent: u32, daemon: &Path) -> Option<u32> {
+        // Kernels of phones often leave out the list of a process's children.
+        fs::read_dir("/proc")
+            .ok()?
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .find(|process: &u32| {
+                fs::read_link(format!("/proc/{process}/exe")).is_ok_and(|exe| exe == daemon)
+                    && parent_of(*process) == Some(parent)
+            })
+    }
+
+    fn parent_of(process: u32) -> Option<u32> {
+        let stat = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+        // The name before it may hold spaces and brackets.
+        let (_, after_name) = stat.rsplit_once(')')?;
+        after_name.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// Ends a version that is taken back, and the daemon that its supervisor leaves behind.
+    fn end(service: &mut Child, daemon: &Path) {
+        let left = daemon_of(service.id(), daemon);
+        let _ = service.kill();
+        let _ = service.wait();
+        // It is told to end as its supervisor does; its own cleanup comes first.
+        let Some(left) = left.and_then(|left| libc::pid_t::try_from(left).ok()) else {
+            return;
+        };
+        let deadline = Instant::now() + END_WAIT;
+        while unsafe { libc::kill(left, 0) } == 0 {
+            if Instant::now() >= deadline {
+                unsafe { libc::kill(left, libc::SIGKILL) };
+                return;
+            }
+            thread::sleep(POLL);
         }
     }
 

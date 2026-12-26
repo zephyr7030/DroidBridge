@@ -380,7 +380,62 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
     assert!(persistence.snapshot().tasks.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+async fn i8_task_an_agent_waits_for_the_end_of_the_task_it_asks_about() {
+    let (core, _, _, _, _) = make_core();
+    let base = instant("2026-09-08T00:00:00.000Z");
+    let task = admission(1, base, millis(base));
+    core.admit_task(task.clone()).await.unwrap();
+    let ask = async |caller: Option<&str>, task_id: &UuidV4| -> serde_json::Value {
+        let mut request = serde_json::json!({
+            "protocol_version": 1,
+            "request_id": uuid(0x8500_0000, 1),
+            "payload": {"tool": "task_control", "action": "get", "input": {"task_id": task_id}},
+        });
+        if let Some(caller) = caller {
+            request["caller"] = caller.into();
+        }
+        let response = runtime::submit_public(
+            &core,
+            &serde_json::to_vec(&request).unwrap(),
+            timestamp(base),
+            millis(base),
+            true,
+            |_| async { panic!("task control escaped canonical ingress") },
+        )
+        .await;
+        serde_json::from_slice(&response).unwrap()
+    };
+
+    let asked = tokio::time::Instant::now();
+    assert_eq!(ask(None, &task.task_id).await["result"]["state"], "queued");
+    let unknown = ask(Some("agent"), &uuid(0x8300_0000, 9)).await;
+    assert_eq!(unknown["error"]["code"], "NOT_FOUND", "{unknown}");
+    assert_eq!(asked.elapsed(), StdDuration::ZERO);
+
+    assert_eq!(
+        ask(Some("agent"), &task.task_id).await["result"]["state"],
+        "queued"
+    );
+    assert_eq!(asked.elapsed().as_secs(), 45);
+
+    let asked = tokio::time::Instant::now();
+    let (answer, ()) = tokio::join!(ask(Some("agent"), &task.task_id), async {
+        tokio::time::sleep(StdDuration::from_secs(3)).await;
+        // Another change is not the end of this Task.
+        core.admit_task(admission(2, base, millis(base)))
+            .await
+            .unwrap();
+        tokio::time::sleep(StdDuration::from_secs(4)).await;
+        core.cancel_task(&task.task_id, timestamp(base), millis(base))
+            .await
+            .unwrap();
+    });
+    assert_eq!(answer["result"]["state"], "cancelled", "{answer}");
+    assert_eq!(asked.elapsed().as_secs(), 7);
+}
+
+#[tokio::test(start_paused = true)]
 async fn i8_task_only_the_app_reads_who_asked_and_for_what() {
     let (core, _, _, _, _) = make_core();
     let base = instant("2026-09-08T00:00:00.000Z");

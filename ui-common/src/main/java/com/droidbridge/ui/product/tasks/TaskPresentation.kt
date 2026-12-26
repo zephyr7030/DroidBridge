@@ -16,7 +16,7 @@ enum class TaskFilter(val states: List<String>) {
     Completed(listOf("completed", "failed", "cancelled", "interrupted")),
 }
 
-/** One `task_control.list` summary exactly as the Runtime returned it. */
+/** One `task_control.list` summary. */
 data class TaskSummary(
     val taskId: String,
     val state: String,
@@ -24,7 +24,6 @@ data class TaskSummary(
     val action: String,
     val createdAt: String,
     val startedAt: String?,
-    val endedAt: String?,
     /** Who asked for it; null for the App itself, an automation, or an agent that gave no name. */
     val agent: String? = null,
     /** What it works on: a command, a file, an interface or an automation's name. */

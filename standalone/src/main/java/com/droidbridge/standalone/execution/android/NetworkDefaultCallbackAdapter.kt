@@ -59,17 +59,6 @@ internal class NetworkDefaultCallbackAdapter(
         }
     }
 
-    /** Connection-loss owner cleanup for a Magisk companion registration. */
-    fun close(): Boolean = synchronized(lifecycleLock) {
-        val registration = synchronized(lock) { active } ?: return@synchronized true
-        runCatching {
-            cleanup(registration)
-            synchronized(lock) {
-                if (active === registration) active = null
-            }
-        }.isSuccess
-    }
-
     private fun subscribe(
         request: AndroidExecutionRequest,
         control: SourceControl,

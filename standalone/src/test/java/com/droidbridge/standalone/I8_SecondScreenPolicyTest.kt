@@ -1,14 +1,17 @@
 package com.droidbridge.standalone
 
+import com.droidbridge.secondscreen.SecondScreenLosses
 import com.droidbridge.secondscreen.SecondScreenPolicy
 import com.droidbridge.secondscreen.SecondScreenPolicy.Opening
 import com.droidbridge.secondscreen.SecondScreenPlacement
 import com.droidbridge.secondscreen.SecondScreenPlacement.Rest
 import com.droidbridge.secondscreen.SecondScreenPlacement.Side
+import com.droidbridge.secondscreen.SecondScreenPresenter
 import com.droidbridge.secondscreen.SecondScreenWindow.State
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.droidbridge.secondscreen.SecondScreenWindow.Answer
@@ -25,6 +28,35 @@ class I8_SecondScreenPolicyTest {
         assertTrue(Answer(3, 8) < Answer(3, 9))
         assertTrue(Answer(3, 900) < Answer.last(3))
         assertTrue(Answer.last(3) < Answer(4, 1))
+    }
+
+    @Test
+    fun a_second_screen_that_ended_between_two_calls_is_told_once() {
+        val open = Json.parseToJsonElement("""{"open":true}""").jsonObject
+        val closed = Json.parseToJsonElement("""{"open":false}""").jsonObject
+        val losses = SecondScreenLosses()
+        losses.onAnswer(3, closed)
+        losses.onSessionLost(3)
+        assertFalse(losses.report("observe"))
+
+        losses.onAnswer(4, open)
+        losses.onSessionLost(3)
+        assertFalse(losses.report("observe"))
+        losses.onSessionLost(4)
+        assertFalse(losses.report("take_stop"))
+        assertTrue(losses.report("observe"))
+        assertFalse(losses.report("observe"))
+
+        // The call that met the end has already told it.
+        losses.onAnswer(5, open)
+        losses.onSessionLost(5)
+        losses.onAnswer(5, SecondScreenPresenter.LOST.facts)
+        assertFalse(losses.report("observe"))
+
+        losses.onAnswer(6, open)
+        losses.onSessionLost(6)
+        assertFalse(losses.report("open"))
+        assertFalse(losses.report("observe"))
     }
 
     @Test
@@ -59,8 +91,8 @@ class I8_SecondScreenPolicyTest {
     @Test
     fun a_screen_left_open_ends_soon_unless_the_agent_can_only_wait() {
         val minute = 60_000L
-        assertTrue(!SecondScreenPolicy.expired(idleMs = 2 * minute, unusedMs = 2 * minute))
-        assertTrue(SecondScreenPolicy.expired(idleMs = 3 * minute, unusedMs = 3 * minute))
+        assertTrue(!SecondScreenPolicy.expired(idleMs = minute, unusedMs = minute))
+        assertTrue(SecondScreenPolicy.expired(idleMs = 2 * minute, unusedMs = 2 * minute))
         assertTrue(!SecondScreenPolicy.expired(idleMs = 0, unusedMs = 29 * minute))
         assertTrue(SecondScreenPolicy.expired(idleMs = 0, unusedMs = 30 * minute))
     }

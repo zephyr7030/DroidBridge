@@ -99,6 +99,15 @@ pub struct RemoteSettings {
 }
 
 impl RemoteSettings {
+    /// The name the Tailscale helper runs under.
+    fn helper_name(&self) -> &str {
+        if self.device_name.is_empty() {
+            DEFAULT_DEVICE_NAME
+        } else {
+            &self.device_name
+        }
+    }
+
     pub fn new(public_origin: String) -> Self {
         Self::with_transport(RemoteTransport::External, public_origin)
     }
@@ -331,10 +340,6 @@ impl RemoteAccessManager {
         self.tsnet.is_some() || self.cloudflared.is_some()
     }
 
-    pub fn store(&self) -> &RemoteStore {
-        &self.store
-    }
-
     pub fn set_tsnet_binary(&mut self, binary: Option<PathBuf>) {
         self.tsnet_binary = binary;
     }
@@ -357,6 +362,7 @@ impl RemoteAccessManager {
     /// Reconciles the in-memory `OAuthServer` with `remote.json`, keeping the running server while
     /// its public origin and PIN hash are unchanged.
     pub fn reconcile(&mut self) -> Option<Arc<OAuthServer>> {
+        self.adopt_tsnet_origin();
         let running = self.running.take();
         self.failed = false;
         let next = self.store.read().and_then(|settings| {
@@ -380,9 +386,28 @@ impl RemoteAccessManager {
         self.active_server()
     }
 
+    /// Commits the address of the helper that runs for the settings as they are. One started for
+    /// earlier settings may still run, and its address is not theirs.
+    fn adopt_tsnet_origin(&self) {
+        let Some(helper) = &self.tsnet else {
+            return;
+        };
+        let wanted = self.store.read().ok().flatten();
+        let own = wanted.is_some_and(|settings| {
+            settings.transport.tsnet_mode() == Some(helper.route().mode)
+                && settings.helper_name() == helper.route().hostname
+        });
+        if own
+            && let Some(origin) = helper.running_origin()
+            && let Err(error) = self.store.commit_tsnet_origin(&origin)
+        {
+            eprintln!("DroidBridge: Tailscale address not saved: {}", error.reason);
+        }
+    }
+
     /// Starts, keeps, or stops the program that carries the committed transport. `on_change` runs
-    /// when the Tailscale helper's origin was committed or a program that ended by itself is due
-    /// again; the caller reconciles everything it serves.
+    /// when the Tailscale helper has an address or a program that ended by itself is due again; the
+    /// caller reconciles everything it serves.
     pub fn reconcile_transport(&mut self, port: u16, on_change: Arc<dyn Fn() + Send + Sync>) {
         self.suspended = false;
         let settings = self
@@ -394,11 +419,7 @@ impl RemoteAccessManager {
         let route = settings.as_ref().and_then(|settings| {
             Some(TsnetRoute {
                 mode: settings.transport.tsnet_mode()?,
-                hostname: if settings.device_name.is_empty() {
-                    DEFAULT_DEVICE_NAME.to_owned()
-                } else {
-                    settings.device_name.clone()
-                },
+                hostname: settings.helper_name().to_owned(),
                 target: format!("http://127.0.0.1:{port}"),
             })
         });
@@ -470,14 +491,7 @@ impl RemoteAccessManager {
             return;
         };
         let state_dir = tsnet_state_dir(self.store.base());
-        let store = self.store.clone();
-        let on_origin = {
-            let on_change = Arc::clone(&on_change);
-            Arc::new(move |origin: String| {
-                let _ = store.commit_tsnet_origin(&origin);
-                on_change();
-            })
-        };
+        let on_running = Arc::clone(&on_change);
         let retry = retry_delay(self.tsnet_failures);
         let on_exit = Box::new(move || {
             std::thread::sleep(retry);
@@ -488,7 +502,7 @@ impl RemoteAccessManager {
             &state_dir,
             route,
             &self.tsnet_dns,
-            on_origin,
+            on_running,
             on_exit,
         ) {
             Ok(handle) => {
@@ -736,7 +750,15 @@ impl RemoteAccessManager {
             "off"
         } else if settings.transport == RemoteTransport::Cloudflare {
             match &cloudflared {
-                Some(CloudflaredState::Connected) if served => "running",
+                Some(CloudflaredState::Connected) if served => {
+                    let host = settings.public_origin.trim_start_matches("https://");
+                    let tunnel = self.cloudflared.as_ref();
+                    match tunnel.and_then(|tunnel| tunnel.leads_to(host, port)) {
+                        Some(true) => "running",
+                        Some(false) => "route_mismatch",
+                        None => "starting",
+                    }
+                }
                 Some(CloudflaredState::Connecting) if !self.failed => "starting",
                 _ => "failed",
             }
@@ -954,8 +976,12 @@ pub(crate) fn sync_directory(_path: &Path) -> Result<(), DomainError> {
 #[cfg(test)]
 mod tests {
     use super::{RemoteAccessManager, RemoteSettings, RemoteStore, RemoteTransport};
+    use crate::cloudflared::CloudflaredHandle;
     use crate::{OAuthClient, OAuthPersistence, OAuthRecords};
-    use std::fs;
+    use std::{
+        fs,
+        io::{Read, Write},
+    };
 
     fn temp_store(label: &str) -> (RemoteStore, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!(
@@ -1131,6 +1157,44 @@ mod tests {
         manager.clear().unwrap();
         assert!(!tsnet_dir.exists());
         assert!(!manager.is_enabled());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_tunnel_that_is_up_does_not_run_while_its_route_leads_elsewhere() {
+        const TOKEN: &str = "eyJhIjoiYWNjb3VudCIsInQiOiJ0dW5uZWwiLCJzIjoiYzJWamNtVjAifQ==";
+        let (store, base) = temp_store("cloudflare-route");
+        let mut manager = RemoteAccessManager::new(store);
+        manager
+            .configure(
+                RemoteTransport::Cloudflare,
+                "https://phone.example.com",
+                TOKEN,
+                "",
+            )
+            .unwrap();
+        manager.reconcile();
+        for (service, state) in [
+            ("http://127.0.0.1:8766", "running"),
+            ("http://127.0.0.1:18766", "route_mismatch"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let route = format!(
+                r#"{{"config":{{"ingress":[{{"hostname":"phone.example.com","service":"{service}"}}]}}}}"#
+            );
+            let cloudflared = std::thread::spawn(move || {
+                for body in ["{}", route.as_str()] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let _ = stream.read(&mut [0; 256]).unwrap();
+                    let answer = format!("HTTP/1.0 200 OK\r\n\r\n{body}");
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            manager.cloudflared = Some(CloudflaredHandle::reporting_at(address));
+            assert_eq!(manager.settings_json(true, 8766)["state"], state);
+            cloudflared.join().unwrap();
+        }
         fs::remove_dir_all(base).unwrap();
     }
 

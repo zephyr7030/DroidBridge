@@ -133,36 +133,6 @@ internal object NativeAndroidExecutionDispatcher {
         }
     }
 
-    /**
-     * Runs one companion-issued primitive. A canonical companion call carries no
-     * capability key, so the primitive and its generation select the executor.
-     */
-    fun executePrimitive(
-        primitive: AndroidPrimitive,
-        generation: Long,
-        payload: ByteArray,
-        executionId: String,
-        runtimeEpoch: String,
-        hostGeneration: Long,
-        runtimeInstanceId: String,
-        descriptors: List<RoleDescriptor> = emptyList(),
-    ): AndroidExecutionResult {
-        val executor = registry.get()?.executor(primitive, generation)
-            ?: return AndroidExecutionResult(byteArrayOf(), errorCode = "CAPABILITY_UNAVAILABLE")
-        return dispatch(
-            executor,
-            AndroidExecutionRequest(
-                primitive = primitive,
-                payload = payload,
-                executionId = executionId,
-                runtimeEpoch = runtimeEpoch,
-                hostGeneration = hostGeneration,
-                runtimeInstanceId = runtimeInstanceId,
-                descriptors = descriptors,
-            ),
-        )
-    }
-
     private fun executeInternal(
         key: String,
         generation: Long,

@@ -108,11 +108,6 @@ kotlin {
 
 dependencies {
     implementation(project(":ui-common"))
-    implementation(libs.adaptive)
-    implementation(libs.adaptive.navigation3)
-    implementation(libs.navigation3.runtime)
-    implementation(libs.navigation3.ui)
-    implementation(libs.lifecycle.viewmodel.navigation3)
     implementation(libs.window)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

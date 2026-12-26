@@ -29,6 +29,8 @@ pub(crate) struct ApkVisualPort<C> {
     capabilities: C,
     framework: AndroidFrameworkFilesystemPort<AndroidFrameworkFilesystemDispatcher>,
     shizuku: AndroidShizukuFilesystemPort,
+    /// The second screen takes one step at a time.
+    second_screen: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl<C> ApkVisualPort<C> {
@@ -37,6 +39,7 @@ impl<C> ApkVisualPort<C> {
             capabilities,
             framework: AndroidFrameworkFilesystemPort::new(AndroidFrameworkFilesystemDispatcher),
             shizuku: AndroidShizukuFilesystemPort,
+            second_screen: std::sync::Arc::default(),
         }
     }
 }
@@ -294,6 +297,12 @@ where
                 "second screen request encoding failed",
             ))
         })?;
+        let _step = self
+            .second_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // It may have been cancelled while another step was under way.
+        claim.checkpoint().map_err(clean_failure)?;
         let result = dispatch_android_execution_for(
             "shizuku.shell",
             "ShizukuSecondScreen",
@@ -457,7 +466,7 @@ where
         if matches!(&input, ScreenInput::Type { text } if !runtime::keyboard_types(text)) {
             return Err(clean_failure(DomainError::new(
                 ErrorCode::Unsupported,
-                runtime::SHIZUKU_ASCII_ONLY,
+                runtime::SHIZUKU_ASCII_ONLY.reason,
             )));
         }
         claim.checkpoint().map_err(clean_failure)?;

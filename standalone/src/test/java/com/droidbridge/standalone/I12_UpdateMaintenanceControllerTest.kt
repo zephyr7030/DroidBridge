@@ -7,7 +7,6 @@ import com.droidbridge.standalone.runtimehost.InstalledPackageFacts
 import com.droidbridge.standalone.runtimehost.MaintenanceHost
 import com.droidbridge.standalone.runtimehost.MaintenancePhase
 import com.droidbridge.standalone.runtimehost.UpdateMaintenanceController
-import com.droidbridge.standalone.runtimehost.UpdateMaintenanceRecord
 import com.droidbridge.standalone.runtimehost.UpdateMaintenanceStore
 import com.droidbridge.standalone.runtimehost.UpdateInstallAttempt
 import com.droidbridge.standalone.runtimehost.UpdateInstallerCallback

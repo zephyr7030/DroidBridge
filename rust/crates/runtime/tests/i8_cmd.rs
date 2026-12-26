@@ -23,8 +23,8 @@ use runtime::{
     CommandProcessSettlement, ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure,
     ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, LocalExecutionClaim,
     LocalExecutionClaims, NativeCommandExecutionSurface, ProviderToken, RESERVE_FLOOR_BYTES,
-    RecoveryProof, RuntimeCore, SynchronousAdmission, TaskAdmission, command_executor_request,
-    command_settlement_bound_bytes,
+    RecoveryProof, RuntimeCore, SETTLEMENT_BOUND_BYTES, SynchronousAdmission, TaskAdmission,
+    command_executor_request,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
     validate_command_input, validate_command_process_request,
 };
@@ -990,7 +990,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
             cause == CommandProcessCause::Exited
         );
     }
-    assert_eq!(command_settlement_bound_bytes(), 262_144);
+    assert_eq!(SETTLEMENT_BOUND_BYTES, 262_144);
     assert_eq!(RESERVE_FLOOR_BYTES, 16_384);
     let exact_process_request = CommandProcessRequest {
         run_as: RunAs::Shell,

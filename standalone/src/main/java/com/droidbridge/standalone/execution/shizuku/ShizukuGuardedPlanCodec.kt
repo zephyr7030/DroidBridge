@@ -172,6 +172,7 @@ internal object ShizukuGuardedPlanCodec {
                 "list",
                 "packages",
                 if (system) "-s" else "-3",
+                "-f",
                 "--show-versioncode",
                 "--user",
                 "0",

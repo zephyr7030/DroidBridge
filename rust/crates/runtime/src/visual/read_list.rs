@@ -3,17 +3,18 @@
 //! do not repeat or hide anything.
 
 use super::{
-    ClearMainScreen, INPUT_SETTLE, LABEL_ABSENT, LABEL_AMBIGUOUS, LABEL_PATIENCE, LABEL_UNSURE,
-    LabelApp, SEQUENCE_BUDGET, SEQUENCE_OVER, STEP_RETRY, SecondScreenPlace, VISUAL_MAX_NODES,
-    VisualExecutionEnvelope, VisualHierarchySnapshot, VisualInteractionRequest,
+    ClearMainScreen, INPUT_SETTLE, LABEL_ABSENT, LABEL_ADVICE, LABEL_AMBIGUOUS, LABEL_PATIENCE,
+    LABEL_UNSURE, LabelApp, SEQUENCE_BUDGET, SEQUENCE_OVER, STEP_RETRY, SecondScreenPlace,
+    VISUAL_MAX_NODES, VisualExecutionEnvelope, VisualHierarchySnapshot, VisualInteractionRequest,
     VisualObservationCache, VisualPrimitivePort, VisualTarget, executor_is_current,
-    expected_package, internal_visual_lock, labelled_point, lease_guidance, main_scene, new_uuid,
-    second_screen, second_screen_guidance, source_is_current, verified_failure,
-    verify_foreground_package, visible,
+    expected_package, internal_visual_lock, interruption_advice, labelled_point, main_scene,
+    new_uuid, second_screen, source_is_current, verified_failure, verify_foreground_package,
+    visible,
 };
 use crate::ScreenInput;
 use crate::{
     AdmittedExecution, CapabilityPort, CapabilitySnapshot, ExecutionFailure, LocalExecutionClaim,
+    next_step::AdvisedReason,
 };
 use contract::{
     ErrorCode, NodeBounds, ReadDirection, ReadListEnd, UuidV4, VisualLabelStep, VisualNode,
@@ -28,9 +29,14 @@ use std::{
 const NOTHING_TO_READ: &str = "nothing on this page both scrolls and tells its text; swipe and take screenshots with visual observe instead";
 const LIST_GONE: &str = "no list was found on the screen any more, for example because a dialog opened; observe to see what is there";
 const OTHER_APP: &str = "another app is in front of the one to read";
-pub(super) const NOTHING_SCROLLS: &str =
-    "no control on the screen has exactly this text or description, and nothing on it scrolls";
-pub(super) const PAGE_ENDS: &str = "the page ends without a control that has exactly this text or description; it may be on another page, or further the other way";
+pub(super) const NOTHING_SCROLLS: AdvisedReason = AdvisedReason {
+    reason: "no control on the screen has exactly this text or description, and nothing on it scrolls",
+    guidance: LABEL_ADVICE,
+};
+pub(super) const PAGE_ENDS: AdvisedReason = AdvisedReason {
+    reason: "the page ends without a control that has exactly this text or description; it may be on another page, or further the other way",
+    guidance: LABEL_ADVICE,
+};
 /// Slow enough that the page hardly runs on, so two screens share about half of their texts.
 const SWIPE_MS: u64 = 600;
 /// A page that loads more at its end shows it a moment later.
@@ -170,8 +176,8 @@ impl ListText {
             .copied()
             .filter(|shift| shift.abs() > TOLERANCE)
             .max_by_key(|shift| supporters(*shift));
-        // A header that stays in place does not tell that the page stayed when most of what stood
-        // below it gave way to other texts.
+        // A header that stays in place does not tell that the page stayed when no more texts stayed
+        // than gave way to other ones.
         let replaced = shown
             .iter()
             .filter(|now| {
@@ -182,7 +188,7 @@ impl ListText {
                         .any(|last| overlap(&last.bounds, &now.bounds))
             })
             .count();
-        let stayed = supporters(0) > 0 && supporters(0) >= replaced;
+        let stayed = supporters(0) > replaced;
         // Headers that stay in place may outnumber the few texts two screens share. On a page that
         // did not move, nothing but a single stray text has moved.
         match moved {
@@ -328,6 +334,8 @@ struct Reading<'a, C, P> {
     direction: ReadDirection,
     lease_id: Option<&'a UuidV4>,
     package: String,
+    /// The app to read on the second screen, in the use of it that the caller saw.
+    opening: Option<second_screen::SecondScreenOpening>,
     started: Instant,
     text: ListText,
     /// The last swipe brought nothing new.
@@ -362,6 +370,16 @@ pub(super) async fn execute<C: CapabilityPort, P: VisualPrimitivePort>(
         direction: input.direction,
         lease_id: input.lease_id.as_ref(),
         package: package.unwrap_or_default(),
+        opening: envelope
+            .second_screen
+            .then(|| {
+                second_screen::seen_opening(
+                    observations,
+                    envelope.admitted_at_ms,
+                    super::TouchPlace::Observation(&input.observation_id),
+                )
+            })
+            .transpose()?,
         started: Instant::now(),
         text: ListText::new(input.direction),
         at_end: false,
@@ -379,9 +397,8 @@ pub(super) async fn execute<C: CapabilityPort, P: VisualPrimitivePort>(
             }
             Err(failure) => {
                 claim.checkpoint().map_err(verified_failure)?;
-                let reason = second_screen_guidance(failure.error.reason)
-                    .or_else(|| lease_guidance(failure.error.reason))
-                    .unwrap_or(failure.error.reason);
+                let reason =
+                    interruption_advice(failure.error.reason).unwrap_or(failure.error.reason);
                 break (ReadListEnd::Interrupted, Some(reason.to_owned()));
             }
         }
@@ -442,6 +459,10 @@ pub(super) async fn scroll_to<C: CapabilityPort, P: VisualPrimitivePort>(
             LabelApp::Main(package) => package.clone(),
             LabelApp::Second(_) => String::new(),
         },
+        opening: match search.meant_for {
+            LabelApp::Main(_) => None,
+            LabelApp::Second(opening) => Some(*opening),
+        },
         started: search.started,
         text: ListText::new(direction),
         at_end: false,
@@ -458,17 +479,11 @@ pub(super) async fn scroll_to<C: CapabilityPort, P: VisualPrimitivePort>(
             );
         }
         let (scene, second) = reading.scene(&current)?;
-        match (search.meant_for, second) {
-            (LabelApp::Second(meant_for), Some((_, opening))) if opening != *meant_for => {
-                return Err(second_screen::other_app());
-            }
-            (LabelApp::Main(package), _) => {
-                verify_foreground_package(&scene, package).map_err(verified_failure)?;
-            }
-            _ => {}
+        if let LabelApp::Main(package) = search.meant_for {
+            verify_foreground_package(&scene, package).map_err(verified_failure)?;
         }
         match labelled_point(&scene, None, &search.step.label) {
-            Err(error) if error.reason == LABEL_ABSENT => {}
+            Err(error) if error.reason == LABEL_ABSENT.reason => {}
             // It is there; which of several is meant shows once one of them is used.
             Ok(_) => return Ok(serde_json::json!({})),
             Err(error) if [LABEL_AMBIGUOUS, LABEL_UNSURE].contains(&error.reason) => {
@@ -484,14 +499,14 @@ pub(super) async fn scroll_to<C: CapabilityPort, P: VisualPrimitivePort>(
                 tokio::time::sleep(STEP_RETRY).await;
                 continue;
             }
-            return failed(ErrorCode::NotFound, NOTHING_SCROLLS);
+            return failed(ErrorCode::NotFound, NOTHING_SCROLLS.reason);
         };
         let went_on = reading.text.add(area.clone(), &scene.nodes);
         if !went_on && reading.at_end {
-            return failed(ErrorCode::NotFound, PAGE_ENDS);
+            return failed(ErrorCode::NotFound, PAGE_ENDS.reason);
         }
         reading.at_end = !went_on;
-        reading.scroll(scene, second.map(|(task_id, _)| task_id), &area)?;
+        reading.scroll(scene, second, &area)?;
         tokio::time::sleep(if reading.at_end {
             END_PATIENCE
         } else {
@@ -506,22 +521,19 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
     fn scene(
         &self,
         current: &CapabilitySnapshot,
-    ) -> Result<
-        (
-            VisualHierarchySnapshot,
-            Option<(i64, second_screen::SecondScreenOpening)>,
-        ),
-        ExecutionFailure,
-    > {
+    ) -> Result<(VisualHierarchySnapshot, Option<SecondScreenPlace>), ExecutionFailure> {
         if self.envelope.second_screen {
-            let (scene, task_id, opening) = second_screen::scene(
+            let (scene, place) = second_screen::scene(
                 self.primitives,
                 self.execution,
                 self.claim,
                 VISUAL_MAX_NODES,
             )?;
+            if self.opening != Some(place.opening()) {
+                return Err(second_screen::other_app());
+            }
             second_screen::agent_has_the_app(self.observations, self.envelope.admitted_at_ms)?;
-            return Ok((scene, Some((task_id, opening))));
+            return Ok((scene, Some(place)));
         }
         let scene = main_scene(
             self.primitives,
@@ -572,14 +584,14 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
         if self.started.elapsed() >= SEQUENCE_BUDGET {
             return Ok(Some(ReadListEnd::TimeLimit));
         }
-        self.scroll(scene, second.map(|(task_id, _)| task_id), &area)?;
+        self.scroll(scene, second, &area)?;
         Ok(None)
     }
 
     fn scroll(
         &self,
         scene: VisualHierarchySnapshot,
-        task_id: Option<i64>,
+        second: Option<SecondScreenPlace>,
         area: &NodeBounds,
     ) -> Result<(), ExecutionFailure> {
         let now_ms = self
@@ -592,15 +604,12 @@ impl<C: CapabilityPort, P: VisualPrimitivePort> Reading<'_, C, P> {
             .admit_interaction(self.lease_id, now_ms)
             .map_err(verified_failure)?;
         let (x, from_y, to_y) = swipe(area, self.direction);
-        if let Some(task_id) = task_id {
+        if let Some(place) = second {
             second_screen::swipe(
                 self.primitives,
                 self.execution,
                 self.claim,
-                SecondScreenPlace {
-                    generation: scene.display.display_generation,
-                    task_id,
-                },
+                place,
                 (x, from_y, to_y),
                 SWIPE_MS,
             )?;
@@ -725,6 +734,16 @@ mod tests {
             assert_eq!(headers.count(), 1);
             assert!(!text.add(AREA, &screen(first..first + 10, first * 100)));
         }
+
+        // One text that fills the page below the header is another one after a swipe.
+        let mut filled = ListText::new(ReadDirection::Down);
+        for name in ["First", "Second"] {
+            let page = [node("Header", 0, 200, 250), node(name, 0, 250, 1200)];
+            assert!(filled.add(AREA, &page));
+            assert!(!filled.add(AREA, &page));
+        }
+        let read: Vec<_> = filled.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(read, ["Header", "First", "Second"]);
 
         let mut changed = without_header(20..30, 2000);
         changed[0].text = Some("Row 20, seen".to_owned());

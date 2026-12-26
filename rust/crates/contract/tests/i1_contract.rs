@@ -144,7 +144,6 @@ fn i1_g03_generated_schemas_are_byte_deterministic() {
     let first = generated_artifacts();
     let second = generated_artifacts();
     assert_eq!(first, second);
-    assert_eq!(generated_artifact_hashes(), generated_artifact_hashes());
     assert_eq!(first.len(), 4);
     for artifact in first {
         let path = repository_root()

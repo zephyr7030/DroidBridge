@@ -10,9 +10,9 @@ use crate::{
     CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord,
     HostControlPort, LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture,
-    ProviderToken, RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission,
-    TaskAdmissionResult, UI_ENVELOPE_LIMIT_BYTES,
+    ProviderToken, RESERVE_FLOOR_BYTES, RuntimeCore, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
+    public_call::PublicCall,
 };
 use contract::{
     Availability, CapabilityState, CaptureId, CaptureReadResult, CaptureReadSource, CaptureResult,
@@ -22,9 +22,8 @@ use contract::{
     NetworkCall, NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult,
     NetworkFamilyAvailability, NetworkFamilyTruncated, NetworkInspectInput, NetworkInspectResult,
     NetworkPacketInput, NetworkScope, PacketBuildResult, PacketDecodeResult, PacketDecodeSource,
-    PacketInjectResult, PacketProtocol, PacketSource, PacketSummary, RequestId, RouteEntry,
-    SocketEntry, TaskSnapshot, TaskState, TaskTerminalResult, TcpHeader, TransportBuild, UdpHeader,
-    UuidV4,
+    PacketInjectResult, PacketProtocol, PacketSource, PacketSummary, RouteEntry, SocketEntry,
+    TaskSnapshot, TaskState, TaskTerminalResult, TcpHeader, TransportBuild, UdpHeader, UuidV4,
 };
 use domain::{DomainError, ExecutorRequest, NetworkRoute, Provider, derive_capabilities};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -37,8 +36,6 @@ const MAX_INLINE_ENVELOPE_OVERHEAD: usize = 1_024;
 
 /// R-NET-002 `max_entries` upper bound.
 pub const NETWORK_MAX_SCOPE_ENTRIES: u32 = 5_000;
-/// R-NET-002 `max_entries` default.
-pub const NETWORK_DEFAULT_SCOPE_ENTRIES: u32 = 200;
 /// R-NET-003 `max_packets` lower bound.
 pub const NETWORK_MIN_CAPTURE_PACKETS: u64 = 1;
 /// R-NET-003 `max_packets` upper bound.
@@ -99,7 +96,7 @@ pub enum NetworkFamily {
 pub enum NetworkFamilySource {
     /// The independent Magisk daemon's native providers.
     Daemon,
-    /// The authenticated APK companion's App/Android-framework facts.
+    /// The App edition's own App/Android-framework facts.
     AppFramework,
     /// The read-only Shizuku `UID2000` procfs supplement.
     ShizukuSupplement,
@@ -172,18 +169,13 @@ pub fn network_source_plan(
             supplement_generation: None,
         };
     }
-    let companion = capability.context.app_execution_surface == CapabilityState::Available;
     let supplement = crate::resolve_execution(
         capability,
         ExecutorRequest::Network(NetworkRoute::ReadOnlyRouteSupplement),
     )
     .ok()
     .map(|executor| executor.capability_generation());
-    let app_family = if companion {
-        NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework)
-    } else {
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    };
+    let app_family = NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework);
     let supplement_family = if supplement.is_some() {
         NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement)
     } else {
@@ -255,7 +247,7 @@ pub struct NetworkDefaultSourceRegistration {
     pub source_generation: u64,
 }
 
-/// The selected App-companion or daemon-native observer. `stop` does not return success
+/// The App edition's callback or the daemon-native observer. `stop` does not return success
 /// until the callback/observer has been unregistered and can no longer enqueue new work.
 pub trait NetworkDefaultEventSource: Send + Sync {
     fn start(
@@ -267,8 +259,7 @@ pub trait NetworkDefaultEventSource: Send + Sync {
     fn stop(&self, registration: &NetworkDefaultSourceRegistration) -> Result<(), DomainError>;
 }
 
-/// The shared source-control implementation for an Android framework callback, used by
-/// both the APK Runtime and the Magisk Runtime's authenticated companion path.
+/// The source control of an Android framework callback, as the App edition uses it.
 pub struct AndroidNetworkDefaultEventSource<D, C> {
     dispatch: D,
     capabilities: C,
@@ -434,18 +425,11 @@ pub enum NetworkEventDelivery {
     IgnoredStale,
 }
 
-/// One coalesced, bounded diagnostic fact for a completed channel-saturation episode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NetworkEventSaturationDiagnostic {
-    pub dropped_events: u64,
-}
-
 #[derive(Default)]
 struct NetworkEventPlaneState {
     subscription_generation: u64,
     source_generation: u64,
     slot: NetworkEventPlaneSlot,
-    pending_saturation: u64,
 }
 
 #[derive(Default)]
@@ -462,26 +446,15 @@ struct NetworkEventActive {
     source: Arc<dyn NetworkDefaultEventSource>,
     sender: mpsc::Sender<NetworkDefaultChangedEvent>,
     baseline: Option<NetworkDefaultChangedEvent>,
-    saturation_dropped: u64,
 }
 
 struct NetworkEventCleanup {
     registration: NetworkDefaultSourceRegistration,
     source: Arc<dyn NetworkDefaultEventSource>,
-    continuation: NetworkEventCleanupContinuation,
-}
-
-enum NetworkEventCleanupContinuation {
-    Unsubscribe,
-    Replace {
-        sender: mpsc::Sender<NetworkDefaultChangedEvent>,
-        fence: domain::AdmissionFence,
-        source: Arc<dyn NetworkDefaultEventSource>,
-    },
 }
 
 /// The only callback ingress into one active event plane. It captures every generation,
-/// making a retained callback harmless after unsubscribe, source replacement or host loss.
+/// making a retained callback harmless after unsubscribe or host loss.
 #[derive(Clone)]
 pub struct NetworkDefaultEventIngress {
     plane: Weak<Mutex<NetworkEventPlaneState>>,
@@ -489,10 +462,6 @@ pub struct NetworkDefaultEventIngress {
 }
 
 impl NetworkDefaultEventIngress {
-    pub fn registration(&self) -> &NetworkDefaultSourceRegistration {
-        &self.registration
-    }
-
     pub fn observe(
         &self,
         observed: NetworkDefaultChangedEvent,
@@ -518,23 +487,11 @@ impl NetworkDefaultEventIngress {
             return Ok(NetworkEventDelivery::Unchanged);
         }
         active.baseline = Some(observed.clone());
-        let (delivery, recovered_saturation) = match active.sender.try_send(observed) {
-            Ok(()) => {
-                let recovered = std::mem::take(&mut active.saturation_dropped);
-                (NetworkEventDelivery::Delivered, recovered)
-            }
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                active.saturation_dropped = active.saturation_dropped.saturating_add(1);
-                (NetworkEventDelivery::DroppedSaturated, 0)
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => (NetworkEventDelivery::IgnoredStale, 0),
-        };
-        if recovered_saturation > 0 {
-            state.pending_saturation = state
-                .pending_saturation
-                .saturating_add(recovered_saturation);
-        }
-        Ok(delivery)
+        Ok(match active.sender.try_send(observed) {
+            Ok(()) => NetworkEventDelivery::Delivered,
+            Err(mpsc::error::TrySendError::Full(_)) => NetworkEventDelivery::DroppedSaturated,
+            Err(mpsc::error::TrySendError::Closed(_)) => NetworkEventDelivery::IgnoredStale,
+        })
     }
 }
 
@@ -578,7 +535,6 @@ impl NetworkDefaultEventPlane {
                 source: Arc::clone(&source),
                 sender,
                 baseline: None,
-                saturation_dropped: 0,
             });
             (registration, receiver)
         };
@@ -600,16 +556,6 @@ impl NetworkDefaultEventPlane {
         })
     }
 
-    pub fn active_subscription_generation(&self) -> Result<Option<u64>, DomainError> {
-        let state = self.lock()?;
-        Ok(match &state.slot {
-            NetworkEventPlaneSlot::Active(active) => {
-                Some(active.registration.subscription_generation)
-            }
-            _ => None,
-        })
-    }
-
     pub fn observe(
         &self,
         registration: NetworkDefaultSourceRegistration,
@@ -620,40 +566,6 @@ impl NetworkDefaultEventPlane {
             registration,
         }
         .observe(observed)
-    }
-
-    pub fn replace_source(
-        &self,
-        subscription_generation: u64,
-        replacement: Arc<dyn NetworkDefaultEventSource>,
-    ) -> Result<(), DomainError> {
-        let cleanup = {
-            let mut state = self.lock()?;
-            let slot = std::mem::take(&mut state.slot);
-            match slot {
-                NetworkEventPlaneSlot::Active(active)
-                    if active.registration.subscription_generation == subscription_generation =>
-                {
-                    flush_saturation(&mut state, active.saturation_dropped);
-                    let registration = active.registration.clone();
-                    state.slot = NetworkEventPlaneSlot::Transitioning;
-                    NetworkEventCleanup {
-                        registration,
-                        source: active.source,
-                        continuation: NetworkEventCleanupContinuation::Replace {
-                            sender: active.sender,
-                            fence: active.registration.fence,
-                            source: replacement,
-                        },
-                    }
-                }
-                other => {
-                    state.slot = other;
-                    return Err(network_event_stale_subscription());
-                }
-            }
-        };
-        self.finish_cleanup(cleanup)
     }
 
     pub fn retry_cleanup(&self) -> Result<(), DomainError> {
@@ -674,26 +586,6 @@ impl NetworkDefaultEventPlane {
         self.finish_cleanup(cleanup)
     }
 
-    pub fn saturation_dropped(&self) -> u64 {
-        let Ok(state) = self.inner.lock() else {
-            return 0;
-        };
-        let active = match &state.slot {
-            NetworkEventPlaneSlot::Active(active) => active.saturation_dropped,
-            _ => 0,
-        };
-        state.pending_saturation.saturating_add(active)
-    }
-
-    pub fn take_saturation_diagnostic(&self) -> Option<NetworkEventSaturationDiagnostic> {
-        let Ok(mut state) = self.inner.lock() else {
-            return None;
-        };
-        (state.pending_saturation > 0).then(|| NetworkEventSaturationDiagnostic {
-            dropped_events: std::mem::take(&mut state.pending_saturation),
-        })
-    }
-
     fn unsubscribe(&self, subscription_generation: u64) -> Result<(), DomainError> {
         let cleanup = {
             let mut state = self.lock()?;
@@ -702,18 +594,15 @@ impl NetworkDefaultEventPlane {
                 NetworkEventPlaneSlot::Active(active)
                     if active.registration.subscription_generation == subscription_generation =>
                 {
-                    flush_saturation(&mut state, active.saturation_dropped);
                     state.slot = NetworkEventPlaneSlot::Transitioning;
                     NetworkEventCleanup {
                         registration: active.registration,
                         source: active.source,
-                        continuation: NetworkEventCleanupContinuation::Unsubscribe,
                     }
                 }
-                NetworkEventPlaneSlot::CleanupBlocked(mut cleanup)
+                NetworkEventPlaneSlot::CleanupBlocked(cleanup)
                     if cleanup.registration.subscription_generation == subscription_generation =>
                 {
-                    cleanup.continuation = NetworkEventCleanupContinuation::Unsubscribe;
                     state.slot = NetworkEventPlaneSlot::Transitioning;
                     cleanup
                 }
@@ -732,59 +621,7 @@ impl NetworkDefaultEventPlane {
             self.lock()?.slot = NetworkEventPlaneSlot::CleanupBlocked(cleanup);
             return Err(error);
         }
-        match cleanup.continuation {
-            NetworkEventCleanupContinuation::Unsubscribe => {
-                self.lock()?.slot = NetworkEventPlaneSlot::Vacant;
-                Ok(())
-            }
-            NetworkEventCleanupContinuation::Replace {
-                sender,
-                fence,
-                source,
-            } => self.start_replacement(
-                cleanup.registration.subscription_generation,
-                fence,
-                sender,
-                source,
-            ),
-        }
-    }
-
-    fn start_replacement(
-        &self,
-        subscription_generation: u64,
-        fence: domain::AdmissionFence,
-        sender: mpsc::Sender<NetworkDefaultChangedEvent>,
-        source: Arc<dyn NetworkDefaultEventSource>,
-    ) -> Result<(), DomainError> {
-        let registration = {
-            let mut state = self.lock()?;
-            let source_generation = next_generation(state.source_generation)?;
-            state.source_generation = source_generation;
-            let registration = NetworkDefaultSourceRegistration {
-                fence,
-                subscription_generation,
-                source_generation,
-            };
-            state.slot = NetworkEventPlaneSlot::Active(NetworkEventActive {
-                registration: registration.clone(),
-                source: Arc::clone(&source),
-                sender,
-                baseline: None,
-                saturation_dropped: 0,
-            });
-            registration
-        };
-        let ingress = NetworkDefaultEventIngress {
-            plane: Arc::downgrade(&self.inner),
-            registration: registration.clone(),
-        };
-        if let Err(start_error) = source.start(&registration, ingress) {
-            return match self.unsubscribe(subscription_generation) {
-                Ok(()) => Err(start_error),
-                Err(cleanup_error) => Err(cleanup_error),
-            };
-        }
+        self.lock()?.slot = NetworkEventPlaneSlot::Vacant;
         Ok(())
     }
 
@@ -815,10 +652,6 @@ impl std::fmt::Debug for NetworkDefaultSubscription {
 }
 
 impl NetworkDefaultSubscription {
-    pub const fn generation(&self) -> u64 {
-        self.generation
-    }
-
     pub async fn recv(&mut self) -> Option<NetworkDefaultChangedEvent> {
         self.receiver.recv().await
     }
@@ -841,10 +674,6 @@ impl Drop for NetworkDefaultSubscription {
     fn drop(&mut self) {
         let _ = self.close();
     }
-}
-
-fn flush_saturation(state: &mut NetworkEventPlaneState, dropped: u64) {
-    state.pending_saturation = state.pending_saturation.saturating_add(dropped);
 }
 
 fn next_generation(current: u64) -> Result<u64, DomainError> {
@@ -963,14 +792,10 @@ pub trait NetworkPrimitivePort: Send + Sync {
     ) -> Result<NetworkPrimitiveSettlement, ExecutionFailure>;
 }
 
-pub async fn handle_network_public<P, A, E, C, H>(
+pub(crate) async fn handle_network_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    agent: Option<String>,
-    payload_sha256: String,
+    request: PublicCall,
     call: NetworkCall,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -980,77 +805,30 @@ where
     H: HostControlPort + 'static,
 {
     if let NetworkCall::Capture(NetworkCaptureInput::Stop { capture_id }) = &call {
-        return stop_capture(
-            core,
-            request_id,
-            payload_sha256,
-            capture_id.clone(),
-            timestamp,
-            now_ms,
-        )
-        .await;
+        return stop_capture(core, request, capture_id.clone()).await;
     }
     let capability = core.capability_snapshot()?;
     let route = network_executor_request(&capability, &call)?;
     require_local_network_authority(&capability, route, &call)?;
     require_capture_destination(&call)?;
-    let execution_id = new_uuid()?;
     let payload = ExecutionPayload::NetworkCall(call.clone());
+    let action = network_action(&call);
     if is_network_task(&call) {
-        let task_id = new_uuid()?;
-        let admission = core
-            .admit_task(TaskAdmission {
-                request_id,
-                agent,
-                payload_sha256,
-                task_id: task_id.clone(),
-                execution_id,
-                tool: MotherTool::Network,
-                action: network_action(&call).to_owned(),
-                route,
-                payload,
-                created_at: timestamp.clone(),
-                settlement_bound_bytes: network_settlement_bound_bytes(),
-                now_ms,
-            })
+        let task_id = request
+            .start_task(core, MotherTool::Network, action, route, payload)
             .await?;
-        let admitted_task_id = match admission {
-            TaskAdmissionResult::Admitted(snapshot) => {
-                let core = core.clone();
-                let running_id = snapshot.task_id.clone();
-                let started_at = timestamp.clone();
-                tokio::spawn(async move {
-                    let _ = core.run_task(&running_id, started_at, now_ms).await;
-                });
-                snapshot.task_id
-            }
-            TaskAdmissionResult::Replay(snapshot) => snapshot.task_id,
-        };
         return serde_json::to_value(CaptureStartResult {
             operation: CaptureStartOperation::Start,
-            capture_id: admitted_task_id.clone(),
-            task_id: admitted_task_id,
+            capture_id: task_id.clone(),
+            task_id,
         })
         .map_err(|_| {
             DomainError::new(ErrorCode::InternalError, "Task result encoding failed").into()
         });
     }
-    core.run_synchronous(
-        SynchronousAdmission {
-            request_id,
-            payload_sha256,
-            execution_id,
-            operation: format!("network.{}", network_action(&call)),
-            route,
-            payload,
-            settlement_bound_bytes: network_settlement_bound_bytes(),
-            now_ms,
-        },
-        timestamp,
-        now_ms,
-    )
-    .await
-    .map_err(crate::ToolFailure::Settled)
+    request
+        .run(core, format!("network.{action}"), route, payload)
+        .await
 }
 
 /// The file is written when the capture ends, too late to choose another place. The host that
@@ -1087,12 +865,6 @@ fn require_capture_destination(call: &NetworkCall) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// S-NET-003 keeps one Contract response inside the S-CONTRACT-002 frame limit, so one
-/// admitted network operation can never settle more than that frame.
-pub const fn network_settlement_bound_bytes() -> u64 {
-    UI_ENVELOPE_LIMIT_BYTES as u64
-}
-
 pub const fn network_action(call: &NetworkCall) -> &'static str {
     match call {
         NetworkCall::Inspect(_) => "inspect",
@@ -1118,11 +890,8 @@ const fn is_network_task(call: &NetworkCall) -> bool {
 /// cannot itself capture.
 async fn stop_capture<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    payload_sha256: String,
+    request: PublicCall,
     capture_id: CaptureId,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -1131,6 +900,7 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
+    let now_ms = request.now_ms;
     let snapshot = capture_task(core, &capture_id, now_ms).await?;
     if let Some(value) = retained_capture_result(&snapshot)? {
         return Ok(value);
@@ -1143,23 +913,14 @@ where
         capture_id: capture_id.clone(),
     });
     let route = network_executor_request(&capability, &call)?;
-    let execution_id = new_uuid()?;
-    core.run_synchronous(
-        SynchronousAdmission {
-            request_id,
-            payload_sha256,
-            execution_id,
-            operation: format!("network.{}", network_action(&call)),
+    request
+        .run(
+            core,
+            format!("network.{}", network_action(&call)),
             route,
-            payload: ExecutionPayload::NetworkCall(call),
-            settlement_bound_bytes: network_settlement_bound_bytes(),
-            now_ms,
-        },
-        timestamp,
-        now_ms,
-    )
-    .await
-    .map_err(crate::ToolFailure::Settled)?;
+            ExecutionPayload::NetworkCall(call),
+        )
+        .await?;
     let deadline = Instant::now() + Duration::from_millis(NETWORK_CAPTURE_STOP_WAIT_MS);
     loop {
         let snapshot = capture_task(core, &capture_id, now_ms).await?;
@@ -1589,29 +1350,11 @@ where
         &'a self,
         execution: AdmittedExecution,
     ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
-        let claim = match self.claims.claim(execution.execution_id.clone()) {
-            Ok(claim) => claim,
-            Err(error) => {
-                return Box::pin(async move {
-                    Err(ExecutionFailure {
-                        error,
-                        cleanup_verified: true,
-                    })
-                });
-            }
-        };
-        let claims = self.claims.clone();
         let artifacts = self.artifacts.clone();
         let capabilities = self.capabilities.clone();
         let port = self.port.clone();
-        Box::pin(async move {
-            let result = execute_network(artifacts, capabilities, port, &execution, &claim).await;
-            let cleanup_verified = match &result {
-                Ok(completion) => completion.cleanup_verified,
-                Err(failure) => failure.cleanup_verified,
-            };
-            claims.finish(&claim, cleanup_verified);
-            result
+        self.claims.run(execution, |execution, claim| async move {
+            execute_network(artifacts, capabilities, port, &execution, &claim).await
         })
     }
 

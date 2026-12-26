@@ -1,8 +1,7 @@
-use contract::{CapabilityState, ErrorCode, UuidV4};
+use contract::{ErrorCode, UuidV4};
 use daemon::{
-    ExecutionGuardState, HelperHello, HelperRegistry, MagiskExecutorFence, MagiskExecutorHandle,
-    MagiskPrimitiveFamily, ModuleIdentity, ModuleObservation, PackageListKind,
-    PrimitiveProcessPlan, SourceGeneration, WakeAlarmProbe,
+    HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration,
+    WakeAlarmProbe,
 };
 use domain::DomainError;
 use persistence::{
@@ -97,7 +96,7 @@ fn i7_g01_module_identity_and_readiness_truth_are_exact() {
 
 #[test]
 fn i7_g04_helper_sdk_authentication_and_loss_are_isolated() {
-    let mut helper = HelperRegistry::new(35, 4).unwrap();
+    let helper = HelperRegistry::new(35, 4).unwrap();
     assert_eq!(
         helper.jar(std::path::Path::new("/data/adb/modules/droidbridge")),
         std::path::Path::new(
@@ -116,7 +115,6 @@ fn i7_g04_helper_sdk_authentication_and_loss_are_isolated() {
             )
             .is_ok()
     );
-    assert_eq!(helper.framework_state(), CapabilityState::Available);
     assert!(
         helper
             .accept_hello(
@@ -129,79 +127,9 @@ fn i7_g04_helper_sdk_authentication_and_loss_are_isolated() {
             )
             .is_err()
     );
-    helper.disconnected();
-    assert_eq!(helper.framework_state(), CapabilityState::Unavailable);
     let mut generation = SourceGeneration::initial();
     assert_eq!(generation.current(), 1);
     assert_eq!(generation.advance().unwrap(), 2);
-}
-
-#[test]
-fn i7_g09_root_guard_death_is_durable_quarantine_not_clean() {
-    let mut state = ExecutionGuardState::Running;
-    state.observe_guard_death();
-    assert_eq!(state, ExecutionGuardState::CleanupUnverified);
-    assert!(state.blocks_admission());
-    state.observe_reboot();
-    assert_eq!(state, ExecutionGuardState::Clean);
-}
-
-#[test]
-fn i7_g03_magisk_primitive_handle_is_fenced_and_process_identities_are_fixed() {
-    let fence = MagiskExecutorFence {
-        runtime_epoch: id(100),
-        host_generation: 7,
-        runtime_instance_id: id(101),
-        source_generation: 3,
-    };
-    let handle = MagiskExecutorHandle::new(fence.clone(), Some(4)).unwrap();
-    assert!(
-        handle
-            .authorize(&fence, MagiskPrimitiveFamily::NetworkCapture)
-            .is_ok()
-    );
-    let mut stale = fence.clone();
-    stale.source_generation += 1;
-    assert_eq!(
-        handle
-            .authorize(&stale, MagiskPrimitiveFamily::Filesystem)
-            .unwrap_err()
-            .code,
-        ErrorCode::StaleAuthority,
-    );
-    assert_eq!(
-        handle
-            .without_helper()
-            .authorize(&fence, MagiskPrimitiveFamily::PrivilegedAndroid)
-            .unwrap_err()
-            .code,
-        ErrorCode::CapabilityUnavailable,
-    );
-
-    let root = PrimitiveProcessPlan::root_shell("id".to_owned()).unwrap();
-    assert_eq!(root.program(), "/system/bin/sh");
-    assert_eq!(root.arguments(), ["-c", "id"]);
-    let capture = PrimitiveProcessPlan::screen_capture();
-    assert_eq!(capture.program(), "/system/bin/screencap");
-    assert!(capture.arguments().is_empty());
-    let packages = PrimitiveProcessPlan::package_list(PackageListKind::ThirdParty);
-    assert_eq!(packages.program(), "/system/bin/cmd");
-    assert_eq!(
-        packages.arguments(),
-        [
-            "package",
-            "list",
-            "packages",
-            "-3",
-            "--show-versioncode",
-            "--user",
-            "0",
-        ],
-    );
-    let force_stop =
-        PrimitiveProcessPlan::package_force_stop("com.example.app".to_owned()).unwrap();
-    assert_eq!(force_stop.program(), "/system/bin/am");
-    assert!(PrimitiveProcessPlan::package_force_stop("bad package".to_owned()).is_err());
 }
 
 #[test]

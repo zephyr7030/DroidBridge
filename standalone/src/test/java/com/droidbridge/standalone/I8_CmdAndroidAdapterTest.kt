@@ -1,14 +1,9 @@
 package com.droidbridge.standalone
 
-import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
 import com.droidbridge.standalone.execution.android.AndroidExecutionException
-import com.droidbridge.standalone.execution.android.AndroidExecutionRegistry
 import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
-import com.droidbridge.standalone.execution.android.AndroidExecutionResult
 import com.droidbridge.standalone.execution.android.AndroidPrimitive
 import com.droidbridge.standalone.execution.android.AppProcessExecutor
-import com.droidbridge.standalone.execution.android.CapabilityRegistration
-import com.droidbridge.standalone.execution.android.RegisteredCapabilityState
 import com.droidbridge.standalone.execution.shizuku.ShizukuGuardedPlanCodec
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -157,60 +152,6 @@ class I8_CmdAndroidAdapterTest {
         }.exceptionOrNull()
         assertEquals("STALE_AUTHORITY", (stale as AndroidExecutionException).code)
         assertEquals(EXECUTION_ID to payload, started)
-    }
-
-    @Test
-    fun I8_CMD_G03_shizukuProcessPrimitivesRouteThroughTheAppLocalGenerationRegistration() {
-        val registry = AndroidExecutionRegistry { key, state, reason, generation, hasExecutor ->
-            if (key == "android.framework") {
-                state == RegisteredCapabilityState.Available.wireValue &&
-                    reason.isEmpty() && hasExecutor && generation > 0
-            } else {
-                true
-            }
-        }
-        val routed = AndroidExecutionBridge {
-            AndroidExecutionResult("routed".encodeToByteArray())
-        }
-        assertTrue(
-            registry.register(
-                CapabilityRegistration(
-                    key = "shizuku.shell",
-                    state = RegisteredCapabilityState.Available,
-                    reason = null,
-                    sourceGeneration = SHIZUKU_SOURCE_GENERATION,
-                    executor = routed,
-                ),
-            ),
-        )
-        assertNull(registry.executor(AndroidPrimitive.ShizukuProcessStart, HOST_GENERATION))
-        assertTrue(
-            registry.register(
-                CapabilityRegistration(
-                    key = "android.framework",
-                    state = RegisteredCapabilityState.Available,
-                    reason = null,
-                    sourceGeneration = HOST_GENERATION,
-                    executor = routed,
-                    primitives = setOf(
-                        AndroidPrimitive.AppProcessStart,
-                        AndroidPrimitive.AppProcessCancel,
-                        AndroidPrimitive.ShizukuProcessStart,
-                        AndroidPrimitive.ShizukuProcessCancel,
-                    ),
-                ),
-            ),
-        )
-        for (primitive in listOf(
-            AndroidPrimitive.AppProcessStart,
-            AndroidPrimitive.AppProcessCancel,
-            AndroidPrimitive.ShizukuProcessStart,
-            AndroidPrimitive.ShizukuProcessCancel,
-        )) {
-            assertEquals(routed, registry.executor(primitive, HOST_GENERATION))
-            assertNull(registry.executor(primitive, HOST_GENERATION + 1))
-        }
-        assertNull(registry.executor(AndroidPrimitive.ContentInspect, HOST_GENERATION))
     }
 
     @Test

@@ -49,7 +49,7 @@ internal class RuntimeProcessGraph(application: Application) {
     @Volatile
     var accessibilityService: DroidBridgeAccessibilityService? = null
     val mainScreenWindows = MainScreenWindows(CoroutineScope(SupervisorJob() + Dispatchers.Default))
-    val mainScreenNotice =
+    private val mainScreenNotice =
         MainScreenNotice(
             application, MainScreenStopReceiver::class.java, mainScreenWindows, service = { accessibilityService },
         )
@@ -134,7 +134,6 @@ internal class RuntimeProcessGraph(application: Application) {
                         reason = null,
                         sourceGeneration = generation,
                         executor = framework,
-                        primitives = ROUTED_PRIMITIVES,
                     ),
                 ),
             )
@@ -174,35 +173,6 @@ internal class RuntimeProcessGraph(application: Application) {
         const val DEBUG_PACKAGE_SUFFIX = ".debug"
         const val MCP_STABLE_PORT = 8765
         const val MCP_DEBUG_PORT = 18765
-        val ROUTED_PRIMITIVES = setOf(
-            AndroidPrimitive.ContentInspect,
-            AndroidPrimitive.ContentOpenRead,
-            AndroidPrimitive.AndroidNetworkSnapshot,
-            AndroidPrimitive.NetworkDefaultSubscribe,
-            AndroidPrimitive.NetworkDefaultUnsubscribe,
-            AndroidPrimitive.AlarmSchedule,
-            AndroidPrimitive.AlarmCancel,
-            AndroidPrimitive.VisualDisplaySnapshot,
-            AndroidPrimitive.AccessibilityObserve,
-            AndroidPrimitive.AccessibilityNodeAction,
-            AndroidPrimitive.AccessibilityGesture,
-            AndroidPrimitive.AccessibilityText,
-            AndroidPrimitive.AccessibilityKey,
-            AndroidPrimitive.VisualImageTransform,
-            AndroidPrimitive.PackageInspect,
-            AndroidPrimitive.LaunchActivity,
-            AndroidPrimitive.IntentStart,
-            AndroidPrimitive.ClipboardRead,
-            AndroidPrimitive.ClipboardWrite,
-            AndroidPrimitive.ClipboardClear,
-            AndroidPrimitive.NotificationPost,
-            AndroidPrimitive.LauncherNames,
-            AndroidPrimitive.BatteryStatus,
-            AndroidPrimitive.AppProcessStart,
-            AndroidPrimitive.AppProcessCancel,
-            AndroidPrimitive.ShizukuProcessStart,
-            AndroidPrimitive.ShizukuProcessCancel,
-        )
     }
 }
 

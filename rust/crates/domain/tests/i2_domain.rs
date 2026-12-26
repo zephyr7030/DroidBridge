@@ -7,9 +7,9 @@ use contract::{
 use domain::{
     AdmissionDecision, AdmissionFence, AndroidRoute, AutomationSlot, CapabilityContext,
     DedupDecision, DedupIndex, DeleteDisposition, ExecutorRequest, FilesystemRoute,
-    PackageInspectFact, Preflight, Provider, ProviderGenerations, ResolverFacts,
-    SettlementDisposition, TaskEvent, TaskLifecycle, VisualRoute, all_required, any_sufficient,
-    derive_capabilities, evaluate_condition, resolve_executor, validate_automation,
+    PackageInspectFact, Preflight, Provider, ProviderGenerations, ResolverFacts, TaskEvent,
+    TaskLifecycle, VisualRoute, all_required, any_sufficient, derive_capabilities,
+    evaluate_condition, resolve_executor, validate_automation,
 };
 use std::collections::BTreeMap;
 
@@ -228,10 +228,10 @@ fn i2_g02_automation_overlap_snapshots_and_deletion_are_deterministic() {
     let mut slot = AutomationSlot::new(automation(action)).unwrap();
     let execution_id = uuid("20000000-0000-4000-8000-000000000002");
     let task_id = uuid("20000000-0000-4000-8000-000000000003");
-    let snapshot = match slot.admit(execution_id.clone(), task_id.clone()).unwrap() {
-        AdmissionDecision::Admitted(snapshot) => *snapshot,
-        AdmissionDecision::BusyDropped => panic!("first execution must be admitted"),
-    };
+    assert!(matches!(
+        slot.admit(execution_id, task_id).unwrap(),
+        AdmissionDecision::Admitted(_)
+    ));
     assert_eq!(
         slot.admit(
             uuid("20000000-0000-4000-8000-000000000004"),
@@ -252,26 +252,12 @@ fn i2_g02_automation_overlap_snapshots_and_deletion_are_deterministic() {
         )
         .unwrap();
     assert_eq!(revision, 2);
-    assert_eq!(slot.active(), Some(&snapshot));
 
     assert_eq!(
         slot.delete(2, "2026-09-06T00:00:02.000Z".to_owned())
             .unwrap(),
         DeleteDisposition::Tombstoned
     );
-    assert!(slot.visible().is_none());
-    slot.set_state(
-        &snapshot.automation_id,
-        &execution_id,
-        "done".to_owned(),
-        ScalarValue::Boolean(true),
-    )
-    .unwrap();
-    assert_eq!(
-        slot.settle(&execution_id).unwrap(),
-        SettlementDisposition::PurgedTombstone
-    );
-    assert!(slot.active().is_none());
     assert!(slot.visible().is_none());
 
     let excessive = automation(AutomationAction::Repeat {

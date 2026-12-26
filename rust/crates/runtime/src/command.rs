@@ -9,12 +9,13 @@ use crate::{
     AdmittedExecution, ArtifactPort, CapabilityPort, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, HostControlPort,
     LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
-    RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission, TaskAdmissionResult,
-    UI_ENVELOPE_LIMIT_BYTES, filesystem::whole_characters,
+    RESERVE_FLOOR_BYTES, RuntimeCore, UI_ENVELOPE_LIMIT_BYTES,
+    filesystem::whole_characters,
+    public_call::{PublicCall, task_accepted},
 };
 use contract::{
     CommandCall, CommandFailureCode, CommandResult, CommandRunInput, CommandTerminalState,
-    ErrorCode, MotherTool, RequestId, RunAs, TaskAccepted, TaskTerminalResult, UuidV4,
+    ErrorCode, MotherTool, RunAs, TaskTerminalResult, UuidV4,
 };
 use domain::{DomainError, ExecutorRequest, resolve_executor};
 use std::time::Instant;
@@ -198,14 +199,10 @@ const fn invalid_settlement(reason: &'static str) -> DomainError {
     DomainError::new(ErrorCode::IoError, reason)
 }
 
-pub async fn handle_command_public<P, A, E, C, H>(
+pub(crate) async fn handle_command_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    agent: Option<String>,
-    payload_sha256: String,
+    request: PublicCall,
     call: CommandCall,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -216,68 +213,18 @@ where
 {
     let capability = core.capability_snapshot()?;
     let route = command_executor_request(&capability, &call)?;
-    let execution_id = new_uuid()?;
     let payload = ExecutionPayload::CommandCall(call.clone());
+    let action = command_action(&call);
     if is_command_task(&call) {
-        let task_id = new_uuid()?;
-        let admission = core
-            .admit_task(TaskAdmission {
-                request_id,
-                agent,
-                payload_sha256,
-                task_id: task_id.clone(),
-                execution_id,
-                tool: MotherTool::Command,
-                action: command_action(&call).to_owned(),
-                route,
-                payload,
-                created_at: timestamp.clone(),
-                settlement_bound_bytes: command_settlement_bound_bytes(),
-                now_ms,
-            })
-            .await?;
-        let admitted_task_id = match admission {
-            TaskAdmissionResult::Admitted(snapshot) => {
-                let core = core.clone();
-                let running_id = snapshot.task_id.clone();
-                let started_at = timestamp.clone();
-                tokio::spawn(async move {
-                    let _ = core.run_task(&running_id, started_at, now_ms).await;
-                });
-                snapshot.task_id
-            }
-            TaskAdmissionResult::Replay(snapshot) => snapshot.task_id,
-        };
-        serde_json::to_value(TaskAccepted {
-            task_id: admitted_task_id,
-        })
-        .map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "Task result encoding failed").into()
-        })
-    } else {
-        core.run_synchronous(
-            SynchronousAdmission {
-                request_id,
-                payload_sha256,
-                execution_id,
-                operation: format!("command.{}", command_action(&call)),
-                route,
-                payload,
-                settlement_bound_bytes: command_settlement_bound_bytes(),
-                now_ms,
-            },
-            timestamp,
-            now_ms,
-        )
-        .await
-        .map_err(crate::ToolFailure::Settled)
+        return task_accepted(
+            request
+                .start_task(core, MotherTool::Command, action, route, payload)
+                .await?,
+        );
     }
-}
-
-/// S-TASK-002 keeps one Contract response inside the S-CONTRACT-002 frame limit, so
-/// one admitted command can never settle more than that frame.
-pub const fn command_settlement_bound_bytes() -> u64 {
-    UI_ENVELOPE_LIMIT_BYTES as u64
+    request
+        .run(core, format!("command.{action}"), route, payload)
+        .await
 }
 
 fn command_action(call: &CommandCall) -> &'static str {
@@ -339,7 +286,7 @@ pub fn validate_command_input(call: &CommandCall) -> Result<(), DomainError> {
 }
 
 /// Revalidates the fixed host-process boundary. Public admission already performs the
-/// same bounds check, but Android/companion transports are not allowed to widen the
+/// same bounds check, but Android transports are not allowed to widen the
 /// program, argv, identity, UTF-8 input, timeout, cwd, or retained-output contract.
 pub fn validate_command_process_request(
     request: &CommandProcessRequest,
@@ -374,8 +321,8 @@ pub fn validate_command_process_request(
 
 /// One typed rejection from an Android Command process primitive.
 ///
-/// `CLEANUP_UNVERIFIED` is not a member of the closed error-code set, so an in-process
-/// adapter and a companion reply both surface it as `INTERNAL_ERROR`; that is the one
+/// `CLEANUP_UNVERIFIED` is not a member of the closed error-code set, so an adapter
+/// surfaces it as `INTERNAL_ERROR`; that is the one
 /// code that means the primitive could not prove descendant cleanup. Every other code is
 /// a rejection the primitive reports before it could start a process, so cleanup is
 /// verified. Both host Command surfaces classify a primitive failure through this one
@@ -511,28 +458,16 @@ where
         &'a self,
         execution: AdmittedExecution,
     ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
-        let claim = match self.claims.claim(execution.execution_id.clone()) {
-            Ok(claim) => claim,
-            Err(error) => {
-                return Box::pin(async move {
-                    Err(ExecutionFailure {
-                        error,
-                        cleanup_verified: true,
-                    })
-                });
-            }
-        };
-        let claims = self.claims.clone();
         let artifacts = self.artifacts.clone();
         let capabilities = self.capabilities.clone();
         let identities = self.identities;
         let process = self.process.clone();
-        Box::pin(async move {
+        self.claims.run(execution, |execution, claim| async move {
             let _progress = execution
                 .task_id
                 .is_some()
                 .then(|| crate::progress::Tracked::command(&execution.execution_id));
-            let result = execute_command(
+            execute_command(
                 artifacts,
                 capabilities,
                 identities,
@@ -540,13 +475,7 @@ where
                 &execution,
                 &claim,
             )
-            .await;
-            let cleanup_verified = match &result {
-                Ok(completion) => completion.cleanup_verified,
-                Err(failure) => failure.cleanup_verified,
-            };
-            claims.finish(&claim, cleanup_verified);
-            result
+            .await
         })
     }
 

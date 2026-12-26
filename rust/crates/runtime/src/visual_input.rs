@@ -2,8 +2,8 @@
 
 use crate::{
     ExecutionFailure, LocalExecutionClaim, STALE_DISPLAY, STALE_TARGET, VisualDisplaySnapshot,
-    VisualHierarchySnapshot, VisualInteractionRequest, validate_point, verify_coordinate_scene,
-    verify_foreground_package, visual_stale,
+    VisualHierarchySnapshot, VisualInteractionRequest, next_step::AdvisedReason, validate_point,
+    verify_coordinate_scene, verify_foreground_package, visual_stale,
 };
 use contract::{DisplayGeometry, ErrorCode, PointTarget, UuidV4, VisualInteractInput};
 use domain::DomainError;
@@ -237,17 +237,24 @@ pub(crate) fn touch_place(input: &VisualInteractInput) -> Option<TouchPlace<'_>>
     }
 }
 
-/// The error reason for text Shizuku has no keys for.
-pub const SHIZUKU_ASCII_ONLY: &str = "Shizuku text input covers printable ASCII only";
+/// The error reason when a text typed by pasting could not be taken off the clipboard again.
+pub const TEXT_LEFT_ON_CLIPBOARD: AdvisedReason = AdvisedReason {
+    reason: "the typed text is still on the clipboard",
+    guidance: concat!(
+        "The text may have been typed, but it is still on the clipboard in place of what was ",
+        "there. Observe before you type again, and clear the clipboard with android clipboard."
+    ),
+};
 
-/// What the agent should do when the text cannot be typed, found by the reason of the error.
-pub(crate) fn typing_guidance(reason: &str) -> Option<&'static str> {
-    (reason == SHIZUKU_ASCII_ONLY).then_some(concat!(
+/// The error reason for text Shizuku has no keys for.
+pub const SHIZUKU_ASCII_ONLY: AdvisedReason = AdvisedReason {
+    reason: "Shizuku text input covers printable ASCII only",
+    guidance: concat!(
         "Nothing was typed. Without DroidBridge's accessibility service, only English letters, ",
         "digits and symbols can be typed on the main screen. Ask the user to turn it on, or work ",
         "on the second screen, which takes any text."
-    ))
-}
+    ),
+};
 
 /// Whether the virtual keyboard has a key for every character: its key character map covers
 /// printable ASCII only.

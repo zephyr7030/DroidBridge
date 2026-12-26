@@ -86,7 +86,7 @@ impl McpHost for RecordingHost {
             if state.query_replies.is_empty() {
                 return Err(DomainError::new(
                     contract::ErrorCode::IoError,
-                    "companion unavailable",
+                    "artifact store unavailable",
                 ));
             }
             let (payload, bytes) = state.query_replies.remove(0);
@@ -758,9 +758,9 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             "params.arguments.input.command",
             concat!(
                 "required; takes command (string), run_as (app|shell|root), ",
-                "optional as_task (boolean), optional cwd (string), ",
-                "optional max_output_bytes (integer 1024..1048576), optional stdin (string), ",
-                "optional timeout_ms (integer 1000..3600000)"
+                "optional as_task (boolean, default false), optional cwd (string), ",
+                "optional max_output_bytes (integer 1024..1048576, default 65536), optional stdin (string), ",
+                "optional timeout_ms (integer 1000..3600000, default 30000)"
             ),
         ),
         (

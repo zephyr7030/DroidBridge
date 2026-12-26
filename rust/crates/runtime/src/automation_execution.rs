@@ -151,23 +151,16 @@ where
         .await
     }
 
-    /// The earliest persisted due every host wake projection arms (S-LIFE-003); busy Automations
-    /// are excluded until their execution settles.
-    pub async fn earliest_automation_due(&self) -> Result<Option<String>, DomainError> {
-        self.read_state(|state| earliest_due(state, &[], None))
-            .await
-    }
-
     /// The earliest armable due after one scheduler pass at `timestamp`. The already-expired dues
     /// of `blocked` Automations, whose admission failed for capacity or readiness, are disarmed
     /// until the next canonical change instead of re-arming an immediate wake (S-LIFE-003).
-    pub async fn earliest_automation_due_excluding(
+    pub async fn earliest_automation_due(
         &self,
         timestamp: &str,
         blocked: &[AutomationId],
     ) -> Result<Option<String>, DomainError> {
         let wall_now = timestamp_instant(timestamp)?;
-        self.read_state(|state| earliest_due(state, blocked, Some(wall_now)))
+        self.read_state(|state| earliest_due(state, blocked, wall_now))
             .await
     }
 
@@ -309,12 +302,15 @@ fn admit_requested(
     automation_id: &AutomationId,
     timestamp: &str,
 ) -> Result<(AutomationAdmission, bool), DomainError> {
-    let Some(index) = state.automations.iter().position(|record| {
-        &record.automation.automation_id == automation_id && record.run_requested_at.is_some()
-    }) else {
+    let requested = state
+        .automations
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, record)| &record.automation.automation_id == automation_id)
+        .find_map(|(index, record)| Some((index, record.run_requested_at.take()?)));
+    let Some((index, requested_at)) = requested else {
         return Ok((AutomationAdmission::NotDue, false));
     };
-    state.automations[index].run_requested_at = None;
     if state.automations[index].deleted_at.is_some() {
         return Ok((AutomationAdmission::NotDue, true));
     }
@@ -322,14 +318,7 @@ fn admit_requested(
         return Ok((AutomationAdmission::BusyDropped, true));
     }
     let facts = BTreeMap::from([("manual".to_owned(), ScalarValue::Boolean(true))]);
-    match create_execution(
-        state,
-        capability,
-        index,
-        timestamp.to_owned(),
-        timestamp,
-        facts,
-    ) {
+    match create_execution(state, capability, index, requested_at, timestamp, facts) {
         Ok(execution) => Ok((AutomationAdmission::Admitted(Box::new(execution)), true)),
         // The request is consumed either way; a rejected run is reported by the scheduler count.
         Err(error) if admission_rejection(&error) => {
@@ -419,16 +408,14 @@ fn fact_accepts(
 fn earliest_due(
     state: &RuntimeState,
     blocked: &[AutomationId],
-    wall_now: Option<DateTime<Utc>>,
+    wall_now: DateTime<Utc>,
 ) -> Result<Option<String>, DomainError> {
     let mut earliest = None;
     for record in &state.automations {
         let Some(due) = armable_due(record)? else {
             continue;
         };
-        if wall_now.is_some_and(|now| due <= now)
-            && blocked.contains(&record.automation.automation_id)
-        {
+        if due <= wall_now && blocked.contains(&record.automation.automation_id) {
             continue;
         }
         earliest = Some(earliest.map_or(due, |current: DateTime<Utc>| current.min(due)));

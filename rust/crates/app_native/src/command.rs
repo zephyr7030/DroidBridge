@@ -126,6 +126,7 @@ pub(crate) fn run_shizuku_cancellable(
 ) -> Result<runtime::AndroidPrimitiveResult, DomainError> {
     use std::time::Duration;
 
+    claim.checkpoint()?;
     let owned_execution = execution.clone();
     let capability_key = shizuku_capability_key(execution);
     let owned_payload = payload.to_vec();

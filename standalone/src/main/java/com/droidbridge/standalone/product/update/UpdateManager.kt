@@ -103,9 +103,6 @@ data class UpdateState(
     val downloading: Boolean
         get() = downloadPercent != null
 
-    val downloadFailed: Boolean
-        get() = downloadFailure != null
-
     /** The `ui.product.v1` Home slot input: a completed verified check found a newer release. */
     val newerVersionAvailable: Boolean
         get() = (check as? UpdateCheck.Checked)?.classification is ReleaseClassification.ProductUpdate

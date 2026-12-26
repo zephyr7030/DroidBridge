@@ -3,20 +3,17 @@ use domain::DomainError;
 use persistence::{
     CleanGuardRecord, GuardCleanCause, GuardFinalizationDisposition, GuardIdentity,
     GuardProofDirectory, GuardProofReader, GuardRecovery, GuardRecoveryPlan, LifetimeLease,
-    ProcessFacts, RuntimeLive, StateStore, classify_guard_proof, encode_guard_frame,
+    ProcFacts, ProcessFacts, RuntimeLive, StateStore, classify_guard_proof, create_guard_directory,
+    encode_guard_frame, guard_command, guard_pipe, guard_proof_capacity_available, sync_directory,
 };
 use std::{
     fs, io,
     io::Write,
-    os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
-
-const MAX_GUARD_PROOF_FILES: usize = 384;
-const MAX_GUARD_PROOF_BYTES: u64 = 1_572_864;
 
 pub(crate) struct MagiskCleanupVerification {
     _private: (),
@@ -195,22 +192,9 @@ fn run_guard_probe(
         DomainError::os(ErrorCode::IoError, "cannot sync root guard proof", &error)
     })?;
 
-    let mut pipe = [0_i32; 2];
-    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(io_error("cannot create root guard lifetime pipe"));
-    }
-    let lifetime_read = unsafe { fs::File::from_raw_fd(pipe[0]) };
-    let lifetime_write = unsafe { fs::File::from_raw_fd(pipe[1]) };
-    make_inheritable(proof.as_raw_fd())?;
-    make_inheritable(lifetime_read.as_raw_fd())?;
-    let mut command = Command::new(guard_path);
+    let (lifetime_read, lifetime_write) = guard_pipe()?;
+    let mut command = guard_command(guard_path, &proof, &lifetime_read, guard_path);
     command
-        .arg("--proof-fd")
-        .arg(proof.as_raw_fd().to_string())
-        .arg("--lifetime-fd")
-        .arg(lifetime_read.as_raw_fd().to_string())
-        .arg("--")
-        .arg(guard_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -320,134 +304,6 @@ pub(crate) fn terminate_orphaned_groups(plan: &GuardRecoveryPlan) {
             unsafe { libc::kill(-signalled, libc::SIGKILL) };
         }
     }
-}
-
-pub(crate) fn guard_proof_capacity_available(base: &Path) -> bool {
-    let root = base.join("execution-guards");
-    let boot_entries = match fs::read_dir(root) {
-        Ok(entries) => match entries.collect::<Result<Vec<_>, _>>() {
-            Ok(entries) => entries,
-            Err(_) => return false,
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-    };
-    let mut count = 0_usize;
-    let mut bytes = 0_u64;
-    for boot_entry in boot_entries {
-        let metadata = match fs::symlink_metadata(boot_entry.path()) {
-            Ok(metadata) if metadata.is_dir() => metadata,
-            _ => return false,
-        };
-        let _ = metadata;
-        let entries = match fs::read_dir(boot_entry.path())
-            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
-        {
-            Ok(entries) => entries,
-            Err(_) => return false,
-        };
-        for entry in entries {
-            let name = match entry.file_name().into_string() {
-                Ok(value) => value,
-                Err(_) => return false,
-            };
-            if !name.ends_with(".proof") {
-                continue;
-            }
-            let metadata = match fs::symlink_metadata(entry.path()) {
-                Ok(metadata) if metadata.is_file() => metadata,
-                _ => return false,
-            };
-            count = match count.checked_add(1) {
-                Some(value) => value,
-                None => return false,
-            };
-            bytes = match bytes.checked_add(metadata.len()) {
-                Some(value) => value,
-                None => return false,
-            };
-        }
-    }
-    count < MAX_GUARD_PROOF_FILES
-        && bytes
-            .checked_add(persistence::GUARD_PROOF_LIMIT_BYTES as u64)
-            .is_some_and(|value| value <= MAX_GUARD_PROOF_BYTES)
-}
-
-pub(crate) fn create_guard_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
-    let root = base.join("execution-guards");
-    for (parent, path) in [(base, root.as_path()), (root.as_path(), directory)] {
-        match fs::DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => sync_directory(parent)?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(DomainError::os(
-                    ErrorCode::IoError,
-                    "cannot create guard proof directory",
-                    &error,
-                ));
-            }
-        }
-    }
-    sync_directory(directory)
-}
-
-pub(crate) fn make_inheritable(fd: i32) -> Result<(), DomainError> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
-        Err(io_error("cannot make root guard descriptor inheritable"))
-    } else {
-        Ok(())
-    }
-}
-
-pub(crate) fn sync_directory(path: &Path) -> Result<(), DomainError> {
-    fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| {
-            DomainError::os(
-                ErrorCode::IoError,
-                "cannot sync guard proof directory",
-                &error,
-            )
-        })
-}
-
-pub(crate) struct ProcFacts;
-
-impl ProcessFacts for ProcFacts {
-    fn is_same_process(&self, pid: u32, start_ticks: u64) -> Result<bool, DomainError> {
-        let path = PathBuf::from(format!("/proc/{pid}/stat"));
-        match read_start_ticks(&path) {
-            Ok(actual) => Ok(actual == start_ticks),
-            Err(_) if !path.exists() => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn process_group_exists(&self, group: u32) -> Result<bool, DomainError> {
-        persistence::process_group_exists(group)
-    }
-}
-
-pub(crate) fn read_boot_id() -> Result<UuidV4, DomainError> {
-    let value = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read boot id", &error))?;
-    UuidV4::parse(value.trim().to_owned()).map_err(|_| io_error("boot id is invalid"))
-}
-
-pub(crate) fn read_start_ticks(path: &Path) -> Result<u64, DomainError> {
-    let stat = fs::read_to_string(path).map_err(|error| {
-        DomainError::os(ErrorCode::IoError, "cannot read process identity", &error)
-    })?;
-    let close = stat
-        .rfind(')')
-        .ok_or_else(|| io_error("process identity is invalid"))?;
-    stat.get(close + 2..)
-        .and_then(|tail| tail.split_whitespace().nth(19))
-        .and_then(|value| value.parse().ok())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| io_error("process start ticks are invalid"))
 }
 
 pub(crate) fn new_uuid() -> Result<UuidV4, DomainError> {

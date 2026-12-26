@@ -6,6 +6,7 @@ use crate::{
     PortFuture,
     activity_log::{self, ActivityLog, ActivityOutcome},
     command::new_uuid,
+    next_step::with_next_step,
 };
 use base64::{
     Engine,
@@ -495,12 +496,6 @@ pub enum McpArtifactQuery {
 }
 
 impl McpArtifactQuery {
-    /// Whether a RuntimeForward payload is an internal artifact query rather than a public
-    /// Contract request; the two envelopes share no top-level key besides `protocol_version`.
-    pub fn is_artifact_query(payload: &Value) -> bool {
-        payload.get("artifact_query").is_some()
-    }
-
     pub fn decode(payload: &Value) -> Result<Self, DomainError> {
         let invalid = || DomainError::new(ErrorCode::InvalidArgument, "artifact query is invalid");
         let envelope = payload
@@ -1070,6 +1065,12 @@ impl<H: McpHost> McpFacade<H> {
             CallStage::Unknown => ActivityOutcome::Unknown,
             CallStage::Failed | CallStage::NotSent => ActivityOutcome::Failed,
         });
+        if !is_error
+            && name != "task_control"
+            && let Some(task_id) = structured["task_id"].as_str()
+        {
+            activity.started(task_id);
+        }
         drop(activity);
         let mut meta = self.call_meta(&request_id, stage);
         if !is_error {
@@ -1647,49 +1648,6 @@ fn validate_metadata_headers(
     Ok(())
 }
 
-/// Adds what an AI client should do next to a Runtime failure that does not already say it. A
-/// client that only sees a code guesses; one told the next step takes it. Only codes with a
-/// concrete next step get one, and a message the Runtime wrote itself is never replaced.
-fn with_next_step(mut error: Value, arguments: &Map<String, Value>) -> Value {
-    let Some(object) = error.as_object_mut() else {
-        return error;
-    };
-    if object.contains_key("message") {
-        return error;
-    }
-    let code = object
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let named = object
-        .get("details")
-        .and_then(|details| details.get("reason"))
-        .and_then(Value::as_str)
-        .and_then(|reason| {
-            crate::visual::second_screen_guidance(reason)
-                .or_else(|| crate::visual::lease_guidance(reason))
-                .or_else(|| crate::visual::unread_guidance(reason))
-                .or_else(|| crate::visual::label_guidance(reason))
-                .or_else(|| crate::visual_input::typing_guidance(reason))
-                .or_else(|| crate::android::android_guidance(reason))
-                .or_else(|| (reason == crate::filesystem::NO_EXCHANGE).then_some(KEEP_OR_REPLACE))
-        })
-        .or_else(|| second_screen_step(code, arguments))
-        .or_else(|| clipboard_step(code, arguments))
-        .or_else(|| notification_step(code, arguments))
-        .or_else(|| launch_step(code, arguments))
-        .or_else(|| package_step(code, arguments))
-        .or_else(|| path_step(code, arguments))
-        .or_else(|| occupied_step(code, arguments));
-    if let Some(step) = named
-        .or_else(|| text_step(code, arguments))
-        .or_else(|| next_step(code))
-    {
-        object.insert("message".to_owned(), Value::from(step));
-    }
-    error
-}
-
 /// Focused text and keys name no node, so the observation they were chosen from is what holds them
 /// to the app the caller saw. Wake Up is the one key sent when there is no screen to observe.
 fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -> bool {
@@ -1716,185 +1674,7 @@ fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value>) -
     }
 }
 
-/// Typing fails for reasons the code alone does not name: the target is not an editor, or no editor
-/// has input focus. Focusing one is left to the caller, because nothing an unfocused input exposes
-/// tells it apart from a control that acts when tapped.
-fn text_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let input = arguments.get("input")?;
-    if arguments.get("action")?.as_str()? != "interact"
-        || input.get("operation")?.as_str()? != "text"
-    {
-        return None;
-    }
-    match (code, input.get("node_ref").is_some()) {
-        ("UNSUPPORTED", true) => Some(concat!(
-            "That node does not accept text. If it is an input's placeholder, tap it to focus ",
-            "the editor, observe again, then send text without node_ref to type into the focused ",
-            "editor."
-        )),
-        ("CAPABILITY_UNAVAILABLE", false) => Some(concat!(
-            "No editor has input focus. Observe, tap the input field, then send the text again ",
-            "without node_ref. If that still fails, call context status to check text input."
-        )),
-        _ => None,
-    }
-}
-
-/// The second screen has one backend, so a missing one is named instead of the general advice.
-fn second_screen_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let field = |name: &str| arguments.get("input")?.get(name)?.as_str();
-    let asked = match arguments.get("action").and_then(Value::as_str)? {
-        "second_screen" => true,
-        "observe" => field("screen") != Some("main"),
-        "launch" => field("operation") == Some("package") && field("screen") != Some("main"),
-        _ => false,
-    };
-    (asked && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
-        "The second screen is not available: DroidBridge's backend for it, Shizuku in the App ",
-        "edition, has to be running and authorized. Tell the user. To go on meanwhile on the ",
-        "screen in front of them, use screen=\"main\" with android launch and visual observe."
-    ))
-}
-
 const UUID_EXPECTED: &str = "expected a whole UUIDv4 as an earlier answer gave it";
-
-const KEEP_OR_REPLACE: &str = concat!(
-    "Nothing was changed. Shared storage (/sdcard) only takes new files here: create the new ",
-    "version under another name, or, when the old one is no longer needed, delete it first and ",
-    "then create it again."
-);
-
-/// A path is no reference that could have expired.
-fn path_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let input = arguments.get("input")?;
-    if code != "NOT_FOUND" {
-        return None;
-    }
-    match input.get("operation").and_then(Value::as_str) {
-        Some("mkdir") => Some(
-            "The folder it should go into does not exist. Set parents=true to create that one too.",
-        ),
-        Some("copy" | "move") => Some("Nothing exists at source."),
-        _ => (input.get("target")?.get("type")?.as_str()? == "path")
-            .then_some("Nothing exists at this path."),
-    }
-}
-
-/// Names the field that goes on where something is in the way.
-fn occupied_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let input = arguments.get("input")?;
-    let field = |name: &str| input.get(name).and_then(Value::as_str);
-    let operation = field("operation");
-    match (code, arguments.get("action")?.as_str()?, operation) {
-        ("NOT_EMPTY", "manage", Some("delete")) => Some(concat!(
-            "This folder is not empty and nothing was deleted. Set recursive=true to delete it ",
-            "with everything in it."
-        )),
-        ("NOT_EMPTY", "manage", Some("copy" | "move")) => {
-            Some("source is a folder. Set recursive=true to take everything in it along.")
-        }
-        ("ALREADY_EXISTS", "manage", Some("mkdir")) => {
-            Some("Something with this name exists already, so nothing was created.")
-        }
-        ("ALREADY_EXISTS", "manage" | "archive" | "download", _) => Some(concat!(
-            "Something exists at the destination and nothing was changed. Set overwrite=true to ",
-            "replace it, or choose another name."
-        )),
-        _ => None,
-    }
-}
-
-/// Neither a package nor an activity is a reference that could have expired.
-fn launch_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    if code != "NOT_FOUND" || arguments.get("action")?.as_str()? != "launch" {
-        return None;
-    }
-    match arguments.get("input")?.get("operation")?.as_str()? {
-        "package" => Some(concat!(
-            "No app with that package name can be opened. The main screen takes only a package ",
-            "name, not the name under the icon: find it with android package list."
-        )),
-        "component" => Some("No activity with that package_name and class_name can be opened."),
-        _ => None,
-    }
-}
-
-/// Android shows an App only some of the others, and lets it list or stop none.
-fn package_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    (code == "CAPABILITY_UNAVAILABLE" && arguments.get("action")?.as_str()? == "package").then_some(
-        concat!(
-            "Listing or stopping apps, and looking up one that Android hides from DroidBridge, needs ",
-            "Shizuku. Ask the user to start Shizuku and authorize DroidBridge in it. Without it, ",
-            "android launch with screen=\"main\" still opens an app by its package name."
-        ),
-    )
-}
-
-fn notification_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    (code == "STALE_REFERENCE" && arguments.get("action")?.as_str()? == "notification").then_some(
-        concat!(
-            "That notification is gone or has changed, as many do once they are answered. List the ",
-            "notifications again and use the new reference."
-        ),
-    )
-}
-
-/// An App in the background is shown an empty clipboard, which says nothing about what it holds.
-fn clipboard_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str> {
-    let reading = arguments.get("action")?.as_str()? == "clipboard"
-        && arguments.get("input")?.get("operation")?.as_str()? == "read";
-    (reading && code == "CAPABILITY_UNAVAILABLE").then_some(concat!(
-        "Android showed DroidBridge nothing, which it does to every app in the background: the ",
-        "clipboard may well hold text. With Shizuku running and DroidBridge authorized in it, it ",
-        "can be read. Tell the user, or ask them for the text."
-    ))
-}
-
-fn next_step(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "STALE_REFERENCE" => concat!(
-            "The screen changed after that observation, or that observation could not address the ",
-            "screen (see its interact facts). Call visual observe again and act on the new ",
-            "observation's references. If the control only hid by itself, as a player's buttons do, ",
-            "send one visual sequence instead: the tap that brings it back, then the control by label."
-        ),
-        "STALE_AUTHORITY" => concat!(
-            "The display or execution backend changed while this call was handled. Observe or ",
-            "query again, then retry with fresh values."
-        ),
-        "CAPABILITY_UNAVAILABLE" => concat!(
-            "That capability is not available right now. Call context status to see which ",
-            "capabilities are available and why."
-        ),
-        "UNSUPPORTED" => concat!(
-            "The current backend does not support this. Call context status to see what this ",
-            "device supports, or choose another action."
-        ),
-        "RUN_AS_UNAVAILABLE" => concat!(
-            "That run_as identity is not available. Call context status and use an identity it ",
-            "lists as available."
-        ),
-        "PERMISSION_DENIED" => concat!(
-            "The device refused this operation. Call context status to see which permission or ",
-            "backend it needs."
-        ),
-        "NOT_FOUND" => {
-            "The referenced item does not exist or has expired. Obtain a fresh reference first."
-        }
-        "TIMEOUT" => concat!(
-            "It did not finish in time. For a long command, set a larger timeout_ms (root allows ",
-            "up to 3600000) and run it with as_task, following the task with task_control."
-        ),
-        "RESOURCE_LIMIT" => concat!(
-            "A size or count limit was reached. Ask for less, for example fewer nodes, no image ",
-            "or a smaller file."
-        ),
-        "HOST_TRANSITION_PENDING" => {
-            "DroidBridge is switching its execution backend. Retry in a few seconds."
-        }
-        _ => return None,
-    })
-}
 
 fn collect_schema_definitions(
     value: &Value,
@@ -2485,7 +2265,21 @@ impl SchemaMismatch<'_> {
         let needed = required(shape);
         let describe = |name: &str, property: &Value| match tag_values(property).as_slice() {
             [only] => format!("{name}={only}"),
-            _ => format!("{name} ({})", self.nested_kind(property, depth)),
+            _ => match &self.resolve(property)["default"] {
+                Value::String(default) if !default.is_empty() => {
+                    format!(
+                        "{name} ({}, default {default})",
+                        self.nested_kind(property, depth)
+                    )
+                }
+                default @ (Value::Bool(_) | Value::Number(_)) => {
+                    format!(
+                        "{name} ({}, default {default})",
+                        self.nested_kind(property, depth)
+                    )
+                }
+                _ => format!("{name} ({})", self.nested_kind(property, depth)),
+            },
         };
         let mut parts = Vec::new();
         for wanted in [true, false] {
@@ -2661,79 +2455,5 @@ mod schema_tests {
                 reachable_schema_definitions(schema.as_object().unwrap(), &Map::new()).unwrap_err();
             assert_eq!(error.code, ErrorCode::InternalError);
         }
-    }
-}
-
-#[cfg(test)]
-mod next_step_tests {
-    use super::*;
-
-    #[test]
-    fn a_stale_reference_names_what_to_read_again() {
-        let message = |action: &str| {
-            let arguments = json!({"action": action, "input": {"operation": "get"}});
-            let error = with_next_step(
-                json!({"code": "STALE_REFERENCE"}),
-                arguments.as_object().unwrap(),
-            );
-            error["message"].as_str().unwrap().to_owned()
-        };
-        assert!(message("notification").contains("List the notifications again"));
-        assert!(message("interact").contains("Call visual observe again"));
-    }
-
-    #[test]
-    fn text_shizuku_cannot_type_names_what_can() {
-        let arguments =
-            json!({"action": "interact", "input": {"operation": "text", "text": "中文"}});
-        let error = with_next_step(
-            json!({"code": "UNSUPPORTED", "details": {"reason": crate::SHIZUKU_ASCII_ONLY}}),
-            arguments.as_object().unwrap(),
-        );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("accessibility service") && message.contains("second screen"));
-    }
-
-    #[test]
-    fn a_text_no_control_has_is_not_called_an_expired_reference() {
-        let arguments = json!({"action": "sequence", "input": {"steps": []}});
-        let error = with_next_step(
-            json!({"code": "NOT_FOUND",
-                "details": {"reason": "no control on the screen has exactly this text or description"}}),
-            arguments.as_object().unwrap(),
-        );
-        assert!(
-            error["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("No control has")
-        );
-    }
-
-    #[test]
-    fn an_app_that_was_not_found_is_not_called_an_expired_reference() {
-        let message = |action: &str, operation: &str| {
-            let arguments = json!({"action": action, "input": {"operation": operation}});
-            let error =
-                with_next_step(json!({"code": "NOT_FOUND"}), arguments.as_object().unwrap());
-            error["message"].as_str().unwrap().to_owned()
-        };
-        assert!(message("launch", "package").contains("android package list"));
-        assert!(message("launch", "component").contains("class_name"));
-        assert!(message("notification", "get").contains("has expired"));
-    }
-
-    #[test]
-    fn a_screen_that_could_not_be_read_is_not_called_changed() {
-        let arguments = json!({"action": "interact", "input": {"operation": "tap"}});
-        let error = with_next_step(
-            json!({
-                "code": "CAPABILITY_UNAVAILABLE",
-                "details": {"reason": crate::screen_reader_busy().reason}
-            }),
-            arguments.as_object().unwrap(),
-        );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("close that program"), "{message}");
     }
 }

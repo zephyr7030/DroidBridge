@@ -6,11 +6,11 @@
     <string name="action_continue">続行</string>
     <string name="action_download_update">アップデートをダウンロード</string>
     <string name="action_not_yet">まだ</string>
-    <string name="agent_chatgpt">ChatGPT 公式トンネル</string>
-    <string name="agent_chatgpt_body">ウェブ版 ChatGPT 向け</string>
+    <string name="agent_chatgpt">ChatGPT（dot）公式トンネル</string>
+    <string name="agent_chatgpt_body">ChatGPT クライアントと dot 向け</string>
     <string name="agent_local_mcp">ローカル MCP</string>
     <string name="agent_local_mcp_body">この端末、または接続したパソコン上のエージェント向け</string>
-    <string name="agent_other">リモート接続（Claude、Gemini、Antigravity など）</string>
+    <string name="agent_other">リモート接続（Gemini、Claude、Antigravity など）</string>
     <string name="agent_other_body">クラウドや他のデバイス上のエージェント向け</string>
     <string name="autostart_confirm_body">DroidBridge はこの設定を読み取れません。ご自身で確認してください。</string>
     <string name="autostart_confirm_title">自動起動を許可しましたか？</string>

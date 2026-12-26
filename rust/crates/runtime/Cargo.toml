@@ -33,3 +33,4 @@ uuid.workspace = true
 [dev-dependencies]
 rustix.workspace = true
 schemars.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

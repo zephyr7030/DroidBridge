@@ -78,14 +78,6 @@ pub fn decode_display(payload: &[u8]) -> Result<VisualDisplaySnapshot, DomainErr
     )
 }
 
-pub fn decode_display_value(
-    payload: serde_json::Value,
-) -> Result<VisualDisplaySnapshot, DomainError> {
-    display(
-        serde_json::from_value(payload).map_err(|_| invalid("visual display result is invalid"))?,
-    )
-}
-
 pub fn decode_accessibility_hierarchy(
     payload: &[u8],
 ) -> Result<VisualHierarchySnapshot, DomainError> {
@@ -95,27 +87,9 @@ pub fn decode_accessibility_hierarchy(
     )
 }
 
-pub fn decode_accessibility_hierarchy_value(
-    payload: serde_json::Value,
-) -> Result<VisualHierarchySnapshot, DomainError> {
-    hierarchy(
-        serde_json::from_value(payload)
-            .map_err(|_| invalid("Accessibility hierarchy result is invalid"))?,
-    )
-}
-
 pub fn decode_encoded_image(payload: &[u8]) -> Result<EncodedImageWire, DomainError> {
     let wire: EncodedImageWire =
         serde_json::from_slice(payload).map_err(|_| invalid("visual image result is invalid"))?;
-    validate_image_metadata(&wire)?;
-    Ok(wire)
-}
-
-pub fn decode_encoded_image_value(
-    payload: serde_json::Value,
-) -> Result<EncodedImageWire, DomainError> {
-    let wire: EncodedImageWire =
-        serde_json::from_value(payload).map_err(|_| invalid("visual image result is invalid"))?;
     validate_image_metadata(&wire)?;
     Ok(wire)
 }

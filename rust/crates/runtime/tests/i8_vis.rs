@@ -1707,28 +1707,36 @@ async fn i8_vis_second_screen_references_are_only_used_on_the_second_screen() {
                 runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
-                        task_id: 5
+                        openings: 1,
+                        task_id: 5,
+                        activity: None,
                     },
                     input: runtime::ScreenInput::Tap { x: 200, y: 230 }
                 },
                 runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
-                        task_id: 5
+                        openings: 1,
+                        task_id: 5,
+                        activity: None,
                     },
                     input: runtime::ScreenInput::LongPress { x: 110, y: 210 }
                 },
                 runtime::SecondScreenRequest::Input {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
-                        task_id: 5
+                        openings: 1,
+                        task_id: 5,
+                        activity: None,
                     },
                     input: runtime::ScreenInput::Key { key_code: 4, .. }
                 },
                 runtime::SecondScreenRequest::Text {
                     place: runtime::SecondScreenPlace {
                         generation: 21,
-                        task_id: 5
+                        openings: 1,
+                        task_id: 5,
+                        activity: None,
                     },
                     target: Some(_),
                     ..
@@ -1867,6 +1875,17 @@ async fn i8_vis_second_screen_input_is_refused_when_its_target_or_app_changed() 
         "operation":"key","key_code":4,"observation_id":observation_id
     }));
     let response = submit(&core, 313, key, NOW_MS + 3).await;
+    assert_eq!(response["error"]["code"], "STALE_REFERENCE", "{response}");
+    // The same app once more is another page, whose editor with input focus is not the one seen.
+    {
+        let mut state = primitive.state.lock().unwrap();
+        state.second_screen_app = "com.example.food";
+        state.second_screen_openings += 1;
+    }
+    let text = interact(serde_json::json!({
+        "operation":"text","text":"note","observation_id":observation_id
+    }));
+    let response = submit(&core, 314, text, NOW_MS + 4).await;
     assert_eq!(response["error"]["code"], "STALE_REFERENCE", "{response}");
     assert!(
         primitive
@@ -2138,10 +2157,16 @@ async fn i8_vis_an_agent_on_the_main_screen_can_be_stopped_there() {
         "node_ref": observed["result"]["nodes"][0]["node_ref"],
     });
     let steps = sequence(serde_json::json!([tap, tap, tap]));
-    let (stopped, ()) = tokio::join!(submit_as(&core, Some("a"), 523, steps, NOW_MS + 2), async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        runtime::stop_main_screen_agent(&core).unwrap();
-    });
+    // The notice names one agent, so the other one's work goes on.
+    let (stopped, spared, ()) = tokio::join!(
+        submit_as(&core, Some("a"), 523, steps.clone(), NOW_MS + 2),
+        submit(&core, 527, steps, NOW_MS + 2),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            runtime::stop_main_screen_agent(&core).unwrap();
+        }
+    );
+    assert_eq!(spared["result"]["delivered"], 3, "{spared}");
     assert_eq!(
         reason(&stopped),
         "stopped by the user on the phone",
@@ -2738,9 +2763,15 @@ async fn i8_vis_a_label_is_not_pressed_in_an_app_another_agent_opened() {
     assert_eq!(own["result"]["delivered"], 1, "{own}");
 
     let before = second_screen_inputs(&primitive);
+    let expired = submit(&core, 774, press.clone(), NOW_MS + 300_000).await;
+    assert_eq!(expired["error"]["code"], "STALE_REFERENCE", "{expired}");
     primitive.state.lock().unwrap().second_screen_openings += 1;
     let taken = submit(&core, 772, press, NOW_MS + 2).await;
     assert_eq!(taken["error"]["code"], "STALE_REFERENCE", "{taken}");
+    let read = serde_json::json!({"tool": "visual", "action": "read_list", "input": {
+        "observation_id": observed["result"]["observation_id"]}});
+    let read = submit(&core, 775, read, NOW_MS + 3).await;
+    assert_eq!(read["error"]["code"], "STALE_REFERENCE", "{read}");
 
     let unheld = sequence(serde_json::json!([{"operation": "tap", "label": "OK"}]));
     let refused = submit(&core, 773, unheld, NOW_MS + 3).await;

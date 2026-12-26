@@ -93,9 +93,6 @@ kotlin {
 
 dependencies {
     implementation(project(":ui-common"))
-    implementation(libs.navigation3.runtime)
-    implementation(libs.navigation3.ui)
-    implementation(libs.lifecycle.viewmodel.navigation3)
 
     debugImplementation(libs.compose.ui.tooling)
 

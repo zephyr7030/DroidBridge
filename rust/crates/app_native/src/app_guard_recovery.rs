@@ -1,9 +1,10 @@
-use crate::{ApkCore, quarantine_runtime, sync_directory};
+use crate::{ApkCore, quarantine_runtime};
 use chrono::{SecondsFormat, Utc};
 use contract::ErrorCode;
 use domain::DomainError;
 use persistence::{
     CleanGuardRecord, GuardFinalizationDisposition, GuardRecoveryPlan, LifetimeLease, StateStore,
+    sync_directory,
 };
 use runtime::ApkRuntimeVertical;
 use std::{fs, path::Path};

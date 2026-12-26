@@ -31,7 +31,7 @@ class ApkNativeTests(unittest.TestCase):
             header = bytearray(20)
             header[:6] = b"\x7fELF\x02\x01"
             struct.pack_into("<H", header, 18, machine)
-            for library in ("libapp_native.so", "libdroidbridge_exec_guard.so"):
+            for library in ("libapp_native.so", "libdroidbridge_exec_guard.so", "libdroidbridge_tsnet.so"):
                 result[f"lib/{abi}/{library}"] = bytes(header)
         return result
 

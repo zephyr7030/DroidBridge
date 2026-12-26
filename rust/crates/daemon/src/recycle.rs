@@ -1,11 +1,9 @@
-use crate::{
-    magisk_guard_recovery::{ProcFacts, terminate_orphaned_groups},
-    magisk_host::new_uuid,
-};
+use crate::{magisk_guard_recovery::terminate_orphaned_groups, magisk_host::new_uuid};
 use contract::UuidV4;
 use domain::DomainError;
 use persistence::{
-    GuardProofDirectory, GuardRecoveryPlan, LifetimeLease, StateStore, build_guard_recovery_plan,
+    GuardProofDirectory, GuardRecoveryPlan, LifetimeLease, ProcFacts, StateStore,
+    build_guard_recovery_plan,
 };
 use runtime::ApkCapabilityPort;
 use std::{

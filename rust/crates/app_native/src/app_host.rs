@@ -3,15 +3,14 @@ use crate::automation_wake::ApkAlarmWake;
 use crate::{
     AndroidFrameworkFilesystemDispatcher, AndroidFrameworkFilesystemPort,
     AndroidShizukuFilesystemPort, ApkCommandProcessPort, ApkCore, ApkNetworkPort, ApkVisualPort,
-    GetifaddrsInterfaces, NativeHost, ProcFacts, StartResult, guard, host_slot, io_error, new_uuid,
-    read_boot_id, read_start_ticks,
+    GetifaddrsInterfaces, NativeHost, StartResult, guard, host_slot, io_error, new_uuid,
 };
 use contract::{ErrorCode, RunAs, RuntimeHost, RuntimeReadiness, UuidV4};
 use domain::{AdmissionFence, DomainError};
 use persistence::{
     CanonicalState, FaultFileStore, FaultRecord, FaultRole, GuardProofDirectory,
-    JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
-    await_guard_recovery_plan,
+    JsonPersistencePort, LifetimeLease, ProcFacts, RuntimeArtifactPort, RuntimeLive, RuntimeOwner,
+    StateStore, await_guard_recovery_plan, read_boot_id, read_start_ticks,
 };
 use runtime::{
     AndroidNetworkDefaultEventSource, ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler,
@@ -217,6 +216,9 @@ fn activate_app_host(
     host_control.prepare()?;
     host_control.activate(&capabilities.current()?.fence)?;
     let artifacts = RuntimeArtifactPort::new(Arc::clone(&store), Arc::clone(&lease));
+    // A file that cannot be removed now only takes space until the next start tries again.
+    let _ = artifacts.remove_unlisted();
+    let own_package = crate::android::running_package()?;
     let executions = CompositeExecutionSurface::new(
         NativeFilesystemExecutionSurface::new(
             base.clone(),
@@ -249,11 +251,8 @@ fn activate_app_host(
             .with_primitives(ApkVisualPort::new(capabilities.clone())),
     )
     .with_android(
-        runtime::NativeAndroidExecutionSurface::new(
-            capabilities.clone(),
-            crate::android::running_package()?,
-        )
-        .with_primitives(crate::android::ApkAndroidPort),
+        runtime::NativeAndroidExecutionSurface::new(capabilities.clone(), own_package.clone())
+            .with_primitives(crate::android::ApkAndroidPort),
     );
     let network_event_source = Arc::new(AndroidNetworkDefaultEventSource::new(
         AndroidFrameworkFilesystemDispatcher,
@@ -266,7 +265,8 @@ fn activate_app_host(
         capabilities,
         host_control,
     )
-    .with_network_default_event_source(network_event_source);
+    .with_network_default_event_source(network_event_source)
+    .with_notification_events(runtime::NotificationEvents::new(&own_package));
     let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()

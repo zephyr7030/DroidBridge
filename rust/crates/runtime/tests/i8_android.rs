@@ -307,7 +307,23 @@ impl AndroidPrimitivePort for FixturePort {
                 cleanup_verified: true,
             });
         }
-        self.with(|state| state.inventory.push(package("com.example.new", 7, false)));
+        self.with(|state| {
+            if path.ends_with("again.apk") {
+                // The same version again, so that only its place changes.
+                for record in &mut state.inventory {
+                    if record.package_name == "com.example.new" {
+                        record.code_path.push_str(".2");
+                    }
+                }
+            } else {
+                state.inventory.push(package("com.example.new", 7, false));
+            }
+            if path.ends_with("crowded.apk") {
+                state
+                    .inventory
+                    .push(package("com.example.meanwhile", 1, false));
+            }
+        });
         Ok(())
     }
 
@@ -495,6 +511,7 @@ fn package(name: &str, version_code: u64, system: bool) -> PrivilegedPackageReco
         package_name: name.to_owned(),
         version_code,
         system,
+        code_path: format!("/data/app/{name}/base.apk"),
     }
 }
 
@@ -1311,6 +1328,10 @@ async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
             success(&installed)["package"]["package_name"],
             "com.example.new"
         );
+        assert_eq!(
+            success(&install(96, "/sdcard/Download/again.apk").await)["package"]["package_name"],
+            "com.example.new"
+        );
         let refused = install(94, "/sdcard/Download/refused.apk").await;
         assert_eq!(error_code(&refused), "INVALID_ARGUMENT", "{refused}");
         assert!(
@@ -1328,8 +1349,12 @@ async fn i8_android_an_install_tells_what_is_installed_or_why_not() {
                 .iter()
                 .filter(|(_, call)| *call == "install")
                 .count(),
-            2
+            3
         );
+        // Two apps changed, so which one this APK was is not known.
+        let crowded = install(97, "/sdcard/Download/crowded.apk").await;
+        assert_eq!(success(&crowded)["installed"], true);
+        assert!(success(&crowded)["package"].is_null(), "{crowded}");
     }
 }
 

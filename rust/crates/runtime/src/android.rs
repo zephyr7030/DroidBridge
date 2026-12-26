@@ -6,15 +6,17 @@ use crate::{
     ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure, ExecutionOutcome,
     ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemPreflightPort, HostControlPort,
     LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
-    RuntimeCore, SynchronousAdmission, UI_ENVELOPE_LIMIT_BYTES,
+    RuntimeCore, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
+    next_step::AdvisedReason,
+    public_call::PublicCall,
 };
 use contract::{
     AndroidCall, AndroidClipboardInput, AndroidClipboardResult, AndroidIntentInput,
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
     AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, ForegroundCheck,
     IntentExtraValue, IntentOperation, LaunchResult, NotificationAction, NotificationSummary,
-    PackageFact, RequestId, RuntimeHost, True, UuidV4, VisualCall, VisualSecondScreenInput,
+    PackageFact, RuntimeHost, True, UuidV4, VisualCall, VisualSecondScreenInput,
 };
 use domain::{AndroidRoute, DomainError, ExecutorRequest, PackageInspectFact};
 use std::{
@@ -103,6 +105,8 @@ pub struct PrivilegedPackageRecord {
     pub package_name: String,
     pub version_code: u64,
     pub system: bool,
+    /// Where its APK is; every installation gets a new place, of the same version too.
+    pub code_path: String,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -462,37 +466,19 @@ where
         &'a self,
         execution: AdmittedExecution,
     ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
-        let claim = match self.claims.claim(execution.execution_id.clone()) {
-            Ok(claim) => claim,
-            Err(error) => {
-                return Box::pin(async move {
-                    Err(ExecutionFailure {
-                        error,
-                        cleanup_verified: true,
-                    })
-                });
-            }
-        };
         let capabilities = self.capabilities.clone();
         let primitives = self.primitives.clone();
         let own_package = Arc::clone(&self.own_package);
         let notifications = Arc::clone(&self.notifications);
-        let claims = self.claims.clone();
-        Box::pin(async move {
-            let result = execute_android(
+        self.claims.run(execution, |execution, claim| async move {
+            execute_android(
                 &capabilities,
                 &own_package,
                 &primitives,
                 &notifications,
                 &execution,
                 &claim,
-            );
-            let cleanup_verified = match &result {
-                Ok(completion) => completion.cleanup_verified,
-                Err(failure) => failure.cleanup_verified,
-            };
-            claims.finish(&claim, cleanup_verified);
-            result
+            )
         })
     }
 
@@ -504,14 +490,10 @@ where
     }
 }
 
-pub async fn handle_android_public<P, A, E, C, H>(
+pub(crate) async fn handle_android_public<P, A, E, C, H>(
     core: &RuntimeCore<P, A, E, C, H>,
-    request_id: RequestId,
-    agent: Option<String>,
-    payload_sha256: String,
+    request: PublicCall,
     call: AndroidCall,
-    timestamp: String,
-    now_ms: u64,
 ) -> Result<serde_json::Value, crate::ToolFailure>
 where
     P: PersistencePort + 'static,
@@ -530,15 +512,11 @@ where
             if crate::visual::works_on_second_screen(core, &capability, screen)? {
                 return crate::handle_visual_public(
                     core,
-                    request_id,
-                    agent,
-                    payload_sha256,
+                    request,
                     VisualCall::SecondScreen(VisualSecondScreenInput::Open {
                         package_name,
                         borrow: false,
                     }),
-                    timestamp,
-                    now_ms,
                 )
                 .await;
             }
@@ -560,29 +538,15 @@ where
         }
         _ => None,
     };
-    let execution_id = new_uuid()?;
-    let route = android_route(&call, host);
-    core.run_synchronous(
-        SynchronousAdmission {
-            request_id,
-            payload_sha256,
-            execution_id,
-            operation: format!("android.{}", android_action(&call)),
-            route: ExecutorRequest::Android(route),
-            payload: ExecutionPayload::AndroidCall(AndroidExecutionEnvelope {
-                call,
-                admitted_at: timestamp.clone(),
-                admitted_at_ms: now_ms,
-                privileged_inspect,
-            }),
-            settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
-            now_ms,
-        },
-        timestamp,
-        now_ms,
-    )
-    .await
-    .map_err(crate::ToolFailure::Settled)
+    let operation = format!("android.{}", android_action(&call));
+    let route = ExecutorRequest::Android(android_route(&call, host));
+    let payload = ExecutionPayload::AndroidCall(AndroidExecutionEnvelope {
+        call,
+        admitted_at: request.timestamp.clone(),
+        admitted_at_ms: request.now_ms,
+        privileged_inspect,
+    });
+    request.run(core, operation, route, payload).await
 }
 
 /// Revalidates R-ANDROID-002/006/007/008/009 bounds before any executor is resolved.
@@ -740,7 +704,7 @@ fn validate_uri(value: &str) -> Result<(), DomainError> {
 }
 
 /// Parses one S-SHIZUKU-006/S-MAGISK-005 package-shell inventory. Only exact
-/// `package:<name> versionCode:<u64>` records are identity evidence.
+/// `package:<path>=<name> versionCode:<u64>` records are identity evidence.
 pub fn parse_package_inventory(
     stdout: &[u8],
     system: bool,
@@ -756,7 +720,8 @@ pub fn parse_package_inventory(
     let mut records = Vec::new();
     for line in text.split('\n').filter(|line| !line.is_empty()) {
         let rest = line.strip_prefix("package:").ok_or_else(malformed)?;
-        let (name, version) = rest.split_once(" versionCode:").ok_or_else(malformed)?;
+        let (place, version) = rest.rsplit_once(" versionCode:").ok_or_else(malformed)?;
+        let (code_path, name) = place.rsplit_once('=').ok_or_else(malformed)?;
         if name.contains(' ')
             || version.is_empty()
             || !version.bytes().all(|byte| byte.is_ascii_digit())
@@ -768,6 +733,7 @@ pub fn parse_package_inventory(
             package_name: name.to_owned(),
             version_code: version.parse().map_err(|_| malformed())?,
             system,
+            code_path: code_path.to_owned(),
         });
     }
     canonical_inventory(records)
@@ -1140,13 +1106,14 @@ fn execute_package<P: AndroidPrimitivePort>(
             let before = primitives.package_inventory(execution, true, claim)?;
             claim.checkpoint().map_err(verified_failure)?;
             primitives.install(execution, path, claim)?;
-            // What it installed is read back, since the installer does not name it. Not knowing it
-            // does not undo the installation.
-            let changed = primitives
+            // What it installed is read back, since the installer does not name it. Not knowing it,
+            // as when another app changed meanwhile, does not undo the installation.
+            let mut changed = primitives
                 .package_inventory(execution, true, claim)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|record| !before.contains(record));
+                .filter(|record| !before.contains(record));
+            let changed = changed.next().filter(|_| changed.next().is_none());
             let names = primitives
                 .launcher_names(execution, claim)
                 .unwrap_or_default();
@@ -1790,6 +1757,7 @@ struct PackageRecordWire {
     package_name: String,
     version_code: u64,
     system: bool,
+    code_path: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -2102,6 +2070,7 @@ pub fn bridge_shizuku_package_inventory<D: AndroidExecutionDispatch + ?Sized>(
             package_name: record.package_name,
             version_code: record.version_code,
             system: record.system,
+            code_path: record.code_path,
         })
         .collect())
 }
@@ -2141,13 +2110,16 @@ pub fn bridge_notification_post<D: AndroidExecutionDispatch + ?Sized>(
 /// The App refuses only when the user does not let it notify.
 pub fn name_missing_notification_permission(error: DomainError) -> DomainError {
     if error.code == ErrorCode::PermissionDenied {
-        DomainError::new(error.code, NOTIFICATIONS_NOT_ALLOWED)
+        DomainError::new(error.code, NOTIFICATIONS_NOT_ALLOWED.reason)
     } else {
         error
     }
 }
 
-pub(crate) const NOTIFICATIONS_NOT_ALLOWED: &str = "notifications of DroidBridge are not allowed";
+const NOTIFICATIONS_NOT_ALLOWED: AdvisedReason = AdvisedReason {
+    reason: "notifications of DroidBridge are not allowed",
+    guidance: "The user does not let DroidBridge show notifications, so nothing was shown. Tell them here instead, or ask them to allow DroidBridge's notifications in Android settings.",
+};
 
 /// Hands an APK to Android's installer through a pipe: the system may open neither a file in shared
 /// storage nor one passed on to it. `$1` is the path.
@@ -2160,7 +2132,7 @@ pub const APK_INSTALL_TIMEOUT_MS: u64 = 120_000;
 pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), DomainError> {
     match exit_code {
         Some(0) if output.lines().any(|line| line.trim() == "Success") => Ok(()),
-        Some(44) => Err(DomainError::new(ErrorCode::NotFound, NO_APK)),
+        Some(44) => Err(DomainError::new(ErrorCode::NotFound, NO_APK.reason)),
         Some(45) => Err(DomainError::new(
             ErrorCode::PermissionDenied,
             "this APK cannot be read",
@@ -2172,31 +2144,23 @@ pub fn install_outcome(exit_code: Option<i32>, output: &str) -> Result<(), Domai
                 DomainError::new(ErrorCode::ExecutionFailed, "Android's installer failed"),
                 |reason| DomainError {
                     peer_reason: Some(reason.to_owned()),
-                    ..DomainError::invalid(APK_REFUSED)
+                    ..DomainError::invalid(APK_REFUSED.reason)
                 },
             )),
     }
 }
 
-const NO_APK: &str = "no file at this path on the phone";
-const APK_REFUSED: &str = "Android refused to install this APK";
+const NO_APK: AdvisedReason = AdvisedReason {
+    reason: "no file at this path on the phone",
+    guidance: "No file is at this path on the phone. Give the absolute path of the APK, for example the one filesystem download returned.",
+};
+const APK_REFUSED: AdvisedReason = AdvisedReason {
+    reason: "Android refused to install this APK",
+    guidance: "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is not a complete APK. INSTALL_FAILED_MISSING_SPLIT: it is one part of an app that comes in several files.",
+};
 
-/// What the agent should do about a refused change to the phone's apps or notifications, found by
-/// the reason its error carries.
-pub(crate) fn android_guidance(reason: &str) -> Option<&'static str> {
-    Some(match reason {
-        NO_APK => {
-            "No file is at this path on the phone. Give the absolute path of the APK, for example the one filesystem download returned."
-        }
-        APK_REFUSED => {
-            "Android refused this APK and nothing was changed; peer_reason is its own reason. INSTALL_FAILED_VERSION_DOWNGRADE: a newer version is installed. INSTALL_FAILED_UPDATE_INCOMPATIBLE: the installed app has another signature and would have to be removed with its data first; ask the user. INSTALL_PARSE_FAILED: the file is not a complete APK. INSTALL_FAILED_MISSING_SPLIT: it is one part of an app that comes in several files."
-        }
-        NOTIFICATIONS_NOT_ALLOWED => {
-            "The user does not let DroidBridge show notifications, so nothing was shown. Tell them here instead, or ask them to allow DroidBridge's notifications in Android settings."
-        }
-        _ => return None,
-    })
-}
+/// Every reason of this module that comes with advice.
+pub(crate) const ADVISED: &[AdvisedReason] = &[NO_APK, APK_REFUSED, NOTIFICATIONS_NOT_ALLOWED];
 
 pub fn bridge_shizuku_install<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,

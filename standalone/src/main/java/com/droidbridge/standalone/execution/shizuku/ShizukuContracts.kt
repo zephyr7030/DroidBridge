@@ -315,21 +315,22 @@ internal data class ShizukuPackageFact(
     val packageName: String,
     val versionCode: BigInteger,
     val system: Boolean,
+    val codePath: String,
 )
 
 internal object ShizukuPackageParser {
-    private val record = Regex("package:([^ ]+) versionCode:([0-9]+)")
+    private val record = Regex("package:(.+)=([^ =]+) versionCode:([0-9]+)")
 
     fun parse(lines: List<String>, system: Boolean): List<ShizukuPackageFact> {
         val facts = linkedMapOf<String, ShizukuPackageFact>()
         lines.filter(String::isNotBlank).forEach { line ->
             val match = record.matchEntire(line) ?: throw IllegalArgumentException("malformed package record")
-            val name = match.groupValues[1]
+            val (codePath, name, code) = match.destructured
             require(name.isNotEmpty() && name.toByteArray(Charsets.UTF_8).size <= 255 && '\u0000' !in name)
-            val version = match.groupValues[2].toBigIntegerOrNull()
+            val version = code.toBigIntegerOrNull()
                 ?.takeIf { it <= MAX_U64 }
                 ?: throw IllegalArgumentException("invalid package version")
-            val fact = ShizukuPackageFact(name, version, system)
+            val fact = ShizukuPackageFact(name, version, system, codePath)
             val previous = facts.putIfAbsent(name, fact)
             require(previous == null || previous == fact) { "conflicting duplicate package record" }
         }

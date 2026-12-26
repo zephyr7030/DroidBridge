@@ -79,7 +79,6 @@ class I12_UpdateManagerTest {
 
         manager.download()
         assertFalse(manager.state.value.downloading)
-        assertTrue(manager.state.value.downloadFailed)
         assertEquals("verify_apk", manager.state.value.downloadFailure?.stage)
         assertEquals("REJECTED", manager.state.value.downloadFailure?.code)
         assertNull(manager.state.value.downloads)

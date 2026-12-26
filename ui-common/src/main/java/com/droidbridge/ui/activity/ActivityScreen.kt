@@ -114,7 +114,7 @@ fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
                 RouteContent.Content -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
                     if (state.failed) item { GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("activity", retry = null) } }
                     itemsIndexed(entries.orEmpty()) { index, entry ->
-                        EntryRow(entry, Modifier.inGroup(index, entries.orEmpty().size))
+                        ActivityRow(entry, Modifier.inGroup(index, entries.orEmpty().size))
                     }
                 }
             }
@@ -143,23 +143,27 @@ fun ActivityRoute(viewModel: ActivityViewModel, back: () -> Unit) {
 }
 
 @Composable
-private fun EntryRow(entry: ActivityEntry, modifier: Modifier) {
+internal fun ActivityRow(entry: ActivityEntry, modifier: Modifier) {
+    // How the work ended is told by the Task it started, not by the call that started it.
+    val started = entry.taskId != null && entry.outcome == ActivityOutcome.Completed
+    val outcome = if (started) R.string.activity_task_started else outcomeLabel(entry.outcome)
     GroupItem(
         modifier = modifier,
         headlineContent = { Text(taskName(entry.tool, entry.action)) },
         supportingContent = {
             Column {
-                Text("${entry.agent ?: stringResource(R.string.home_mcp)} · ${stringResource(outcomeLabel(entry.outcome))}")
+                Text("${entry.agent ?: stringResource(R.string.home_mcp)} · ${stringResource(outcome)}")
                 Text(instant(Instant.ofEpochMilli(entry.atEpochMs).toString()))
             }
         },
         leadingContent = {
             RowIcon(
-                outcomeIcon(entry.outcome),
-                when (entry.outcome) {
-                    ActivityOutcome.Completed -> RowTone.Accent
-                    ActivityOutcome.Failed -> RowTone.Error
-                    ActivityOutcome.Unknown -> RowTone.Neutral
+                if (started) R.drawable.ic_status_schedule else outcomeIcon(entry.outcome),
+                when {
+                    started -> RowTone.Neutral
+                    entry.outcome == ActivityOutcome.Completed -> RowTone.Accent
+                    entry.outcome == ActivityOutcome.Failed -> RowTone.Error
+                    else -> RowTone.Neutral
                 },
             )
         },

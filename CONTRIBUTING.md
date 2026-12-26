@@ -70,6 +70,6 @@ cargo ndk -t arm64-v8a --platform 33 clippy --locked -p runtime -- -D warnings
 - Keep changes focused, and match the style of the surrounding code.
 - Add or update tests with behavior changes. Device-only behavior belongs in `standalone/src/androidTest`.
 - Never commit secrets, API keys, tunnel IDs, keystores or device dumps.
-- User-visible strings go in both `values/strings.xml` and `values-zh-rCN/strings.xml`.
+- User-visible strings go in `values/strings.xml`, `values-zh-rCN/strings.xml` and `values-ja/strings.xml`.
 
 By contributing you agree that your contribution is licensed under the Apache License 2.0.

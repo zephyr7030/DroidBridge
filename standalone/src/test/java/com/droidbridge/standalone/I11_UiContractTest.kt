@@ -10,7 +10,6 @@ import com.droidbridge.ui.client.CapabilityRowState
 import com.droidbridge.ui.client.RuntimeReadiness
 import com.droidbridge.ui.client.RuntimeSnapshot
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class I11_UiContractTest {

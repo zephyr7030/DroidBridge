@@ -70,6 +70,24 @@ class I9_AutomationRepositoryTest {
         assertEquals("RUNTIME_UNAVAILABLE", (lost as PublicResult.Failure).error.code)
     }
 
+    @Test
+    fun aFailedStepIsCountedWithinTheStepsAroundIt() = runBlocking {
+        fun run(path: String) = """{"task_id":"t","state":"failed","triggered_at":"2026-12-26T00:00:00.000Z",
+            "failed_step":{"path":"$path","call":"command.run","error_code":"TIMEOUT"}}"""
+        val repository = AutomationRepository(
+            submit = {
+                success(
+                    """{"automation":{},"run_waiting":true,
+                    "history":[${run("children[1].then.children[2]")},${run("children[0]")},${run("")}]}""",
+                )
+            },
+        )
+        val detail = (repository.get("a") as PublicResult.Success).value
+        assertEquals(listOf("2.3", "1", null), detail.history.map { it.failedStep?.number })
+        assertEquals("command" to "run", detail.history.first().failedStep?.run { tool to action })
+        assertEquals(true, detail.runWaiting)
+    }
+
     private fun JsonObject.input(): JsonObject =
         getValue("payload").jsonObject.getValue("input").jsonObject
 

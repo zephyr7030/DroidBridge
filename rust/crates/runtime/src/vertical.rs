@@ -66,7 +66,6 @@ pub struct ApkRuntimeVertical {
     host: RuntimeHost,
     registrations: Arc<Mutex<BTreeMap<String, Registration>>>,
     condition: Arc<Mutex<(RuntimeReadiness, Option<String>)>>,
-    app_execution_surface: Arc<Mutex<CapabilityState>>,
     /// Seeded from the environment; a host that can read the Settings name only later sets it.
     device_name: Arc<Mutex<String>>,
     release: crate::release::ReleaseWatch,
@@ -114,22 +113,7 @@ impl ApkRuntimeVertical {
             host,
             registrations: Arc::new(Mutex::new(registrations)),
             condition: Arc::new(Mutex::new((RuntimeReadiness::Ready, None))),
-            app_execution_surface: Arc::new(Mutex::new(if host == RuntimeHost::ApkRuntime {
-                CapabilityState::Available
-            } else {
-                CapabilityState::Unavailable
-            })),
         })
-    }
-
-    pub fn set_app_execution_surface(&self, state: CapabilityState) -> Result<(), DomainError> {
-        *self.app_execution_surface.lock().map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "App execution-surface lock failed",
-            )
-        })? = state;
-        Ok(())
     }
 
     pub fn set_unavailable(&self, reason: &str) -> Result<(), DomainError> {
@@ -289,7 +273,6 @@ impl ApkRuntimeVertical {
             runtime_instance_id,
             registrations: Arc::clone(&self.registrations),
             condition: Arc::clone(&self.condition),
-            app_execution_surface: Arc::clone(&self.app_execution_surface),
         }
     }
 
@@ -308,12 +291,7 @@ impl ApkRuntimeVertical {
                 sdk_int: self.environment.sdk_int,
                 host: self.host,
                 readiness,
-                app_execution_surface: *self.app_execution_surface.lock().map_err(|_| {
-                    DomainError::new(
-                        ErrorCode::InternalError,
-                        "App execution-surface lock failed",
-                    )
-                })?,
+                app_execution_surface: app_execution_surface(self.host),
             },
         )?;
         let runtime = RuntimeStatus {
@@ -445,7 +423,6 @@ pub struct ApkCapabilityPort {
     runtime_instance_id: UuidV4,
     registrations: Arc<Mutex<BTreeMap<String, Registration>>>,
     condition: Arc<Mutex<(RuntimeReadiness, Option<String>)>>,
-    app_execution_surface: Arc<Mutex<CapabilityState>>,
 }
 
 impl ApkCapabilityPort {
@@ -497,16 +474,7 @@ impl crate::CapabilityPort for ApkCapabilityPort {
                 DomainError::new(ErrorCode::InternalError, "Runtime condition lock failed")
             })?
             .0;
-        // The Android framework provider is the authenticated APK surface itself, so
-        // this host's framework fact is exactly that surface's reachability: always
-        // present when the APK Runtime is host, and present on the Magisk host only
-        // while an authenticated companion is connected (S-AUTH-003).
-        let app_execution_surface = *self.app_execution_surface.lock().map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "App execution-surface lock failed",
-            )
-        })?;
+        let app_execution_surface = app_execution_surface(self.host);
         Ok(crate::CapabilitySnapshot {
             grants: grant_facts(&values)?,
             context: CapabilityContext {
@@ -550,6 +518,15 @@ impl crate::CapabilityPort for ApkCapabilityPort {
                 runtime_instance_id: self.runtime_instance_id.clone(),
             },
         })
+    }
+}
+
+/// Whether executions can run as the App itself: only the App edition hosts them.
+fn app_execution_surface(host: RuntimeHost) -> CapabilityState {
+    if host == RuntimeHost::ApkRuntime {
+        CapabilityState::Available
+    } else {
+        CapabilityState::Unavailable
     }
 }
 
@@ -649,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn i7_g05_companion_fact_withdrawal_does_not_touch_magisk_facts() {
+    fn i7_g05_withdrawing_a_shizuku_fact_does_not_touch_magisk_facts() {
         let runtime =
             ApkRuntimeVertical::new_for_host(environment(), RuntimeHost::MagiskBackend).unwrap();
         let available = Availability {
@@ -664,14 +641,14 @@ mod tests {
             .unwrap();
 
         runtime
-            .withdraw_capabilities(&["shizuku.shell"], "COMPANION_UNAVAILABLE")
+            .withdraw_capabilities(&["shizuku.shell"], "SHIZUKU_UNAVAILABLE")
             .unwrap();
 
         let grants = runtime.grants().unwrap();
         assert_eq!(grants.shizuku_shell.state, CapabilityState::Unavailable);
         assert_eq!(
             grants.shizuku_shell.reason.as_deref(),
-            Some("COMPANION_UNAVAILABLE")
+            Some("SHIZUKU_UNAVAILABLE")
         );
         assert_eq!(grants.magisk_root.state, CapabilityState::Available);
     }

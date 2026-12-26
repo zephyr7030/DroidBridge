@@ -218,7 +218,7 @@ pub trait ExecutionPort: Send + Sync {
         Ok(false)
     }
     /// The user stopped the agent on the main screen: a sequence delivers no further step there.
-    fn stop_main_screen(&self) {}
+    fn stop_main_screen(&self, _caller: &str) {}
 }
 
 #[derive(Clone, Default)]

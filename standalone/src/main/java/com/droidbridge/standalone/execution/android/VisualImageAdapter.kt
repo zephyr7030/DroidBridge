@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
-import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -252,17 +251,6 @@ private fun ParcelFileDescriptor.imageDecoderSource(): ImageDecoder.Source =
             )
         },
     )
-
-private fun java.io.InputStream.readExact(size: Int): ByteArray {
-    val output = ByteArray(size)
-    var offset = 0
-    while (offset < size) {
-        val read = read(output, offset, size - offset)
-        if (read < 0) throw AndroidExecutionException("IO_ERROR")
-        offset += read
-    }
-    return output
-}
 
 internal fun visualRotationDegrees(rotation: Int): Int = when (rotation) {
     Surface.ROTATION_0 -> 0

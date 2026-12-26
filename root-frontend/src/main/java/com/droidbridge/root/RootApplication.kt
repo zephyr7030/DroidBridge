@@ -4,11 +4,10 @@ import android.app.Application
 import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.secondscreen.MainScreenWindows
 import com.droidbridge.ui.diagnostics.DiagnosticsExporter
-import com.droidbridge.ui.product.about.LicenseEntry
+import com.droidbridge.ui.product.ProductGraph
 import com.droidbridge.ui.product.about.ProductInfo
-import com.droidbridge.ui.product.automation.AutomationRepository
+import com.droidbridge.ui.product.automation.PlanRunAs
 import com.droidbridge.ui.product.settings.AppSettings
-import com.droidbridge.ui.product.tasks.TaskRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,9 +26,9 @@ class RootApplication : Application() {
 }
 
 /** The one process-wide object set of the frontend; the daemon behind [connection] owns all state. */
-class AppGraph(application: Application) {
+class AppGraph(application: Application) : ProductGraph(application) {
     val settings = AppSettings(application)
-    val connection = DaemonConnection(
+    override val connection = DaemonConnection(
         packageName = application.packageName,
         socketName = "droidbridge.${application.packageName}.u0.v1",
     )
@@ -38,25 +37,13 @@ class AppGraph(application: Application) {
     )
     val mainScreenNotice =
         MainScreenNotice(application, MainScreenStopReceiver::class.java, mainScreenWindows)
-    val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
-    val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
 
-    val versionName: String =
-        application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
+    override val repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO)
 
-    /** Packaged release provenance for Licenses, excluding build-only tools. */
-    val licenses: List<LicenseEntry> by lazy {
-        application.assets.open(ProductInfo.INVENTORY_ASSET).bufferedReader().use { reader ->
-            ProductInfo.licenses(reader.readText())
-        }
-    }
+    /** The daemon runs commands only as root. */
+    override val runAs = listOf(PlanRunAs.Root)
 
-    /** The exact packaged third-party notices text for the About dialog. */
-    val thirdPartyNotices: String by lazy {
-        application.assets.open(ProductInfo.NOTICES_ASSET).bufferedReader().use { it.readText() }
-    }
-
-    val diagnosticsExporter: DiagnosticsExporter by lazy {
+    override val diagnosticsExporter: DiagnosticsExporter by lazy {
         val packageInfo = application.packageManager.getPackageInfo(application.packageName, 0)
         DiagnosticsExporter(
             client = connection,

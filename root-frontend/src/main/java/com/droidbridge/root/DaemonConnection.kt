@@ -49,11 +49,7 @@ import kotlinx.serialization.json.put
 
 /** What the daemon reports about itself on the `status` operation. */
 data class DaemonStatus(
-    val versionName: String,
     val versionCode: Long,
-    val started: Boolean,
-    /** The error code that keeps the Runtime from starting, while it is not started. */
-    val startFailure: String?,
     /** It is about to give way to a newer module version, without a restart of the phone. */
     val updating: Boolean,
 )
@@ -315,10 +311,7 @@ class DaemonConnection(
 
     private fun daemonStatus(value: JsonObject): DaemonStatus? = runCatching {
         DaemonStatus(
-            versionName = value.text("version_name")!!,
             versionCode = value.text("version_code")!!.toLong(),
-            started = value.text("started") == "true",
-            startFailure = (value["start_failure"] as? JsonObject)?.text("code"),
             updating = value.text("updating") == "true",
         )
     }.getOrNull()

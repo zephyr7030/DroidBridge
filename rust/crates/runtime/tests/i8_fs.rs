@@ -606,6 +606,14 @@ impl FilesystemPrimitivePort for FixturePrimitivePort {
         fs::create_dir(path).map_err(fixture_fs_error)
     }
 
+    fn remove_directory(
+        &self,
+        _execution: &AdmittedExecution,
+        path: &Path,
+    ) -> Result<(), domain::DomainError> {
+        fs::remove_dir(path).map_err(fixture_fs_error)
+    }
+
     fn unlink(
         &self,
         _execution: &AdmittedExecution,
@@ -1095,6 +1103,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-success"),
+            None,
         )
         .await
         .unwrap();
@@ -1123,6 +1132,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-failure"),
+            None,
         )
         .await;
     worker.join().unwrap();
@@ -1152,6 +1162,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-replace"),
+            None,
         )
         .await
         .unwrap();
@@ -1179,6 +1190,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 5_000,
             },
             &fixture.root.join("tmp-unsupported"),
+            None,
         )
         .await;
     assert_eq!(
@@ -1200,6 +1212,7 @@ async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_
                 timeout_ms: 1_000,
             },
             &fixture.root.join("tmp-redirect"),
+            None,
         )
         .await;
     redirect_worker.join().unwrap();
@@ -1769,6 +1782,7 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             ArchiveFormat::Zip,
             false,
             &fixture.root.join("tmp-create"),
+            None,
         )
         .unwrap();
     let FilesystemArchiveTaskResult::Create {
@@ -1789,6 +1803,26 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     );
+
+    // A folder made for the archive is not part of what it holds, and goes when it is not written.
+    let archive_inside = |name: &str| {
+        kernel.archive_create(
+            vec![fixture.target("source")],
+            fixture.target(name),
+            ArchiveFormat::Zip,
+            false,
+            &fixture.root.join("tmp-inside"),
+            None,
+        )
+    };
+    let FilesystemArchiveTaskResult::Create {
+        entries_archived, ..
+    } = archive_inside("source/out/inside.zip").unwrap()
+    else {
+        panic!("archive create returned the wrong result branch")
+    };
+    assert_eq!(entries_archived, 2);
+    fs::remove_dir_all(fixture.root.join("source/out")).unwrap();
 
     let listed = kernel
         .archive_list(FilesystemArchiveInput::List {
@@ -1812,6 +1846,7 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
             fixture.target("output"),
             false,
             &fixture.root.join("tmp-extract"),
+            None,
         )
         .unwrap();
     let FilesystemArchiveTaskResult::Extract {
@@ -2133,6 +2168,7 @@ fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination
         ArchiveFormat::Zip,
         false,
         &create_temp,
+        None,
     );
     assert_eq!(
         failed_create.unwrap_err().code,
@@ -2157,6 +2193,7 @@ fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination
         fixture.target("destination"),
         true,
         &extract_temp,
+        None,
     );
     assert_eq!(
         failed_extract.unwrap_err().code,
@@ -2401,7 +2438,7 @@ fn i8_fs_g04_bridge_port_verifies_what_the_authenticated_surface_returned() {
 
     let (port, _) = bridge_port(vec![Err(domain::DomainError::new(
         contract::ErrorCode::StaleAuthority,
-        "companion fence is stale",
+        "fence is stale",
     ))]);
     assert_eq!(
         port.inspect(&execution, inspect_input(target.clone()), &claim)
@@ -2520,7 +2557,7 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
 
     let completion = surface.claim_and_start(execution).await.unwrap();
     let ExecutionOutcome::SynchronousCompleted { result, .. } = completion.outcome else {
-        panic!("companion content read did not complete synchronously")
+        panic!("content read did not complete synchronously")
     };
     let result: contract::FilesystemReadResult = serde_json::from_value(result).unwrap();
     assert_eq!(result.data.as_deref(), Some("cde"));

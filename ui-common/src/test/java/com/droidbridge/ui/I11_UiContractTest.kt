@@ -44,7 +44,6 @@ class I11_UiContractTest {
             "MCP_LISTENER_FAILED" to R.string.reason_mcp_listener_failed,
             "PROTOCOL_MISMATCH" to R.string.reason_protocol_mismatch,
             "STORE_UNAVAILABLE" to R.string.reason_store_unavailable,
-            "COMPANION_UNAVAILABLE" to R.string.reason_companion_unavailable,
             "FGS_START_REJECTED" to R.string.reason_fgs_start_rejected,
             "USER_CONSENT_REQUIRED" to R.string.reason_user_consent_required,
             "CLEANUP_UNVERIFIED" to R.string.reason_cleanup_unverified,

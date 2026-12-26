@@ -3,7 +3,6 @@ package com.droidbridge.ui
 import com.droidbridge.ui.product.mcp.TunnelRuntimeState
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsError
-import com.droidbridge.ui.product.mcp.CHATGPT_DEVELOPER_SETTINGS_URL
 import com.droidbridge.ui.product.mcp.CHATGPT_PLUGINS_URL
 import com.droidbridge.ui.product.mcp.OPENAI_API_KEYS_URL
 import com.droidbridge.ui.product.mcp.OPENAI_TUNNELS_URL
@@ -61,7 +60,6 @@ class I13_TunnelProjectionTest {
     fun setup_links_use_the_official_https_surfaces() {
         assertEquals("https://platform.openai.com/settings/organization/tunnels", OPENAI_TUNNELS_URL)
         assertEquals("https://platform.openai.com/api-keys", OPENAI_API_KEYS_URL)
-        assertEquals("https://chatgpt.com/settings/security", CHATGPT_DEVELOPER_SETTINGS_URL)
         assertEquals("https://chatgpt.com/plugins", CHATGPT_PLUGINS_URL)
     }
 

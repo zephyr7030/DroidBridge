@@ -31,7 +31,6 @@ data class McpSettingsView(
     val listener: McpListenerState,
     val reason: String?,
     val endpoint: String,
-    val protocolVersion: String,
     /** When an agent last called with the token, since the listener started; null before that. */
     val lastCallEpochMs: Long? = null,
 )
@@ -58,7 +57,6 @@ object McpSettingsReplies {
             listener = listener,
             reason = if (listener == McpListenerState.Failed) value.string("reason") else null,
             endpoint = value.string("endpoint"),
-            protocolVersion = value.string("protocol_version"),
             lastCallEpochMs = lastCall,
         )
     }.getOrNull()

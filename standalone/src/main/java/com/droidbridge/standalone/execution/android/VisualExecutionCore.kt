@@ -94,10 +94,6 @@ internal class ProjectionSessionSlot<S> {
     }
 
     @Synchronized
-    fun current(candidateGeneration: Long): S? =
-        session.takeIf { candidateGeneration == generation }
-
-    @Synchronized
     fun current(): S? = session
 
     @Synchronized

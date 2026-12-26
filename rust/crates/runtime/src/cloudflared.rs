@@ -1,5 +1,6 @@
 //! Runs the unmodified official `cloudflared` for a tunnel the user made in Cloudflare's dashboard.
-//! Only its documented surface is used: the token, the readiness endpoint and the text of its errors.
+//! Used of it: the token, the text of its errors, and its local endpoints for readiness and for the
+//! routes that Cloudflare gave it.
 
 use base64::Engine;
 use serde::Deserialize;
@@ -7,7 +8,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -18,6 +19,13 @@ const EDGE_HOSTS: [&str; 2] = ["region1.v2.argotunnel.com", "region2.v2.argotunn
 const EDGE_PORT: u16 = 7844;
 const EDGE_ADDRESSES_PER_HOST: usize = 2;
 const READY_TIMEOUT: Duration = Duration::from_millis(300);
+/// How often its readiness is asked, as Cloudflare's own Kubernetes guide does.
+const READY_POLL: Duration = Duration::from_secs(10);
+/// Longer than it needs to connect. One that is without a connection for so long is started again,
+/// because it keeps the addresses it was given even when they lead nowhere any more, such as the
+/// stand-ins a VPN app made up for them before it was restarted.
+const OUTAGE: Duration = Duration::from_secs(30);
+const MAX_ANSWER_BYTES: u64 = 1_024 * 1_024;
 const MAX_DETAIL_CHARS: usize = 300;
 
 /// Prepares the command that starts the program, as whoever the host wants it to run as.
@@ -38,6 +46,8 @@ struct Shared {
     /// How long it ran, once it has ended.
     ended: Option<Duration>,
     error: Option<String>,
+    /// What it told last of where Cloudflare sends each address.
+    routes: Option<Vec<Route>>,
 }
 
 /// One running `cloudflared`, which ends with this handle or with the process that owns it.
@@ -64,6 +74,13 @@ impl CloudflaredHandle {
         thread::Builder::new()
             .name("droidbridge-cloudflared".to_owned())
             .spawn(move || {
+                let outages = Arc::downgrade(&watched);
+                thread::spawn(move || {
+                    end_on_outage(&outages, READY_POLL, OUTAGE, || {
+                        // Without a network a new start would find no addresses either.
+                        is_ready(metrics) || edge_addresses().is_err()
+                    });
+                });
                 if let Err(error) = run(&command, &own_token, metrics, &watched) {
                     lock(&watched).error = Some(error.to_string());
                 }
@@ -81,6 +98,15 @@ impl CloudflaredHandle {
             metrics,
             shared,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reporting_at(metrics: SocketAddr) -> Self {
+        Self {
+            token: String::new(),
+            metrics,
+            shared: Arc::default(),
+        }
     }
 
     pub fn token(&self) -> &str {
@@ -106,6 +132,25 @@ impl CloudflaredHandle {
             }
             None => CloudflaredState::Connecting,
         }
+    }
+
+    /// Whether Cloudflare sends `host` to `port` of this phone, as the program told last; None until
+    /// it has told once.
+    pub fn leads_to(&self, host: &str, port: u16) -> Option<bool> {
+        let read = || {
+            let answer = ask(self.metrics, "/config").ok()?;
+            let (_, body) = answer.split_once("\r\n\r\n")?;
+            Some(serde_json::from_str::<Routes>(body).ok()?.config.ingress)
+        };
+        let read = read();
+        let mut shared = lock(&self.shared);
+        if read.is_some() {
+            shared.routes = read;
+        }
+        shared
+            .routes
+            .as_ref()
+            .map(|routes| serves(routes, host, port))
     }
 }
 
@@ -167,6 +212,35 @@ fn run(
     Ok(())
 }
 
+/// Ends the program once `is_fine` has denied it for `outage`; whoever started it starts it again.
+fn end_on_outage(
+    shared: &Weak<Mutex<Shared>>,
+    poll: Duration,
+    outage: Duration,
+    is_fine: impl Fn() -> bool,
+) {
+    let mut fine_at = Instant::now();
+    loop {
+        thread::sleep(poll);
+        let fine = is_fine();
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let mut shared = lock(&shared);
+        if shared.stopping || shared.ended.is_some() {
+            return;
+        }
+        if fine {
+            fine_at = Instant::now();
+        } else if fine_at.elapsed() >= outage
+            && let Some(child) = &mut shared.child
+        {
+            let _ = child.kill();
+            return;
+        }
+    }
+}
+
 fn edge_addresses() -> io::Result<Vec<SocketAddr>> {
     let found = EDGE_HOSTS
         .iter()
@@ -199,20 +273,125 @@ fn reported_error(line: &str) -> Option<String> {
 
 /// Whether at least one connection to Cloudflare is up, as its readiness endpoint reports it.
 fn is_ready(metrics: SocketAddr) -> bool {
-    let answer = || -> io::Result<String> {
-        let mut stream = TcpStream::connect_timeout(&metrics, READY_TIMEOUT)?;
-        stream.set_read_timeout(Some(READY_TIMEOUT))?;
-        stream.write_all(b"GET /ready HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
-        let mut answer = String::new();
-        stream.take(4096).read_to_string(&mut answer)?;
-        Ok(answer)
-    };
-    answer().is_ok_and(|answer| {
+    ask(metrics, "/ready").is_ok_and(|answer| {
         answer
             .split_whitespace()
             .nth(1)
             .is_some_and(|status| status == "200")
     })
+}
+
+fn ask(metrics: SocketAddr, path: &str) -> io::Result<String> {
+    let mut stream = TcpStream::connect_timeout(&metrics, READY_TIMEOUT)?;
+    stream.set_read_timeout(Some(READY_TIMEOUT))?;
+    // In one piece: a formatted write would send it in several.
+    let request = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
+    let mut answer = String::new();
+    stream.take(MAX_ANSWER_BYTES).read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+#[derive(Deserialize)]
+struct Routes {
+    config: RouteConfig,
+}
+
+#[derive(Deserialize)]
+struct RouteConfig {
+    #[serde(default)]
+    ingress: Vec<Route>,
+}
+
+#[derive(Deserialize)]
+struct Route {
+    #[serde(default)]
+    hostname: String,
+    /// Set on a route for some addresses of the host only.
+    #[serde(default)]
+    path: Option<serde_json::Value>,
+    service: String,
+}
+
+/// What a client asks for between adding the connector and using it.
+const SERVED_PATHS: [&str; 6] = [
+    "/mcp",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-authorization-server",
+    "/oauth/register",
+    "/oauth/authorize",
+    "/oauth/token",
+];
+
+/// The first route that takes the host and a path decides, as it does in cloudflared.
+fn serves(routes: &[Route], host: &str, port: u16) -> bool {
+    SERVED_PATHS
+        .iter()
+        .all(|path| serves_path(routes, host, path, port))
+}
+
+fn serves_path(routes: &[Route], host: &str, path: &str, port: u16) -> bool {
+    let takes = |route: &&Route| {
+        let on_path = match route.path.as_ref().and_then(serde_json::Value::as_str) {
+            None => true,
+            Some(pattern) => takes_path(pattern, path),
+        };
+        let name = route.hostname.as_str();
+        on_path
+            && (matches!(name, "" | "*")
+                || name.eq_ignore_ascii_case(host)
+                || name.strip_prefix('*').is_some_and(|domain| {
+                    host.to_ascii_lowercase()
+                        .ends_with(&domain.to_ascii_lowercase())
+                }))
+    };
+    routes.iter().find(takes).is_some_and(|route| {
+        let service = route.service.trim_end_matches('/');
+        ["127.0.0.1", "localhost"]
+            .iter()
+            .any(|own| service == format!("http://{own}:{port}"))
+    })
+}
+
+/// Whether `pattern`, a regular expression that may match anywhere, takes `path`. Only plain text with
+/// anchors, escapes and `.*` at an end is understood; a route with anything else is passed over.
+fn takes_path(pattern: &str, path: &str) -> bool {
+    let (pattern, from_start) = match pattern.strip_prefix('^') {
+        Some(rest) => (rest, true),
+        None => (pattern, false),
+    };
+    let (pattern, to_end) = match pattern.strip_suffix('$') {
+        Some(rest) if !rest.ends_with('\\') => (rest, true),
+        _ => (pattern, false),
+    };
+    let (pattern, from_start) = match pattern.strip_prefix(".*") {
+        Some(rest) => (rest, false),
+        None => (pattern, from_start),
+    };
+    let (pattern, to_end) = match pattern.strip_suffix(".*") {
+        Some(rest) if !rest.ends_with('\\') => (rest, false),
+        _ => (pattern, to_end),
+    };
+    let mut text = String::new();
+    let mut characters = pattern.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => match characters.next() {
+                Some(escaped) if escaped.is_ascii_punctuation() => text.push(escaped),
+                _ => return false,
+            },
+            // One in a file name stands for itself far more often than for any character.
+            '.' => text.push('.'),
+            _ if "^$*+?()[]{}|".contains(character) => return false,
+            _ => text.push(character),
+        }
+    }
+    match (from_start, to_end) {
+        (true, true) => path == text,
+        (true, false) => path.starts_with(&text),
+        (false, true) => path.ends_with(&text),
+        (false, false) => path.contains(&text),
+    }
 }
 
 #[derive(Deserialize)]
@@ -241,12 +420,17 @@ pub fn tunnel_token(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_ready, reported_error, tunnel_token};
+    use super::{
+        Routes, Shared, end_on_outage, is_ready, lock, reported_error, serves, tunnel_token,
+    };
     use base64::Engine;
     use std::{
         io::{Read, Write},
         net::TcpListener,
+        process::Command,
+        sync::{Arc, Mutex},
         thread,
+        time::Duration,
     };
 
     #[test]
@@ -287,6 +471,53 @@ mod tests {
     }
 
     #[test]
+    fn a_host_is_served_only_when_its_route_leads_to_the_port_of_this_phone() {
+        let serves = |ingress: &str| {
+            let answer = format!(r#"{{"version":3,"config":{{"ingress":[{ingress}]}}}}"#);
+            let routes: Routes = serde_json::from_str(&answer).unwrap();
+            serves(&routes.config.ingress, "phone.example.com", 8766)
+        };
+        let route = |host: &str, service: &str| {
+            format!(r#"{{"hostname":"{host}","path":null,"service":"{service}"}}"#)
+        };
+        let rest = route("", "http_status:404");
+        assert!(serves(&route("phone.example.com", "http://127.0.0.1:8766")));
+        assert!(serves(&route("*.example.com", "http://localhost:8766/")));
+        assert!(serves(&route("", "http://127.0.0.1:8766")));
+        assert!(!serves(&route(
+            "phone.example.com",
+            "http://127.0.0.1:18766"
+        )));
+        assert!(!serves(&route(
+            "phone.example.com",
+            "https://127.0.0.1:8766"
+        )));
+        let other = route("pad.example.com", "http://127.0.0.1:8766");
+        assert!(!serves(&format!("{other},{rest}")));
+        assert!(!serves(&rest));
+        assert!(!serves(""));
+        let part =
+            r#"{"hostname":"phone.example.com","path":"blog","service":"http://127.0.0.1:80"}"#;
+        let own = route("phone.example.com", "http://127.0.0.1:8766");
+        assert!(serves(&format!("{part},{own}")));
+        let on_path = |path: &str, service: &str| {
+            format!(r#"{{"hostname":"phone.example.com","path":"{path}","service":"{service}"}}"#)
+        };
+        // A route for the endpoint alone comes first, whatever the rest of the host does.
+        for path in ["^/mcp$", "mcp", "/mcp.*", "^\\\\/mcp"] {
+            let away = on_path(path, "http://127.0.0.1:80");
+            assert!(!serves(&format!("{away},{own}")), "{path}");
+        }
+        for path in ["", ".*", "^/", "^/.*$"] {
+            let whole = on_path(path, "http://127.0.0.1:8766");
+            assert!(serves(&format!("{whole},{rest}")), "{path}");
+        }
+        // Approving an agent needs more than the endpoint.
+        let endpoint = on_path("^/mcp$", "http://127.0.0.1:8766");
+        assert!(!serves(&format!("{endpoint},{rest}")));
+    }
+
+    #[test]
     fn is_connected_only_while_the_readiness_endpoint_says_so() {
         for (status, ready) in [("200 OK", true), ("503 Service Unavailable", false)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -300,5 +531,44 @@ mod tests {
             server.join().unwrap();
             assert!(!is_ready(address));
         }
+    }
+
+    /// Stands in for the program in the test below.
+    #[test]
+    #[ignore = "started as a process of its own"]
+    fn runs_until_it_is_ended() {
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_program_without_a_connection_is_ended_and_one_with_it_is_left_alone() {
+        let ends = |fine: bool| {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "runs_until_it_is_ended"])
+                .spawn()
+                .unwrap();
+            let shared = Arc::new(Mutex::new(Shared {
+                child: Some(child),
+                ..Shared::default()
+            }));
+            let watched = Arc::downgrade(&shared);
+            let watch = thread::spawn(move || {
+                let poll = Duration::from_millis(20);
+                end_on_outage(&watched, poll, Duration::from_millis(200), || fine);
+            });
+            thread::sleep(Duration::from_millis(1_000));
+            let ended = watch.is_finished();
+            lock(&shared).stopping = true;
+            watch.join().unwrap();
+            let mut child = lock(&shared).child.take().unwrap();
+            if !ended {
+                assert!(child.try_wait().unwrap().is_none());
+                child.kill().unwrap();
+            }
+            assert!(!child.wait().unwrap().success());
+            ended
+        };
+        assert!(ends(false));
+        assert!(!ends(true));
     }
 }

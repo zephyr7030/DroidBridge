@@ -298,11 +298,7 @@ fn automation() -> Automation {
 
 #[tokio::test]
 async fn i3_g01_fake_backed_core_exposes_stable_ports_and_interpreter() {
-    let (core, _, artifacts, _, _, _) = make_core();
-    assert_eq!(
-        core.capability_projection().unwrap().command_app.state,
-        CapabilityState::Available
-    );
+    let (_, _, artifacts, _, _, _) = make_core();
     let metadata = artifacts.publish(b"bounded").unwrap();
     assert_eq!(artifacts.open(&metadata.artifact_ref).unwrap(), b"bounded");
     assert_eq!(metadata.sha256.len(), 64);
@@ -676,7 +672,8 @@ async fn i3_g02_concurrent_synchronous_duplicate_waits_for_the_original_executio
                 .await
         })
     };
-    tokio::task::yield_now().await;
+    // Longer than any of the clocks that are read in between resolves.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(executions.starts.load(Ordering::SeqCst), 1);
     executions.release.add_permits(2);
 
@@ -693,6 +690,15 @@ async fn i3_g02_concurrent_synchronous_duplicate_waits_for_the_original_executio
     assert_eq!(first, serde_json::json!({"deleted": true}));
     assert_eq!(duplicate, first);
     assert_eq!(executions.starts.load(Ordering::SeqCst), 1);
+    // It is remembered for a day from its end, not from when it was asked for.
+    let settled = persistence.snapshot();
+    let expires = settled.dedup.entries()[0].expires_at_ms.unwrap();
+    assert!(expires >= 2_050 + domain::REQUEST_RETENTION_MS, "{expires}");
+    let ended_at = settled.synchronous_executions[0].ended_at.clone().unwrap();
+    assert!(
+        ended_at.as_str() >= "2026-09-06T00:00:02.050Z",
+        "{ended_at}"
+    );
 }
 
 #[tokio::test]
@@ -786,7 +792,6 @@ async fn i3_g04_old_instance_synchronous_mutation_is_interrupted_and_never_repla
         1
     );
     let recovered = persistence.snapshot();
-    assert_eq!(recovered.non_terminal_count(), 0);
     assert_eq!(recovered.reserved_bytes, 0);
     assert_eq!(
         recovered.synchronous_executions[0].state,
@@ -1118,7 +1123,7 @@ async fn i3_g06_shared_ingress_preserves_protocol_operations_and_task_controls()
     assert_eq!(response["error"]["retryable"], true);
     assert_eq!(
         response["error"]["details"]["reason"],
-        "Runtime host transition is pending"
+        "Runtime maintenance is in progress"
     );
 }
 

@@ -101,7 +101,7 @@ Open **Agent connection** in the app and choose by the agent you use:
 | Your agent | Choose | You need |
 |---|---|---|
 | Gemini, Claude, Muse, Antigravity, or Claude Code and Codex away from the phone | [Remote connection](#remote-connection) | A free Tailscale account, or your own domain |
-| ChatGPT on the web | [ChatGPT official tunnel](#chatgpt-official-tunnel) | A plan with developer mode (Plus or higher) and an OpenAI API key |
+| ChatGPT clients and dot | [ChatGPT (dot) official tunnel](#chatgpt-dot-official-tunnel) | A Plus plan or higher and an OpenAI API key |
 | An agent on the same phone, or on a computer connected to it by USB | [Local MCP](#local-mcp) | Nothing else |
 
 ### Remote connection
@@ -155,7 +155,7 @@ Then add that address to your agent:
 
 Approved agents are listed on the same page, where you can rename or revoke them.
 
-### ChatGPT official tunnel
+### ChatGPT (dot) official tunnel
 
 The phone asks OpenAI for work, so no port is opened and no public address is needed.
 
@@ -163,9 +163,9 @@ The phone asks OpenAI for work, so no port is opened and no public address is ne
 <summary><b>Set it up</b></summary>
 
 1. On the [OpenAI platform](https://platform.openai.com/settings/organization/tunnels), create a Secure MCP Tunnel and an [API key](https://platform.openai.com/api-keys) that may use it.
-2. In the app, open **ChatGPT official tunnel**, enter the Tunnel ID and the key, and turn it on.
-3. In a computer browser, turn on **Developer mode** in [ChatGPT security settings](https://chatgpt.com/settings/security). It is still rolling out to Plus accounts.
-4. On [ChatGPT plugins](https://chatgpt.com/plugins), choose **Add → Create MCP app**, select your tunnel and set Authentication to **None**.
+2. In the app, open **ChatGPT (dot) official tunnel**, enter the Tunnel ID and the key, and turn it on.
+3. In a computer browser, open [ChatGPT plugins](https://chatgpt.com/plugins) and choose **Add → Add custom MCP server**. Select your tunnel under **Connection**, set Authentication to **No authentication**, create it as a plugin and install it.
+4. In a new conversation, type `@` and choose the plugin.
 
 </details>
 
@@ -207,7 +207,7 @@ Have an agent create one once, and the phone keeps running it, with no agent, co
 
 - **When it runs:** at a set time, every so often (1 minute to 30 days), by a calendar rule, when an app shows a notification, when the network changes or DroidBridge starts, or only when you run it.
 - **What it can do:** open apps and web addresses, tap and type, send you a notification, manage and download files, run commands and check the network, with conditions, repeats and waits.
-- **You can see it:** each run appears in the task list on the home page, where you can open or cancel it. A failed run names the step and the cause.
+- **You can see it:** each run appears in the recent activity on the home page, where you can open or cancel it. A failed run names the step and the cause.
 
 In the root edition, automations need no app. They carry on after a reboot and wake the system when a run is due.
 
@@ -259,7 +259,7 @@ Every tool says whether it only reads or can change something. Clients such as C
 
 ## Good to know
 
-- The second screen pauses while the phone's screen is off, and DroidBridge never turns the screen on by itself. Unused for 3 minutes, the second screen closes.
+- The second screen pauses while the phone's screen is off, and DroidBridge never turns the screen on by itself. Unused for 2 minutes, the second screen closes.
 - An agent cannot take an app you are using. It can borrow one that is open in the background, and gives it back afterwards.
 - System settings and payment pages hide floating windows, including ours. This is Android's protection, and DroidBridge does not work around it.
 - Shizuku may have to be started again after a reboot.

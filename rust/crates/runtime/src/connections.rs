@@ -16,6 +16,8 @@ use std::{
 };
 
 const LISTENER_FAILED: &str = "MCP_LISTENER_FAILED";
+/// Turned off, although the setting that says so could not be written.
+const SETTING_NOT_SAVED: &str = "SETTING_NOT_SAVED";
 const RUNTIME_UNAVAILABLE: &str = "RUNTIME_UNAVAILABLE";
 const TUNNEL_RUNTIME_FAILED: &str = "TUNNEL_RUNTIME_FAILED";
 const CREDENTIALS_UNAVAILABLE: &str = "CREDENTIALS_UNAVAILABLE";
@@ -304,7 +306,8 @@ impl<H: McpHost + Clone + 'static> State<H> {
     /// Why an enabled connection is not served, when that is worth telling.
     fn withheld_reason(&self, connection: AgentConnection) -> Option<&'static str> {
         match self.service[connection as usize] {
-            Service::Served(_) | Service::Off(_) => None,
+            Service::Served(_) => None,
+            Service::Off(_) => Some(SETTING_NOT_SAVED),
             Service::Withheld(reason) => reason,
         }
     }

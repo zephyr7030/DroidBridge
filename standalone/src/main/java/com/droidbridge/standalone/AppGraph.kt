@@ -1,46 +1,35 @@
 package com.droidbridge.standalone
 
-import com.droidbridge.standalone.runtimehost.DroidBridgeNotificationListenerService
-import android.content.ComponentName
 import android.app.Application
+import android.content.ComponentName
 import com.droidbridge.standalone.client.DroidBridgeClient
-import com.droidbridge.ui.product.about.LicenseEntry
-import com.droidbridge.ui.product.about.ProductInfo
-import com.droidbridge.ui.product.tasks.TaskRepository
 import com.droidbridge.standalone.product.release.ReleaseConfig
 import com.droidbridge.standalone.product.update.UpdateManager
+import com.droidbridge.standalone.runtimehost.DroidBridgeNotificationListenerService
+import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.diagnostics.DiagnosticsExporter
+import com.droidbridge.ui.product.ProductGraph
+import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
-import java.io.File
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import com.droidbridge.ui.product.automation.AutomationRepository
 import com.droidbridge.ui.product.settings.AppSettings
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-class AppGraph(application: Application) {
+class AppGraph(application: Application) : ProductGraph(application) {
     val settings = AppSettings(application)
     val client = DroidBridgeClient(application)
-    val automations = AutomationRepository(submit = { envelope -> client.submit(envelope) })
-    val tasks = TaskRepository(submit = { envelope -> client.submit(envelope) })
+    override val connection: RuntimeConnection get() = client
+    override val repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO)
 
     /** The App-owned canonical base whose S-SEC-005 fault files the default process reads directly. */
     val canonicalBase = File(application.createDeviceProtectedStorageContext().filesDir, "droidbridge")
 
     /** The S-UPD-001 update cache root that `Delete downloaded updates` removes. */
-    val updateCache = File(application.cacheDir, "updates")
-
-    /** Packaged release provenance for S-UI-017 Licenses, excluding build-only tools. */
-    val licenses: List<LicenseEntry> by lazy {
-        application.assets.open(ProductInfo.INVENTORY_ASSET).bufferedReader().use { reader ->
-            ProductInfo.licenses(reader.readText())
-        }
-    }
-
-    val apkVersionName: String =
-        application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
+    override val updateCache = File(application.cacheDir, "updates")
 
     /** Work that outlives the page that started it. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -61,7 +50,7 @@ class AppGraph(application: Application) {
     )
 
     /** The default-process S-SEC-005 export path shared by Diagnostics and MaintenanceRecovery. */
-    val diagnosticsExporter: DiagnosticsExporter by lazy {
+    override val diagnosticsExporter: DiagnosticsExporter by lazy {
         val packageInfo = application.packageManager.getPackageInfo(application.packageName, 0)
         DiagnosticsExporter(
             client = client,
@@ -80,9 +69,4 @@ class AppGraph(application: Application) {
     /** The listener component whose notification-access page the setup guide opens. */
     val notificationListener: ComponentName =
         ComponentName(application, DroidBridgeNotificationListenerService::class.java)
-
-    /** The exact packaged third-party notices text for the About dialog. */
-    val thirdPartyNotices: String by lazy {
-        application.assets.open(ProductInfo.NOTICES_ASSET).bufferedReader().use { it.readText() }
-    }
 }

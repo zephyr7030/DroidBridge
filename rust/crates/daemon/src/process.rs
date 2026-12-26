@@ -5,7 +5,6 @@
 use crate::{
     ModuleIdentity, ModuleObservation,
     frontend::{self, Handler, error_payload},
-    magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{HostSubmitter, MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
     unix_transport::connect_abstract,
@@ -14,8 +13,8 @@ use crate::{
 use contract::{ErrorCode, RuntimeHost, UuidV4};
 use domain::DomainError;
 use persistence::{
-    CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
-    StagedIdentity, StagedModule, StateStore,
+    CanonicalState, FaultFileStore, MaintenanceBlocker, ProcFacts, RuntimeOwner,
+    RuntimeResetIntent, StagedIdentity, StagedModule, StateStore, read_boot_id,
 };
 use runtime::{AgentConnections, ConnectionsConfig};
 use serde_json::{Value, json};
@@ -36,8 +35,6 @@ use std::{
 const TICK: Duration = Duration::from_secs(1);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
-/// How long a staged module version stays unchanged before its installer is taken to be done.
-const STAGED_QUIET: Duration = Duration::from_secs(3);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// How long a cleared stranded execution waits for an instance that still holds the live lock.
@@ -198,7 +195,9 @@ impl Daemon {
             return false;
         };
         match seen {
-            Some((known, since)) if *known == identity => since.elapsed() >= STAGED_QUIET,
+            Some((known, since)) if *known == identity => {
+                since.elapsed() >= persistence::STAGED_QUIET
+            }
             _ => {
                 *seen = Some((identity, Instant::now()));
                 false

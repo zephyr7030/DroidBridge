@@ -1,5 +1,7 @@
 package com.droidbridge.ui.settings
 
+import com.droidbridge.secondscreen.SecondScreenStart
+import android.widget.Toast
 import androidx.compose.ui.semantics.semantics
 import com.droidbridge.ui.common.TabTopBar
 import com.droidbridge.ui.mcp.agentConnectionLabel
@@ -168,6 +170,7 @@ fun SettingsRoute(
                     "settings:theme",
                     stringResource(themeLabel(theme)),
                 ) { choosingTheme = true }
+                SecondScreenStartItem()
             }
             group(R.string.settings_group_app) {
                 Link(
@@ -217,6 +220,25 @@ fun SettingsRoute(
             onSelect = setTheme,
             onDismiss = { choosingTheme = false },
         )
+    }
+}
+
+@Composable
+private fun SecondScreenStartItem() {
+    val context = LocalContext.current
+    val start = remember { SecondScreenStart(context.filesDir) }
+    var collapsed by remember { mutableStateOf(start.collapsed) }
+    val notSaved = stringResource(R.string.remote_error_io)
+    Toggle(
+        R.string.settings_second_screen_collapsed,
+        R.string.settings_second_screen_collapsed_summary,
+        R.drawable.ic_picture_in_picture,
+        "settings:second_screen_collapsed",
+        collapsed,
+        enabled = true,
+    ) {
+        if (!start.set(it)) Toast.makeText(context, notSaved, Toast.LENGTH_SHORT).show()
+        collapsed = start.collapsed
     }
 }
 

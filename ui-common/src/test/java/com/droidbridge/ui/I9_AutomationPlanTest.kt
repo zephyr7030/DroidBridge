@@ -187,5 +187,13 @@ class I9_AutomationPlanTest {
         assertEquals("https://example.com", address("example.com"))
         assertEquals("https://localhost:8080/x", address(" localhost:8080/x"))
         assertEquals("tel:10086", address("tel:10086"))
+
+        val stored = AutomationPlans.encode(
+            AutomationPlan("name", true, PlanTrigger.Manual, listOf(PlanStep.OpenUrl("tel:1"))),
+            zone, java.time.LocalDate.of(2026, 9, 22),
+        ).toString()
+        // The editor would turn this one into a web address.
+        val other = Json.parseToJsonElement(stored.replace("tel:1", "custom:order/42")).jsonObject
+        assertEquals(null, AutomationPlans.decode(other, zone))
     }
 }

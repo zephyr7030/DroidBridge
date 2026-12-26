@@ -246,24 +246,24 @@ class I6_GatesTest {
             ),
         )
         assertThrows(IllegalArgumentException::class.java) {
-            ShizukuPackageParser.parse(listOf("package:com.example versionCode:not-a-number"), false)
+            ShizukuPackageParser.parse(listOf("package:/a/base.apk=com.example versionCode:not-a-number"), false)
         }
         assertEquals(
             listOf("com.alpha" to 7L, "com.example" to 42L),
             ShizukuPackageParser.parse(
-                listOf("package:com.example versionCode:42", "package:com.alpha versionCode:7"),
+                listOf("package:/a/x==/base.apk=com.example versionCode:42", "package:/b/base.apk=com.alpha versionCode:7"),
                 false,
             ).map { it.packageName to it.versionCode.toLong() },
         )
         assertEquals(
             "18446744073709551615",
             ShizukuPackageParser.parse(
-                listOf("package:com.max versionCode:18446744073709551615"),
+                listOf("package:/c/base.apk=com.max versionCode:18446744073709551615"),
                 false,
             ).single().versionCode.toString(),
         )
         assertEquals(
-            listOf("cmd", "package", "list", "packages", "-3", "--show-versioncode", "--user", "0"),
+            listOf("cmd", "package", "list", "packages", "-3", "-f", "--show-versioncode", "--user", "0"),
             ShizukuGuardedPlanCodec.decode(
                 "package_list_third_party",
                 "{}".toByteArray(),

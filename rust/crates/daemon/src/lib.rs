@@ -1,6 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use contract::{CapabilityState, ErrorCode, UuidV4};
+use contract::{CapabilityState, ErrorCode};
 use domain::DomainError;
 use serde::{Deserialize, Serialize};
 
@@ -125,200 +125,6 @@ pub fn helper_family_facts(
 }
 /// The bound on one IPC frame; a frontend reply carries at most one bounded public result.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
-pub const PACKAGE_PRIMITIVE_TIMEOUT_MS: u64 = 15_000;
-pub const PACKAGE_PRIMITIVE_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum MagiskPrimitiveFamily {
-    Process,
-    Filesystem,
-    NetworkCapture,
-    NetworkInjection,
-    VisualCapture,
-    Package,
-    PrivilegedAndroid,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MagiskExecutorFence {
-    pub runtime_epoch: UuidV4,
-    pub host_generation: u64,
-    pub runtime_instance_id: UuidV4,
-    pub source_generation: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MagiskExecutorHandle {
-    fence: MagiskExecutorFence,
-    helper_generation: Option<u64>,
-}
-
-impl MagiskExecutorHandle {
-    pub fn new(
-        fence: MagiskExecutorFence,
-        helper_generation: Option<u64>,
-    ) -> Result<Self, DomainError> {
-        if fence.host_generation == 0
-            || fence.source_generation == 0
-            || helper_generation == Some(0)
-        {
-            return Err(DomainError::invalid(
-                "invalid Magisk executor generation fence",
-            ));
-        }
-        Ok(Self {
-            fence,
-            helper_generation,
-        })
-    }
-
-    pub fn authorize(
-        &self,
-        expected: &MagiskExecutorFence,
-        family: MagiskPrimitiveFamily,
-    ) -> Result<(), DomainError> {
-        if &self.fence != expected {
-            return Err(DomainError::new(
-                ErrorCode::StaleAuthority,
-                "Magisk primitive fence is stale",
-            ));
-        }
-        if family == MagiskPrimitiveFamily::PrivilegedAndroid && self.helper_generation.is_none() {
-            return Err(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "Magisk framework helper is unavailable",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn without_helper(&self) -> Self {
-        Self {
-            fence: self.fence.clone(),
-            helper_generation: None,
-        }
-    }
-
-    pub fn fence(&self) -> &MagiskExecutorFence {
-        &self.fence
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PackageListKind {
-    ThirdParty,
-    System,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PrimitiveProcessPlan {
-    program: &'static str,
-    arguments: Vec<String>,
-    family: MagiskPrimitiveFamily,
-    fixed_timeout_ms: Option<u64>,
-    fixed_output_bytes: Option<usize>,
-}
-
-impl PrimitiveProcessPlan {
-    pub fn root_shell(command: String) -> Result<Self, DomainError> {
-        if command.is_empty() || command.contains('\0') {
-            return Err(DomainError::invalid("invalid root command"));
-        }
-        Ok(Self {
-            program: "/system/bin/sh",
-            arguments: vec!["-c".to_owned(), command],
-            family: MagiskPrimitiveFamily::Process,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        })
-    }
-
-    pub fn screen_capture() -> Self {
-        Self {
-            program: "/system/bin/screencap",
-            arguments: Vec::new(),
-            family: MagiskPrimitiveFamily::VisualCapture,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        }
-    }
-
-    pub fn package_list(kind: PackageListKind) -> Self {
-        let selector = match kind {
-            PackageListKind::ThirdParty => "-3",
-            PackageListKind::System => "-s",
-        };
-        Self {
-            program: "/system/bin/cmd",
-            arguments: [
-                "package",
-                "list",
-                "packages",
-                selector,
-                "--show-versioncode",
-                "--user",
-                "0",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            family: MagiskPrimitiveFamily::Package,
-            fixed_timeout_ms: Some(PACKAGE_PRIMITIVE_TIMEOUT_MS),
-            fixed_output_bytes: Some(PACKAGE_PRIMITIVE_OUTPUT_BYTES),
-        }
-    }
-
-    pub fn package_force_stop(package_name: String) -> Result<Self, DomainError> {
-        if !valid_package_name(&package_name) {
-            return Err(DomainError::invalid("invalid package name"));
-        }
-        Ok(Self {
-            program: "/system/bin/am",
-            arguments: vec![
-                "force-stop".to_owned(),
-                "--user".to_owned(),
-                "0".to_owned(),
-                package_name,
-            ],
-            family: MagiskPrimitiveFamily::Package,
-            fixed_timeout_ms: Some(PACKAGE_PRIMITIVE_TIMEOUT_MS),
-            fixed_output_bytes: Some(PACKAGE_PRIMITIVE_OUTPUT_BYTES),
-        })
-    }
-
-    pub const fn program(&self) -> &'static str {
-        self.program
-    }
-
-    pub fn arguments(&self) -> &[String] {
-        &self.arguments
-    }
-
-    pub const fn family(&self) -> MagiskPrimitiveFamily {
-        self.family
-    }
-
-    pub const fn fixed_timeout_ms(&self) -> Option<u64> {
-        self.fixed_timeout_ms
-    }
-
-    pub const fn fixed_output_bytes(&self) -> Option<usize> {
-        self.fixed_output_bytes
-    }
-}
-
-fn valid_package_name(value: &str) -> bool {
-    if value.is_empty() || value.len() > 255 || !value.contains('.') {
-        return false;
-    }
-    value.split('.').all(|segment| {
-        let mut characters = segment.chars();
-        characters
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
-    })
-}
 
 /// The fixed identity of one module build: its Magisk module id, the frontend package it installs
 /// and the abstract socket that frontend serves.
@@ -441,7 +247,6 @@ pub struct HelperHello {
 pub struct HelperRegistry {
     sdk_int: u32,
     expected_generation: u64,
-    generation: Option<u64>,
 }
 
 impl HelperRegistry {
@@ -458,7 +263,6 @@ impl HelperRegistry {
         Ok(Self {
             sdk_int,
             expected_generation,
-            generation: None,
         })
     }
 
@@ -468,7 +272,7 @@ impl HelperRegistry {
             .join(format!("droidbridge-framework-api{}.jar", self.sdk_int))
     }
 
-    pub fn accept_hello(&mut self, peer_uid: u32, hello: HelperHello) -> Result<(), DomainError> {
+    pub fn accept_hello(&self, peer_uid: u32, hello: HelperHello) -> Result<(), DomainError> {
         if peer_uid != 0
             || hello.protocol_version != PROTOCOL_VERSION
             || hello.sdk_int != self.sdk_int
@@ -479,28 +283,8 @@ impl HelperRegistry {
                 "framework helper authentication failed",
             ));
         }
-        self.generation = Some(hello.helper_generation);
         Ok(())
     }
-
-    pub const fn framework_state(&self) -> CapabilityState {
-        if self.generation.is_some() {
-            CapabilityState::Available
-        } else {
-            CapabilityState::Unavailable
-        }
-    }
-
-    pub fn disconnected(&mut self) {
-        self.generation = None;
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionGuardState {
-    Clean,
-    Running,
-    CleanupUnverified,
 }
 
 pub mod network;
@@ -540,19 +324,3 @@ mod volume_stop;
 
 #[cfg(unix)]
 pub mod process;
-
-impl ExecutionGuardState {
-    pub fn observe_guard_death(&mut self) {
-        if *self == Self::Running {
-            *self = Self::CleanupUnverified;
-        }
-    }
-
-    pub fn observe_reboot(&mut self) {
-        *self = Self::Clean;
-    }
-
-    pub const fn blocks_admission(self) -> bool {
-        matches!(self, Self::CleanupUnverified)
-    }
-}

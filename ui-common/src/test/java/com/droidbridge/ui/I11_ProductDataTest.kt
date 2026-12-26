@@ -5,6 +5,7 @@ import com.droidbridge.ui.product.runtime.PublicResult
 import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.activity.ActivityOutcome
+import com.droidbridge.secondscreen.SecondScreenStart
 import com.droidbridge.ui.product.activity.ActivityReplies
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileStatus
@@ -15,6 +16,7 @@ import com.droidbridge.ui.product.home.ConnectionUse.InUse
 import com.droidbridge.ui.product.home.ConnectionUse.Off
 import com.droidbridge.ui.product.home.ConnectionUse.Starting
 import com.droidbridge.ui.product.home.ConnectionUse.Waiting
+import com.droidbridge.ui.product.home.HomeFeedRow
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeUsability
 import com.droidbridge.ui.product.maintenance.MaintenanceBlocker
@@ -175,27 +177,27 @@ class I11_ProductDataTest {
         val on = REMOTE_OFF.copy(configured = true, enabled = true)
         assertEquals(Off, HomeProjection.use(REMOTE_OFF))
         assertEquals(Starting, HomeProjection.use(on.copy(state = "starting")))
-        for (state in listOf("needs_login", "funnel_unavailable", "failed")) {
+        for (state in listOf("needs_login", "funnel_unavailable", "failed", "route_mismatch")) {
             assertEquals(state, Blocked, HomeProjection.use(on.copy(state = state)))
         }
         assertEquals(Waiting, HomeProjection.use(on.copy(state = "running")))
         assertEquals(Blocked, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Failed)))
         assertEquals(Starting, HomeProjection.use(TUNNEL_OFF.copy(state = TunnelRuntimeState.Connecting)))
-        val mcp = McpSettingsView(true, McpListenerState.Failed, "port", "http://127.0.0.1:8765/mcp", "2025-11-25")
+        val mcp = McpSettingsView(true, McpListenerState.Failed, "port", "http://127.0.0.1:8765/mcp")
         assertEquals(Blocked, HomeProjection.use(mcp))
         assertEquals(Off, HomeProjection.use(mcp.copy(enabled = false)))
     }
 
     @Test
     fun a_connection_that_could_not_be_reread_no_longer_counts_as_connected() {
-        val mcp = McpSettingsView(false, McpListenerState.Stopped, null, "http://127.0.0.1:8765/mcp", "2025-11-25")
+        val mcp = McpSettingsView(false, McpListenerState.Stopped, null, "http://127.0.0.1:8765/mcp")
         val off = HomeUiState(mcp = mcp, tunnel = TUNNEL_OFF, remote = REMOTE_OFF)
         val waiting = off.copy(mcp = mcp.copy(enabled = true, listener = McpListenerState.Running))
         assertEquals(listOf(ConnectedAgent.LocalMcp), waiting.agentSummary()?.waiting)
         val running = waiting.copy(mcp = waiting.mcp?.copy(lastCallEpochMs = 1))
         assertEquals(listOf(ConnectedAgent.LocalMcp), running.agentSummary()?.connected)
-        // The Tasks are their own fact: without them the connection is still known.
-        assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(tasksFailed = true).agentSummary()?.connected)
+        // The feed is its own fact: without it the connection is still known.
+        assertEquals(listOf(ConnectedAgent.LocalMcp), running.copy(feedFailed = true).agentSummary()?.connected)
         assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), running.copy(mcpFailed = true).agentSummary())
         // Enabled but not bound yet is not a live connection.
         assertEquals(
@@ -207,13 +209,41 @@ class I11_ProductDataTest {
 
     @Test
     fun a_task_that_ends_between_the_two_reads_is_listed_once_as_ended() {
-        fun task(id: String, state: String) = TaskSummary(id, state, "command", "run", "2026-12-19T00:00:00Z", null, null)
-        val tasks = HomeProjection.tasks(
+        fun task(id: String, state: String) = TaskSummary(id, state, "command", "run", "2026-12-19T00:00:00Z", null)
+        val feed = HomeProjection.feed(
+            calls = emptyList(),
             active = listOf(task("a", "running"), task("b", "running")),
             ended = listOf(task("b", "completed"), task("c", "completed")),
         )
-        assertEquals(1, tasks.activeCount)
-        assertEquals(listOf("a" to "running", "b" to "completed", "c" to "completed"), tasks.rows.map { it.taskId to it.state })
+        assertEquals(1, feed.activeCount)
+        assertEquals(
+            listOf("a" to "running", "b" to "completed", "c" to "completed"),
+            feed.rows.map { (it as HomeFeedRow.Task).task.run { taskId to state } },
+        )
+    }
+
+    @Test
+    fun the_feed_lists_calls_and_tasks_newest_first_and_a_call_that_became_a_task_once() {
+        fun task(id: String, state: String, second: Int) =
+            TaskSummary(id, state, "command", "run", "1970-01-01T00:00:0$second.000Z", null)
+        fun call(second: Long, action: String, taskId: String? = null) =
+            ActivityEntry(second * 1_000, "Gemini", "visual", action, ActivityOutcome.Completed, taskId)
+        fun rows(calls: List<ActivityEntry>) = HomeProjection.feed(
+            calls, active = listOf(task("running", "running", 1)), ended = listOf(task("done", "completed", 4)),
+        ).rows
+        val calls = listOf(
+            call(5, "interact"), call(5, "interact"), call(4, "sequence", taskId = "done"),
+            call(3, "observe"), call(1, "sequence", taskId = "running"), call(0, "sequence", taskId = "forgotten"),
+        )
+        val shown = rows(calls)
+        assertEquals(
+            listOf("running", "interact", "interact", "done", "observe", "sequence"),
+            shown.map { if (it is HomeFeedRow.Task) it.key else (it as HomeFeedRow.Call).entry.action },
+        )
+        assertEquals(shown.size, shown.map(HomeFeedRow::key).toSet().size)
+        // A newer call leaves the keys of the ones before it alone.
+        val later = rows(listOf(call(5, "interact")) + calls)
+        assertEquals(shown.map(HomeFeedRow::key).toSet(), later.map(HomeFeedRow::key).toSet() - "5000:visual.interact:3")
     }
 
     @Test
@@ -257,6 +287,7 @@ class I11_ProductDataTest {
 
         assertEquals("phone" to "example.com", CloudflareSetup.hostname("https://phone.example.com"))
         assertEquals("phone" to "example.com.cn", CloudflareSetup.hostname("https://phone.example.com.cn"))
+        assertEquals("phone.lab" to "example.com", CloudflareSetup.hostname("https://phone.lab.example.com"))
         assertEquals("" to "example.com.cn", CloudflareSetup.hostname("https://example.com.cn"))
     }
 
@@ -284,7 +315,6 @@ class I11_ProductDataTest {
         )
         assertEquals(null, tsErr)
         assertEquals("tailscale_funnel", tsSettings?.transport)
-        assertEquals(true, tsSettings?.tsnetAvailable)
         assertEquals("funnel_unavailable", tsSettings?.state)
         assertEquals("pixel-9", tsSettings?.deviceName)
         assertEquals(com.droidbridge.ui.product.mcp.RemoteAuthFailure("code_expired", 5), tsSettings?.authFailure)
@@ -292,10 +322,6 @@ class I11_ProductDataTest {
         assertTrue(listOf("", "a", "pixel-9").all(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
         assertTrue(listOf("my phone", "手机", "-a", "a-", "a".repeat(64)).none(com.droidbridge.ui.product.mcp.TailscaleSetup::isDeviceName))
         assertEquals("https://login.tailscale.com/f/funnel?node=n123", tsSettings?.enableUrl)
-
-        val pin = com.droidbridge.ui.product.mcp.RemotePinGenerator.sixDigit()
-        assertEquals(6, pin.length)
-        assertTrue(pin.all(Char::isDigit))
     }
 
     @Test
@@ -397,14 +423,29 @@ class I11_ProductDataTest {
     }
 
     @Test
+    fun a_choice_of_how_the_small_window_starts_is_there_for_the_next_process_that_asks() {
+        val files = Files.createTempDirectory("droidbridge-second-screen").toFile()
+        try {
+            assertFalse(SecondScreenStart(files).collapsed)
+            repeat(2) { assertTrue(SecondScreenStart(files).set(true)) }
+            assertTrue(SecondScreenStart(files).collapsed)
+            repeat(2) { assertTrue(SecondScreenStart(files).set(false)) }
+            assertFalse(SecondScreenStart(files).collapsed)
+            assertFalse(SecondScreenStart(File(files, "missing")).set(true))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun activityEntriesKeepWhoDidWhatAndHowItEnded() {
         val reply = """{"schema_version":1,"entries":[
             {"at_epoch_ms":2,"agent":"Gemini","operation":"visual.interact","outcome":"completed"},
-            {"at_epoch_ms":1,"agent":null,"operation":"command.run","outcome":"unknown"}]}"""
+            {"at_epoch_ms":1,"agent":null,"operation":"command.run","outcome":"unknown","task_id":"t"}]}"""
         assertEquals(
             listOf(
                 ActivityEntry(2, "Gemini", "visual", "interact", ActivityOutcome.Completed),
-                ActivityEntry(1, null, "command", "run", ActivityOutcome.Unknown),
+                ActivityEntry(1, null, "command", "run", ActivityOutcome.Unknown, "t"),
             ),
             ActivityReplies.entries(reply),
         )

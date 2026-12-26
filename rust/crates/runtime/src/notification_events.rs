@@ -39,23 +39,28 @@ impl NotificationPosted {
 
 #[derive(Clone)]
 pub struct NotificationEvents {
+    own_package: Arc<str>,
     wanted: Arc<AtomicBool>,
     sender: mpsc::Sender<NotificationPosted>,
     receiver: Arc<Mutex<mpsc::Receiver<NotificationPosted>>>,
 }
 
-impl Default for NotificationEvents {
-    fn default() -> Self {
+impl NotificationEvents {
+    /// `own_package` shows what Automations send. One that ran for those would start itself.
+    pub fn new(own_package: &str) -> Self {
         let (sender, receiver) = mpsc::channel(WAITING);
         Self {
+            own_package: Arc::from(own_package),
             wanted: Arc::default(),
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
         }
     }
-}
 
-impl NotificationEvents {
+    pub(crate) fn is_own(&self, package: &str) -> bool {
+        *self.own_package == *package
+    }
+
     /// Whether an enabled Automation waits for a notification. A host that must ask for them asks
     /// only then.
     pub fn wanted(&self) -> bool {
@@ -66,9 +71,10 @@ impl NotificationEvents {
         self.wanted.store(wanted, Ordering::Release);
     }
 
-    /// Hands one over, unless none is wanted or the scheduler is this far behind.
+    /// Hands one over, unless it is DroidBridge's own, none is wanted or the scheduler is this far
+    /// behind.
     pub fn publish(&self, posted: NotificationPosted) {
-        if self.wanted() {
+        if self.wanted() && !self.is_own(&posted.package_name) {
             let _ = self.sender.try_send(posted);
         }
     }

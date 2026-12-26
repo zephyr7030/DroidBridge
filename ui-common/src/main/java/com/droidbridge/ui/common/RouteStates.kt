@@ -110,9 +110,9 @@ object ReasonText {
     fun resource(token: String?): Int = when (token) {
         "RUNTIME_UNAVAILABLE" -> R.string.reason_runtime_unavailable
         "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed
+        "SETTING_NOT_SAVED" -> R.string.reason_setting_not_saved
         "PROTOCOL_MISMATCH" -> R.string.reason_protocol_mismatch
         "STORE_UNAVAILABLE" -> R.string.reason_store_unavailable
-        "COMPANION_UNAVAILABLE" -> R.string.reason_companion_unavailable
         "FGS_START_REJECTED" -> R.string.reason_fgs_start_rejected
         "USER_CONSENT_REQUIRED" -> R.string.reason_user_consent_required
         "CLEANUP_UNVERIFIED" -> R.string.reason_cleanup_unverified

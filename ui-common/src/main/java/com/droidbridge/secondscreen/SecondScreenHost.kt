@@ -86,7 +86,7 @@ object SecondScreenPolicy {
      */
     fun expired(idleMs: Long, unusedMs: Long): Boolean = idleMs >= IDLE_LIMIT_MS || unusedMs >= UNUSED_LIMIT_MS
 
-    private const val IDLE_LIMIT_MS = 3 * 60 * 1_000L
+    private const val IDLE_LIMIT_MS = 2 * 60 * 1_000L
     private const val UNUSED_LIMIT_MS = 30 * 60 * 1_000L
 }
 
@@ -312,9 +312,15 @@ class SecondScreenHost(base: Context) {
         return session != null
     }
 
+    /** Whether every app of the user went back; one still here ends with the display. */
     @Synchronized
-    fun release() {
-        runCatching { close() }.onFailure { Log.w(LOG_TAG, "second screen did not close", it) }
+    fun release(): Boolean {
+        repeat(RELEASE_ATTEMPTS) {
+            runCatching { close() }
+                .onSuccess { return true }
+                .onFailure { Log.w(LOG_TAG, "second screen did not close", it) }
+        }
+        return false
     }
 
     private fun open(asked: String, borrow: Boolean): SecondScreenReply {
@@ -528,13 +534,15 @@ class SecondScreenHost(base: Context) {
         val current = requireReady()
         if (settle) await(STILL_TIMEOUT_MS) { current.quietFor() >= STILL_MS }
         requireApp(current)
+        // Taken before its controls, so that they are never told as those of a page that came later.
+        val page = top(current)
         val reading = runCatching { readNodes(current) { it } }
             .onFailure { Log.w(LOG_TAG, "second screen nodes were not read", it) }
         val read = reading.getOrNull()
         val refused = (reading.exceptionOrNull() as? ScreenRefusal)?.reason
         val image = if (includeImage) current.jpeg() else null
         val facts = buildJsonObject {
-            common(current)
+            common(current, page)
             if (read != null) {
                 put("nodes", JsonArray(read.nodes.take(maxNodes).map { it.facts }))
                 put("truncated", read.truncated || read.nodes.size > maxNodes)
@@ -551,8 +559,13 @@ class SecondScreenHost(base: Context) {
         val current = requireReady()
         if (request.long("generation") != current.generation) throw ScreenRefusal("SCREEN_REPLACED")
         requireApp(current)
-        // The Runtime checked the target in a call of its own; another task may have come up since.
-        if (top(current)?.id?.toLong() != request.long("task_id")) throw ScreenRefusal("TARGET_CHANGED")
+        // The Runtime checked the target in a call of its own; another page may have come up since.
+        val page = top(current)
+        if (request.long("openings") != current.openings || page?.id?.toLong() != request.long("task_id") ||
+            page.activity != request["activity"]?.jsonPrimitive?.contentOrNull
+        ) {
+            throw ScreenRefusal("TARGET_CHANGED")
+        }
         val before = current.frames()
         deliver(current)
         // An idle app may redraw once by itself; a control that reacts animates. The input is done
@@ -748,7 +761,7 @@ class SecondScreenHost(base: Context) {
     private fun facts(build: JsonObjectBuilder.() -> Unit): SecondScreenReply =
         SecondScreenReply(buildJsonObject { common(session); build() })
 
-    private fun JsonObjectBuilder.common(current: Session?) {
+    private fun JsonObjectBuilder.common(current: Session?, page: FrontTask? = current?.let(::top)) {
         put("answer", ++answers)
         put("open", current != null)
         if (current == null) {
@@ -775,7 +788,7 @@ class SecondScreenHost(base: Context) {
             lent.message?.let { put("message", it) }
             return
         }
-        top(current)?.let { task ->
+        page?.let { task ->
             put("app", task.app)
             put("task_id", task.id)
             put("foreground", buildJsonObject {
@@ -813,6 +826,7 @@ class SecondScreenHost(base: Context) {
         const val POLL_MS = 40L
         const val LAUNCH_TIMEOUT_MS = 8_000L
         const val MOVE_TIMEOUT_MS = 3_000L
+        const val RELEASE_ATTEMPTS = 2
         const val NODES_TIMEOUT_MS = 3_000L
         const val BUSY_TIMEOUT_MS = 2_000L
         const val BUSY_POLL_MS = 200L
