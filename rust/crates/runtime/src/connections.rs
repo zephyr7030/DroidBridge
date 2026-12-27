@@ -213,6 +213,14 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
         }
     }
 
+    fn activity_entry(&self, id: &str) -> Value {
+        match self.activity.entry(id) {
+            Ok(Some(entry)) => json!({ "schema_version": 1, "entry": entry }),
+            Ok(None) => failure("NOT_FOUND"),
+            Err(_) => failure("IO_ERROR"),
+        }
+    }
+
     fn activity_clear(&self) -> Value {
         match self.activity.clear() {
             Ok(()) => self.activity(),
@@ -257,6 +265,7 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
                 .map(|(client_id, name)| self.state().remote_rename(client_id, name)),
             "remote_clear" => Some(self.state().remote_clear()),
             "activity" => Some(self.activity()),
+            "activity_entry" => text("id").map(|id| self.activity_entry(id)),
             "activity_clear" => Some(self.activity_clear()),
             "stop_controls" => Some(self.stop_controls()),
             STOP_CONTROLS_SET => {
@@ -891,11 +900,20 @@ mod tests {
         fn submit<'a>(&'a self, envelope: Vec<u8>) -> PortFuture<'a, Result<Vec<u8>, DomainError>> {
             Box::pin(async move {
                 let request: Value = serde_json::from_slice(&envelope).unwrap();
+                let result = match request["payload"]["tool"].as_str() {
+                    Some("command") => json!({
+                        "state": "failed", "failure_code": "EXECUTION_FAILED", "exit_code": 3,
+                        "requested_run_as": "root", "actual_run_as": "root",
+                        "execution_class": "magisk", "duration_ms": 12, "stdout": "secret",
+                        "stdout_truncated": false, "stderr_truncated": false,
+                    }),
+                    _ => json!({"tasks": []}),
+                };
                 Ok(serde_json::to_vec(&json!({
                     "protocol_version": 1,
                     "request_id": request["request_id"],
                     "outcome": "success",
-                    "result": {"tasks": []},
+                    "result": result,
                 }))
                 .unwrap())
             })
@@ -1014,8 +1032,13 @@ mod tests {
     }
 
     fn mcp_call_at(port: u16, host: &str, token: &str) -> Response {
+        let list = json!({"action": "list", "input": {}});
+        mcp_tool_call(port, host, token, "task_control", list)
+    }
+
+    fn mcp_tool_call(port: u16, host: &str, token: &str, tool: &str, call: Value) -> Response {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "task_control", "arguments": {"action": "list", "input": {}},
+            "name": tool, "arguments": call,
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {},
@@ -1033,7 +1056,7 @@ mod tests {
                 ("Accept", "application/json, text/event-stream"),
                 ("MCP-Protocol-Version", "2026-07-28"),
                 ("Mcp-Method", "tools/call"),
-                ("Mcp-Name", "task_control"),
+                ("Mcp-Name", tool),
             ],
             &body,
         )
@@ -1191,6 +1214,40 @@ mod tests {
 
         drop(connections);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_command_that_failed_is_told_with_its_text_and_exit_code_but_not_its_output() {
+        let (base, port) = fresh("activity-command");
+        let connections = serving_nothing(&base, port, None);
+        connections.run("mcp_set_enabled", json!({"enabled": true}));
+        connections.serve(AgentConnection::Local, Host);
+        let token = connections.run("mcp_reveal_token", json!({}))["token"].clone();
+        let served = mcp_tool_call(
+            port,
+            &format!("127.0.0.1:{port}"),
+            token.as_str().unwrap(),
+            "command",
+            json!({"action": "run", "input": {"command": "ls /none\nexit 3", "run_as": "root"}}),
+        );
+        assert_eq!(served.status, 200, "{}", served.body);
+
+        let listed = connections.run("activity", json!({}))["entries"][0].clone();
+        assert_eq!(listed["subject"], "ls /none exit 3");
+        assert_eq!(listed["outcome"], "failed");
+        let read = connections.run("activity_entry", json!({"id": listed["id"]}));
+        assert_eq!(read["entry"]["subject"], "ls /none\nexit 3");
+        assert_eq!(
+            read["entry"]["command"],
+            json!({"run_as": "root", "exit_code": 3, "timed_out": false, "duration_ms": 12})
+        );
+        assert!(!read.to_string().contains("secret"));
+        assert_eq!(
+            connections.run("activity_entry", json!({"id": "other"}))["error"],
+            "NOT_FOUND"
+        );
+        drop(connections);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

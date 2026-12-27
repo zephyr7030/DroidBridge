@@ -308,6 +308,7 @@ Every tool says whether it only reads or can change something. Clients such as C
 - **Remote agents are approved one by one.** You create the pairing code on the phone. It works once, for 10 minutes, and is void after 5 wrong attempts. The phone stores only hashes of the tokens it issues.
 - **Local MCP listens on the phone only** and always requires its token. The remote address does not accept that token.
 - **Keys are protected.** The ChatGPT tunnel key is encrypted with the Android Keystore; in the root edition only root can read it.
+- **The activity log stays on the phone.** It keeps the last 500 calls with their commands, file paths and apps, but no output, typed text or screen content. A command can contain a password you gave the agent; clear the log under **Settings → Activity**.
 - **Updates are signed.** The app checks the signature before it installs an update, and every release includes `SHA256SUMS.txt`.
 
 Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).

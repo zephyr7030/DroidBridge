@@ -63,7 +63,6 @@ import com.droidbridge.ui.navigation.PrimaryShell
 import com.droidbridge.ui.navigation.PrimaryTab
 import com.droidbridge.ui.navigation.ProductNavigation
 import com.droidbridge.ui.navigation.ProductPages
-import com.droidbridge.ui.navigation.TaskDetail
 import com.droidbridge.ui.navigation.rememberProductNavigation
 import com.droidbridge.ui.navigation.sharedPages
 import com.droidbridge.ui.product.settings.ThemePreference
@@ -165,7 +164,7 @@ private fun PrimaryPage(
                 checking = checking,
                 onCapabilityAction = { row -> row.action?.let(capabilityAction) },
                 newerVersionAvailable = null,
-                openTask = { taskId -> navigation.open(TaskDetail(taskId)) },
+                openRow = navigation::open,
             ) { destination ->
                 when (destination) {
                     HomeDestination.Diagnostics -> navigation.open(Diagnostics)

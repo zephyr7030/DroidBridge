@@ -492,6 +492,11 @@ async fn i8_task_only_the_app_reads_who_asked_and_for_what() {
                 result
             };
             assert_eq!(row["agent"], agent, "{response}");
+            // Only a list puts a command in one line.
+            let subject = match subject.as_str() {
+                Some(_) if action == "get" => serde_json::json!("sleep 60\n echo done"),
+                _ => subject.clone(),
+            };
             assert_eq!(row["subject"], subject, "{response}");
         }
     }

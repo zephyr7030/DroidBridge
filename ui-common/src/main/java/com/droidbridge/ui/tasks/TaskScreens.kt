@@ -246,8 +246,8 @@ internal fun instant(value: String): String {
 
 /** A Task named in words; an operation this build does not know keeps its wire name. */
 @Composable
-internal fun taskName(tool: String, action: String): String =
-    taskNames["$tool.$action"]?.let { stringResource(it) } ?: "$tool.$action"
+internal fun taskName(tool: String, action: String, step: String? = null): String =
+    (taskNames["$tool.$action.$step"] ?: taskNames["$tool.$action"])?.let { stringResource(it) } ?: "$tool.$action"
 
 private val taskNames = mapOf(
     "context.status" to R.string.task_context_status,
@@ -257,6 +257,10 @@ private val taskNames = mapOf(
     "filesystem.read" to R.string.task_filesystem_read,
     "filesystem.write" to R.string.task_filesystem_write,
     "filesystem.manage" to R.string.task_filesystem_manage,
+    "filesystem.manage.mkdir" to R.string.task_filesystem_mkdir,
+    "filesystem.manage.copy" to R.string.task_filesystem_copy,
+    "filesystem.manage.move" to R.string.task_filesystem_move,
+    "filesystem.manage.delete" to R.string.task_filesystem_delete,
     "filesystem.download" to R.string.task_filesystem_download,
     "filesystem.archive" to R.string.task_filesystem_archive,
     "command.run" to R.string.task_command_run,
@@ -272,6 +276,9 @@ private val taskNames = mapOf(
     "visual.lease" to R.string.task_visual_lease,
     "visual.second_screen" to R.string.task_visual_second_screen,
     "android.package" to R.string.task_android_package,
+    "android.package.list" to R.string.task_android_package_list,
+    "android.package.force_stop" to R.string.task_android_force_stop,
+    "android.package.install" to R.string.task_android_install,
     "android.launch" to R.string.task_android_launch,
     "android.intent" to R.string.task_android_intent,
     "android.clipboard" to R.string.task_android_clipboard,

@@ -4,7 +4,7 @@
 
 use crate::{
     PortFuture,
-    activity_log::{self, ActivityLog, ActivityOutcome},
+    activity_log::{self, ActivityLog, ActivityOutcome, CommandEnd},
     command::new_uuid,
     next_step::{with_next_step, with_screen},
 };
@@ -943,11 +943,13 @@ impl<H: McpHost> McpFacade<H> {
         payload.insert("tool".to_owned(), Value::String(name.to_owned()));
         // The arguments must be exactly this tool's generated `{action,input}` union; decoding
         // through the Contract type applies the same schema the tool definition advertises.
-        if let Err(error) = serde_json::from_value::<PublicPayload>(Value::Object(payload.clone()))
-        {
-            let (field, reason) = self.refused_arguments(name, arguments, error.to_string());
-            return invalid_params(id, field_detail(&field, &reason));
-        }
+        let call = match serde_json::from_value::<PublicPayload>(Value::Object(payload.clone())) {
+            Ok(call) => call,
+            Err(error) => {
+                let (field, reason) = self.refused_arguments(name, arguments, error.to_string());
+                return invalid_params(id, field_detail(&field, &reason));
+            }
+        };
         if !focused_input_names_observation(name, arguments) {
             return invalid_params(
                 id,
@@ -977,7 +979,13 @@ impl<H: McpHost> McpFacade<H> {
                 CallStage::NotSent,
             );
         };
-        let mut activity = activity_log::begin(self.activity.as_deref(), caller, &operation);
+        let mut activity = activity_log::begin(
+            self.activity.as_deref(),
+            caller,
+            &operation,
+            &call,
+            request_id.as_str(),
+        );
         let response = match self.host.submit(encoded).await {
             Ok(response) => response,
             // A request this facade could not hand over may still have been served, so the answer
@@ -1069,7 +1077,11 @@ impl<H: McpHost> McpFacade<H> {
         } else {
             CallStage::Failed
         };
+        // A command that failed is a call that was served, but not work that was done.
+        let command_failed =
+            !is_error && operation == "command.run" && structured["state"] == "failed";
         activity.ended(match stage {
+            CallStage::Completed if command_failed => ActivityOutcome::Failed,
             CallStage::Completed => ActivityOutcome::Completed,
             CallStage::Unknown => ActivityOutcome::Unknown,
             CallStage::Failed | CallStage::NotSent => ActivityOutcome::Failed,
@@ -1079,6 +1091,9 @@ impl<H: McpHost> McpFacade<H> {
             && let Some(task_id) = structured["task_id"].as_str()
         {
             activity.started(task_id);
+        }
+        if !is_error && let Some(end) = command_end(&structured) {
+            activity.command_ended(end);
         }
         drop(activity);
         let mut meta = self.call_meta(&request_id, stage);
@@ -2023,6 +2038,18 @@ fn legacy_projection(response: McpResponse, tool_list: bool) -> McpResponse {
 
 fn only_keys(params: &Map<String, Value>, allowed: &[&str]) -> bool {
     params.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+/// How a command ended whose result this is.
+fn command_end(result: &Value) -> Option<CommandEnd> {
+    Some(CommandEnd {
+        run_as: serde_json::from_value(result.get("actual_run_as")?.clone()).ok()?,
+        exit_code: result["exit_code"]
+            .as_i64()
+            .and_then(|code| i32::try_from(code).ok()),
+        timed_out: result["failure_code"] == "TIMEOUT",
+        duration_ms: result["duration_ms"].as_u64()?,
+    })
 }
 
 fn rpc_result(id: Value, result: Value) -> McpResponse {

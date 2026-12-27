@@ -90,7 +90,10 @@ if ($DryRun) {
     return
 }
 Native 'public commit' { git -C $PublicClone add -A }
-Native 'public commit' { git -C $PublicClone commit -q -m "DroidBridge $version" -m "See CHANGELOG.md for what changed." }
+# Whoever is credited for the release commit is credited in public too.
+$credits = @(git -C $root log -1 '--format=%(trailers:key=Co-Authored-By,unfold)' | Where-Object { $_ })
+$message = @("DroidBridge $version", '', 'See CHANGELOG.md for what changed.') + $(if ($credits) { @('') + $credits })
+Native 'public commit' { $message -join "`n" | git -C $PublicClone commit -q -F - }
 Native 'public push' { git -C $PublicClone push -q origin HEAD:main }
 $publicRevision = (git -C $PublicClone rev-parse HEAD).Trim()
 Pass "public tree $publicRevision pushed"

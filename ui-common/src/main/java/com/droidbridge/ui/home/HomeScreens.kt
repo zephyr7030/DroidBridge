@@ -86,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.material3.Badge
+import androidx.navigation3.runtime.NavKey
 import com.droidbridge.ui.R
 import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.ClientState
@@ -276,7 +277,7 @@ fun HomeRoute(
     onCapabilityAction: (CapabilityRow) -> Unit,
     /** Null for an edition without an Updates page, which then shows no update slot. */
     newerVersionAvailable: Boolean?,
-    openTask: (String) -> Unit,
+    openRow: (NavKey) -> Unit,
     open: (HomeDestination) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -339,7 +340,7 @@ fun HomeRoute(
                     HomeContent(
                         state, clientState, attention, remaining, checking, onCapabilityAction,
                         newerVersionAvailable, open, viewModel::clearStrandedExecutions,
-                        { viewModel.refresh() }, openTask,
+                        { viewModel.refresh() }, openRow,
                     )
             }
         }
@@ -358,7 +359,7 @@ private fun HomeContent(
     open: (HomeDestination) -> Unit,
     clearStranded: () -> Unit,
     refreshStranded: () -> Unit,
-    openTask: (String) -> Unit,
+    openRow: (NavKey) -> Unit,
 ) {
     val snapshot = (clientState as? ClientState.Available)?.snapshot
     val slot = newerVersionAvailable?.let { HomeProjection.updateSlot(snapshot?.compatibility.orEmpty(), it) }
@@ -432,7 +433,7 @@ private fun HomeContent(
                 }
             }
         }
-        feedRows(feed?.rows.orEmpty(), openTask)
+        feedRows(feed?.rows.orEmpty(), openRow)
     }
 }
 

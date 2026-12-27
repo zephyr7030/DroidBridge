@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## 0.9.8
+
+New
+- The activity log tells what agents worked on: the command, the file or the app. Tap a command to see all of it, the identity it ran as, its exit code and how long it took. Output, file contents, typed text, the clipboard and web addresses are not kept.
+- File and app actions have their own names there, such as "Delete files" or "Install app".
+
+Fixed
+- A command that failed or timed out is now listed as failed, not as completed.
+
 ## 0.9.7
 
 New

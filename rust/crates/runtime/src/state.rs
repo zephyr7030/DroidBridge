@@ -131,6 +131,14 @@ impl TaskRecord {
         }
     }
 
+    /// Whether the command it ran failed. The Task has completed all the same: it brought the result.
+    pub(crate) fn command_failed(&self) -> bool {
+        matches!(
+            &self.result,
+            Some(TaskTerminalResult::Command(result)) if result.state == contract::CommandTerminalState::Failed
+        )
+    }
+
     pub fn summary(&self) -> TaskSummary {
         TaskSummary {
             task_id: self.task_id.clone(),

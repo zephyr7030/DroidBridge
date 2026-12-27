@@ -330,6 +330,9 @@
     <string name="task_android_launch">打开应用</string>
     <string name="task_android_notification">通知</string>
     <string name="task_android_package">查看应用</string>
+    <string name="task_android_package_list">查找应用</string>
+    <string name="task_android_force_stop">强行停止应用</string>
+    <string name="task_android_install">安装应用</string>
     <string name="task_automation_execution">运行自动化</string>
     <string name="task_command_run">运行命令</string>
     <string name="task_context_catalog">查看功能</string>
@@ -344,6 +347,10 @@
     <string name="task_filesystem_download">下载文件</string>
     <string name="task_filesystem_inspect">查看文件信息</string>
     <string name="task_filesystem_manage">整理文件</string>
+    <string name="task_filesystem_mkdir">新建文件夹</string>
+    <string name="task_filesystem_copy">复制文件</string>
+    <string name="task_filesystem_move">移动文件</string>
+    <string name="task_filesystem_delete">删除文件</string>
     <string name="task_filesystem_read">读取文件</string>
     <string name="task_filesystem_write">写入文件</string>
     <string name="task_network_capture">抓包</string>
@@ -576,6 +583,11 @@
     <string name="home_feed_title">最近操作</string>
     <string name="activity_task_started">任务已启动</string>
     <string name="activity_unknown">结果未知</string>
+    <string name="activity_timed_out">已超时</string>
+    <string name="activity_exit_code">退出码</string>
+    <string name="activity_duration">耗时</string>
+    <string name="activity_milliseconds">%1$d 毫秒</string>
+    <string name="activity_seconds">%1$s 秒</string>
     <string name="action_clear">清除</string>
     <string name="dialog_clear_activity_title">清除操作记录？</string>
     <string name="task_context_diagnostics">读取诊断</string>

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.navigation3.runtime.NavKey
 import com.droidbridge.ui.R
 import com.droidbridge.ui.common.KeepCurrent
 import com.droidbridge.ui.common.rememberPageListState
@@ -48,6 +50,8 @@ import com.droidbridge.ui.common.RouteError
 import com.droidbridge.ui.common.RouteLoading
 import com.droidbridge.ui.common.readIfFree
 import com.droidbridge.ui.common.routeContent
+import com.droidbridge.ui.navigation.ActivityDetail
+import com.droidbridge.ui.navigation.TaskDetail
 import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.activity.ActivityOutcome
 import com.droidbridge.ui.product.activity.ActivityFeed
@@ -89,7 +93,7 @@ class ActivityViewModel(private val feed: ActivityFeedReader) : ViewModel() {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-fun ActivityRoute(viewModel: ActivityViewModel, openTask: (String) -> Unit, back: () -> Unit) {
+fun ActivityRoute(viewModel: ActivityViewModel, openRow: (NavKey) -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var clearing by rememberSaveable { mutableStateOf(false) }
     KeepCurrent { viewModel.poll() }
@@ -120,7 +124,7 @@ fun ActivityRoute(viewModel: ActivityViewModel, openTask: (String) -> Unit, back
                     // A list keeps its first row in place, so without this a new one would come in above the page.
                     item(key = "top") { Spacer(Modifier.height(1.dp)) }
                     if (state.failed) item { GroupCard(Modifier.padding(bottom = 16.dp)) { RouteError("activity", retry = null) } }
-                    feedRows(feed?.rows.orEmpty(), openTask)
+                    feedRows(feed?.rows.orEmpty(), openRow)
                 }
             }
         }
@@ -148,46 +152,62 @@ fun ActivityRoute(viewModel: ActivityViewModel, openTask: (String) -> Unit, back
 }
 
 /** Each row on its own, so that opening a page builds only the ones on screen. */
-internal fun LazyListScope.feedRows(rows: List<FeedRow>, openTask: (String) -> Unit) {
+internal fun LazyListScope.feedRows(rows: List<FeedRow>, openRow: (NavKey) -> Unit) {
     itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { index, row ->
         val modifier = Modifier.animateItem().inGroup(index, rows.size)
         when (row) {
-            is FeedRow.Task -> TaskRow(row.task, modifier) { openTask(row.task.taskId) }
+            is FeedRow.Task -> TaskRow(row.task, modifier) { openRow(TaskDetail(row.task.taskId)) }
             is FeedRow.Call -> {
-                val task = row.entry.taskId
-                ActivityRow(row.entry, if (task == null) modifier else modifier.clickable { openTask(task) })
+                val page = row.entry.page()
+                ActivityRow(row.entry, if (page == null) modifier else modifier.clickable { openRow(page) })
             }
         }
     }
 }
 
+/** Where more is told about a call than its row does. */
+private fun ActivityEntry.page(): NavKey? = when {
+    taskId != null -> TaskDetail(taskId)
+    id != null && subject != null -> ActivityDetail(id)
+    else -> null
+}
+
 @Composable
 private fun ActivityRow(entry: ActivityEntry, modifier: Modifier) {
-    // How the work ended is told by the Task it started, not by the call that started it.
-    val started = entry.taskId != null && entry.outcome == ActivityOutcome.Completed
-    val outcome = if (started) R.string.activity_task_started else outcomeLabel(entry.outcome)
     GroupItem(
         modifier = modifier,
-        headlineContent = { Text(taskName(entry.tool, entry.action)) },
+        headlineContent = { Text(taskName(entry.tool, entry.action, entry.step)) },
         supportingContent = {
             Column {
-                Text("${entry.agent ?: stringResource(R.string.home_mcp)} · ${stringResource(outcome)}")
+                entry.subject?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(entry.told())
                 Text(instant(Instant.ofEpochMilli(entry.atEpochMs).toString()))
             }
         },
-        leadingContent = {
-            RowIcon(
-                if (started) R.drawable.ic_status_schedule else outcomeIcon(entry.outcome),
-                when {
-                    started -> RowTone.Neutral
-                    entry.outcome == ActivityOutcome.Completed -> RowTone.Accent
-                    entry.outcome == ActivityOutcome.Failed -> RowTone.Error
-                    else -> RowTone.Neutral
-                },
-            )
-        },
+        leadingContent = { OutcomeIcon(entry) },
     )
 }
+
+/** How the work ended is told by the Task it started, not by the call that started it. */
+private val ActivityEntry.started: Boolean get() = taskId != null && outcome == ActivityOutcome.Completed
+
+/** Who made the call and how it ended. */
+@Composable
+internal fun ActivityEntry.told(): String {
+    val outcome = if (started) R.string.activity_task_started else outcomeLabel(outcome)
+    return "${agent ?: stringResource(R.string.home_mcp)} · ${stringResource(outcome)}"
+}
+
+@Composable
+internal fun OutcomeIcon(entry: ActivityEntry) = RowIcon(
+    if (entry.started) R.drawable.ic_status_schedule else outcomeIcon(entry.outcome),
+    when {
+        entry.started -> RowTone.Neutral
+        entry.outcome == ActivityOutcome.Completed -> RowTone.Accent
+        entry.outcome == ActivityOutcome.Failed -> RowTone.Error
+        else -> RowTone.Neutral
+    },
+)
 
 @StringRes
 private fun outcomeLabel(outcome: ActivityOutcome): Int = when (outcome) {

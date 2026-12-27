@@ -123,28 +123,18 @@ pub enum ExecutionPayload {
     AndroidCall(crate::AndroidExecutionEnvelope),
 }
 
-const SUBJECT_CHARS: usize = 200;
-
 impl ExecutionPayload {
-    /// What a Task works on, short enough for a list. A download is named by its file, because an
-    /// address can carry credentials.
+    /// What a Task works on.
     pub(crate) fn subject(&self) -> Option<String> {
-        let subject = match self {
-            Self::CommandCall(CommandCall::Run(input)) => &input.command,
-            Self::FilesystemCall(FilesystemCall::Download(input)) => &input.destination.value,
-            Self::FilesystemCall(FilesystemCall::Archive(input)) => match input {
-                contract::FilesystemArchiveInput::Create { destination, .. } => &destination.value,
-                contract::FilesystemArchiveInput::List { target, .. }
-                | contract::FilesystemArchiveInput::Extract { target, .. } => &target.value,
-            },
+        match self {
+            Self::CommandCall(CommandCall::Run(input)) => Some(input.command.clone()),
+            Self::FilesystemCall(call) => crate::activity_log::files(call),
             Self::NetworkCall(NetworkCall::Capture(contract::NetworkCaptureInput::Start {
                 interface,
                 ..
-            })) => interface,
-            _ => return None,
-        };
-        let line = subject.split_whitespace().collect::<Vec<_>>().join(" ");
-        Some(line.chars().take(SUBJECT_CHARS).collect())
+            })) => Some(interface.clone()),
+            _ => None,
+        }
     }
 }
 

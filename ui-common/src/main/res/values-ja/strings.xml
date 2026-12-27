@@ -330,6 +330,9 @@
     <string name="task_android_launch">アプリを開く</string>
     <string name="task_android_notification">通知</string>
     <string name="task_android_package">アプリ情報を確認</string>
+    <string name="task_android_package_list">アプリを検索</string>
+    <string name="task_android_force_stop">アプリを強制停止</string>
+    <string name="task_android_install">アプリをインストール</string>
     <string name="task_automation_execution">自動化を実行</string>
     <string name="task_command_run">コマンドを実行</string>
     <string name="task_context_catalog">機能一覧を取得</string>
@@ -344,6 +347,10 @@
     <string name="task_filesystem_download">ファイルをダウンロード</string>
     <string name="task_filesystem_inspect">ファイルを確認</string>
     <string name="task_filesystem_manage">ファイルを管理</string>
+    <string name="task_filesystem_mkdir">フォルダを作成</string>
+    <string name="task_filesystem_copy">ファイルをコピー</string>
+    <string name="task_filesystem_move">ファイルを移動</string>
+    <string name="task_filesystem_delete">ファイルを削除</string>
     <string name="task_filesystem_read">ファイルを読み込む</string>
     <string name="task_filesystem_write">ファイルを書き込む</string>
     <string name="task_network_capture">通信をキャプチャ</string>
@@ -576,6 +583,11 @@
     <string name="home_feed_title">最近の操作</string>
     <string name="activity_task_started">タスク開始</string>
     <string name="activity_unknown">結果不明</string>
+    <string name="activity_timed_out">タイムアウト</string>
+    <string name="activity_exit_code">終了コード</string>
+    <string name="activity_duration">所要時間</string>
+    <string name="activity_milliseconds">%1$d ミリ秒</string>
+    <string name="activity_seconds">%1$s 秒</string>
     <string name="action_clear">消去</string>
     <string name="dialog_clear_activity_title">操作履歴を消去しますか？</string>
     <string name="task_context_diagnostics">診断情報を取得</string>

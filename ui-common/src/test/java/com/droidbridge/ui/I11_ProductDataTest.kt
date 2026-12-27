@@ -7,6 +7,8 @@ import com.droidbridge.ui.product.activity.ActivityEntry
 import com.droidbridge.ui.product.activity.ActivityOutcome
 import com.droidbridge.secondscreen.SecondScreenStart
 import com.droidbridge.ui.product.activity.ActivityReplies
+import com.droidbridge.ui.product.activity.CommandEnd
+import com.droidbridge.ui.product.activity.EntryReading
 import com.droidbridge.ui.product.diagnostics.DiagnosticsExport
 import com.droidbridge.ui.product.diagnostics.FaultFileStatus
 import com.droidbridge.ui.product.home.AgentConnections
@@ -445,6 +447,20 @@ class I11_ProductDataTest {
             ActivityReplies.log("""{"schema_version":1,"entries":[],"cleared_at_epoch_ms":7}"""),
         )
         assertNull(ActivityReplies.log("""{"schema_version":1,"error":"IO_ERROR"}"""))
+    }
+
+    @Test
+    fun oneCallIsReadWithItsCommandAndHowThatEnded() {
+        val reply = """{"schema_version":1,"entry":{"at_epoch_ms":2,"agent":"Gemini","operation":"command.run",
+            "subject":"ls\n/none","outcome":"failed","id":"i",
+            "command":{"run_as":"root","exit_code":1,"timed_out":false,"duration_ms":1500}}}"""
+        val entry = ActivityEntry(
+            2, "Gemini", "command", "run", ActivityOutcome.Failed,
+            id = "i", subject = "ls\n/none", command = CommandEnd("root", 1, false, 1_500),
+        )
+        assertEquals(EntryReading(entry, gone = false), ActivityReplies.entry(reply))
+        assertEquals(EntryReading(null, gone = true), ActivityReplies.entry("""{"schema_version":1,"error":"NOT_FOUND"}"""))
+        assertEquals(EntryReading(null, gone = false), ActivityReplies.entry("""{"schema_version":1,"error":"IO_ERROR"}"""))
     }
 
     private fun snapshot(state: String, cancelRequested: Boolean) = TaskSnapshot(

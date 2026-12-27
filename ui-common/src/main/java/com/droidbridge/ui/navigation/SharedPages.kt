@@ -5,6 +5,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import com.droidbridge.ui.activity.ActivityDetailRoute
+import com.droidbridge.ui.activity.ActivityDetailViewModel
 import com.droidbridge.ui.activity.ActivityRoute
 import com.droidbridge.ui.activity.ActivityViewModel
 import com.droidbridge.ui.automation.AutomationDetailRoute
@@ -46,6 +48,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object TunnelSetup : NavKey
 @Serializable data object RemoteAccess : NavKey
 @Serializable data object ActivityHistory : NavKey
+@Serializable data class ActivityDetail(val id: String) : NavKey
 @Serializable data object OperationPreferences : NavKey
 @Serializable data object Diagnostics : NavKey
 @Serializable data object Data : NavKey
@@ -136,9 +139,12 @@ fun EntryProviderScope<NavKey>.sharedPages(
     entry<ActivityHistory> {
         ActivityRoute(
             viewModel { ActivityViewModel(graph.feed) },
-            openTask = { taskId -> navigation.open(TaskDetail(taskId)) },
+            openRow = navigation::open,
             back = navigation::back,
         )
+    }
+    entry<ActivityDetail> { key ->
+        ActivityDetailRoute(viewModel { ActivityDetailViewModel(graph.connection, key.id) }, back = navigation::back)
     }
     entry<OperationPreferences> {
         OperationPreferencesRoute(viewModel { StopControlsViewModel(graph.connection) }, back = navigation::back)

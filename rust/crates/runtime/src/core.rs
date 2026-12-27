@@ -1061,13 +1061,14 @@ where
         })
     }
 
-    /// Adds who asked for each Task in `answer` and what it works on. Only the App shows that: an
-    /// agent is not told about the commands of another.
+    /// Adds who asked for each Task in `answer` and what it works on, in one line for a list, and calls
+    /// one failed whose command did. Only the App shows that: an agent is not told about the commands of
+    /// another, and reads in the result how its own ended.
     pub(crate) fn describe_tasks(&self, answer: &mut serde_json::Value) -> Result<(), DomainError> {
         let state = self.persistence.read()?;
-        let rows = match answer.get_mut("tasks") {
-            Some(serde_json::Value::Array(rows)) => rows.iter_mut().collect(),
-            _ => vec![answer],
+        let (rows, listed) = match answer.get_mut("tasks") {
+            Some(serde_json::Value::Array(rows)) => (rows.iter_mut().collect(), true),
+            _ => (vec![answer], false),
         };
         for row in rows {
             let Some(task) = state
@@ -1088,6 +1089,16 @@ where
                         .map(|record| record.automation.name.clone()),
                 ),
             };
+            let subject = subject.map(|subject| {
+                if listed {
+                    crate::activity_log::line(&subject)
+                } else {
+                    subject
+                }
+            });
+            if task.command_failed() {
+                row["state"] = "failed".into();
+            }
             for (field, value) in [("agent", agent), ("subject", subject)] {
                 if let Some(value) = value {
                     row[field] = value.into();

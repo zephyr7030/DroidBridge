@@ -83,6 +83,9 @@ interface RuntimeConnection {
     /** What agents did, newest first: `{schema_version,entries}` or `{error}`. */
     suspend fun activity(): String = connections("activity")
 
+    /** One call with its whole subject: `{schema_version,entry}` or `{error}`. */
+    suspend fun activityEntry(id: String): String = connections("activity_entry", fields("id" to id))
+
     suspend fun clearActivity(): String = connections("activity_clear")
 
     /** What stops an agent on the main screen: `{schema_version,button,volume_keys}` or `{error}`. */

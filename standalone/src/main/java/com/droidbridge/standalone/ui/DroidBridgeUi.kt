@@ -104,7 +104,6 @@ import com.droidbridge.ui.navigation.PrimaryTab
 import com.droidbridge.ui.navigation.ProductNavigation
 import com.droidbridge.ui.navigation.ProductPages
 import com.droidbridge.ui.navigation.RemoteAccess
-import com.droidbridge.ui.navigation.TaskDetail
 import com.droidbridge.ui.navigation.TunnelSetup
 import com.droidbridge.ui.navigation.rememberProductNavigation
 import com.droidbridge.ui.navigation.sharedPages
@@ -372,7 +371,7 @@ private fun PrimaryPage(
                 checking = checking,
                 onCapabilityAction = { row -> row.action?.let { capabilityAction(row.key, it) } },
                 newerVersionAvailable = updateState.newerVersionAvailable,
-                openTask = { taskId -> navigation.open(TaskDetail(taskId)) },
+                openRow = navigation::open,
             ) { destination ->
                 navigation.open(
                     when (destination) {

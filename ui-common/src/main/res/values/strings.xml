@@ -331,6 +331,9 @@
     <string name="task_android_launch">Open app</string>
     <string name="task_android_notification">Notifications</string>
     <string name="task_android_package">Inspect app</string>
+    <string name="task_android_package_list">List apps</string>
+    <string name="task_android_force_stop">Force stop app</string>
+    <string name="task_android_install">Install app</string>
     <string name="task_automation_execution">Run automation</string>
     <string name="task_command_run">Run command</string>
     <string name="task_context_catalog">List capabilities</string>
@@ -345,6 +348,10 @@
     <string name="task_filesystem_download">Download file</string>
     <string name="task_filesystem_inspect">Inspect file</string>
     <string name="task_filesystem_manage">Manage files</string>
+    <string name="task_filesystem_mkdir">Create folder</string>
+    <string name="task_filesystem_copy">Copy files</string>
+    <string name="task_filesystem_move">Move files</string>
+    <string name="task_filesystem_delete">Delete files</string>
     <string name="task_filesystem_read">Read file</string>
     <string name="task_filesystem_write">Write file</string>
     <string name="task_network_capture">Capture traffic</string>
@@ -580,6 +587,11 @@
     <string name="home_feed_title">Recent activity</string>
     <string name="activity_task_started">Task started</string>
     <string name="activity_unknown">Outcome unknown</string>
+    <string name="activity_timed_out">Timed out</string>
+    <string name="activity_exit_code">Exit code</string>
+    <string name="activity_duration">Duration</string>
+    <string name="activity_milliseconds">%1$d ms</string>
+    <string name="activity_seconds">%1$s s</string>
     <string name="action_clear">Clear</string>
     <string name="dialog_clear_activity_title">Clear activity?</string>
     <string name="task_context_diagnostics">Read diagnostics</string>
