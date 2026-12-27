@@ -67,6 +67,16 @@ const RTM_GETROUTE: u16 = 26;
 const IFINFOMSG_BYTES: usize = 16;
 const IFADDRMSG_BYTES: usize = 8;
 const RTMSG_BYTES: usize = 12;
+#[cfg(unix)]
+const SOCK_DIAG_BY_FAMILY: u16 = 20;
+/// `struct inet_diag_req_v2` and `struct inet_diag_msg`, both with the ports at the start of the
+/// socket's identity.
+#[cfg(unix)]
+const INET_DIAG_REQ_BYTES: usize = 56;
+const INET_DIAG_MSG_BYTES: usize = 72;
+const INET_DIAG_INFO: u16 = 2;
+/// Where `struct tcp_info` keeps `tcpi_last_data_recv`, in milliseconds.
+const TCP_INFO_LAST_DATA_RECV: std::ops::Range<usize> = 52..56;
 const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
 const IFA_ADDRESS: u16 = 1;
@@ -256,6 +266,29 @@ fn for_each_attribute<'a>(
         body = &body[aligned..];
     }
     Ok(())
+}
+
+/// How long ago the most recently heard of the TCP sockets with these inodes received data.
+pub fn least_silence(reply: &[u8], inodes: &[u32]) -> Result<Option<Duration>, DomainError> {
+    let mut least = None;
+    walk_netlink(reply, |_, body| {
+        if body.len() < INET_DIAG_MSG_BYTES {
+            return Err(malformed("socket reply is truncated"));
+        }
+        let (message, attributes) = body.split_at(INET_DIAG_MSG_BYTES);
+        if !native_u32(&message[68..72]).is_some_and(|inode| inodes.contains(&inode)) {
+            return Ok(());
+        }
+        for_each_attribute(attributes, |kind, value| {
+            let silence = value.get(TCP_INFO_LAST_DATA_RECV).and_then(native_u32);
+            if kind == INET_DIAG_INFO
+                && let Some(silence) = silence
+            {
+                least = Some(least.map_or(silence, |least: u32| least.min(silence)));
+            }
+        })
+    })?;
+    Ok(least.map(|silence| Duration::from_millis(silence.into())))
 }
 
 fn native_u32(value: &[u8]) -> Option<u32> {
@@ -1169,98 +1202,17 @@ impl MagiskNetworkSource {
         Self { helper }
     }
 
-    /// One `RTM_GETLINK`/`RTM_GETADDR`/`RTM_GETROUTE` dump. Every raw syscall pointer stays
-    /// inside this function; its result is bounded Rust-owned bytes plus the completeness fact
-    /// the caller reports.
+    /// One `RTM_GETLINK`/`RTM_GETADDR`/`RTM_GETROUTE` dump. rtnetlink silently drops a message
+    /// shorter than the family header its kind reads, so a header-only request would never be
+    /// answered. A zeroed family header asks for every address family.
     fn dump(kind: u16) -> Result<SourceDump, DomainError> {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
-        let descriptor = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                libc::NETLINK_ROUTE,
-            )
+        let family_header = match kind {
+            RTM_GETLINK => IFINFOMSG_BYTES,
+            RTM_GETADDR => IFADDRMSG_BYTES,
+            _ => RTMSG_BYTES,
         };
-        if descriptor < 0 {
-            return Err(io_error("daemon netlink socket is unavailable"));
-        }
-        let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
-        let raw = socket.as_raw_fd();
-        let window = libc::timeval {
-            tv_sec: NETLINK_TIMEOUT_SECONDS,
-            tv_usec: 0,
-        };
-        if unsafe {
-            libc::setsockopt(
-                raw,
-                libc::SOL_SOCKET,
-                libc::SO_RCVTIMEO,
-                std::ptr::from_ref(&window).cast(),
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            )
-        } != 0
-        {
-            return Err(io_error("daemon netlink socket cannot be bounded"));
-        }
-        // The kernel only reads the family of a netlink bind address; its padding is not a field
-        // this daemon sets, so the address starts zeroed.
-        let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        address.nl_family = libc::AF_NETLINK as u16;
-        if unsafe {
-            libc::bind(
-                raw,
-                std::ptr::from_mut(&mut address).cast(),
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        } != 0
-        {
-            return Err(io_error("daemon netlink socket cannot be bound"));
-        }
-        let request = netlink_dump_request(kind);
-        if unsafe { libc::send(raw, request.as_ptr().cast(), request.len(), 0) } < 0 {
-            return Err(io_error("daemon netlink request cannot be sent"));
-        }
-        let mut bytes = vec![0u8; NETLINK_REPLY_BYTES];
-        let mut filled = 0usize;
-        let mut complete = false;
-        while filled < bytes.len() && !complete {
-            let count = unsafe {
-                libc::recv(
-                    raw,
-                    bytes[filled..].as_mut_ptr().cast(),
-                    bytes.len() - filled,
-                    0,
-                )
-            };
-            if count < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) {
-                    break;
-                }
-                return Err(io_error("daemon netlink reply cannot be read"));
-            }
-            if count == 0 {
-                break;
-            }
-            filled += count as usize;
-            complete = reply_is_complete(&bytes[..filled]);
-        }
-        if filled == 0 {
-            // No reply at all establishes nothing, which is not an empty truncated dump.
-            return Err(io_error("daemon netlink dump was not answered"));
-        }
-        bytes.truncate(filled);
-        Ok(SourceDump {
-            bytes,
-            truncated: !complete,
-        })
+        let request = netlink_dump_request(kind, &vec![0; family_header]);
+        netlink_dump(libc::NETLINK_ROUTE, &request)
     }
 
     /// `/proc/net/<table>`. A table this host cannot see leaves its family unestablished rather
@@ -1570,24 +1522,142 @@ pub fn dns_servers_from_snapshot(payload: &serde_json::Value) -> Option<Vec<Stri
         .collect()
 }
 
-/// One dump request: the netlink header followed by the zeroed family header its kind reads.
-/// rtnetlink silently drops a message shorter than that family header, so a header-only
-/// request would never be answered. A zeroed family header asks for every address family.
+/// How long the process has received nothing on any of its TCP connections to `remote_port`, or
+/// None when it has none or the kernel does not tell.
 #[cfg(unix)]
-fn netlink_dump_request(kind: u16) -> Vec<u8> {
-    let family_header = match kind {
-        RTM_GETLINK => IFINFOMSG_BYTES,
-        RTM_GETADDR => IFADDRMSG_BYTES,
-        _ => RTMSG_BYTES,
+pub fn tcp_silence(pid: u32, remote_port: u16) -> Option<Duration> {
+    let inodes = fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()?
+        .filter_map(|entry| {
+            let target = fs::read_link(entry.ok()?.path()).ok()?;
+            let inode = target.to_str()?.strip_prefix("socket:[")?;
+            inode.strip_suffix(']')?.parse().ok()
+        })
+        .collect::<Vec<u32>>();
+    [AF_INET, AF_INET6]
+        .into_iter()
+        .filter_map(|family| {
+            let mut body = [0; INET_DIAG_REQ_BYTES];
+            body[0] = family;
+            body[1] = libc::IPPROTO_TCP as u8;
+            body[2] = 1 << (INET_DIAG_INFO - 1);
+            body[4..8].copy_from_slice(&TCP_ESTABLISHED.to_ne_bytes());
+            body[10..12].copy_from_slice(&remote_port.to_be_bytes());
+            let request = netlink_dump_request(SOCK_DIAG_BY_FAMILY, &body);
+            let dump = netlink_dump(libc::NETLINK_SOCK_DIAG, &request).ok()?;
+            least_silence(complete_prefix(&dump.bytes), &inodes).ok()?
+        })
+        .min()
+}
+
+/// The state filter of a socket query is a set of bits, one for each state.
+#[cfg(unix)]
+const TCP_ESTABLISHED: u32 = 1 << 1;
+
+/// One netlink dump. Every raw syscall pointer stays inside this function; its result is bounded
+/// Rust-owned bytes plus the completeness fact the caller reports.
+#[cfg(unix)]
+fn netlink_dump(protocol: libc::c_int, request: &[u8]) -> Result<SourceDump, DomainError> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let descriptor = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            protocol,
+        )
     };
-    let length = NLMSG_HEADER_BYTES + family_header;
+    if descriptor < 0 {
+        return Err(io_error("daemon netlink socket is unavailable"));
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    let raw = socket.as_raw_fd();
+    let window = libc::timeval {
+        tv_sec: NETLINK_TIMEOUT_SECONDS,
+        tv_usec: 0,
+    };
+    if unsafe {
+        libc::setsockopt(
+            raw,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            std::ptr::from_ref(&window).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err(io_error("daemon netlink socket cannot be bounded"));
+    }
+    // The kernel only reads the family of a netlink bind address; its padding is not a field
+    // this daemon sets, so the address starts zeroed.
+    let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    address.nl_family = libc::AF_NETLINK as u16;
+    if unsafe {
+        libc::bind(
+            raw,
+            std::ptr::from_mut(&mut address).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err(io_error("daemon netlink socket cannot be bound"));
+    }
+    if unsafe { libc::send(raw, request.as_ptr().cast(), request.len(), 0) } < 0 {
+        return Err(io_error("daemon netlink request cannot be sent"));
+    }
+    let mut bytes = vec![0u8; NETLINK_REPLY_BYTES];
+    let mut filled = 0usize;
+    let mut complete = false;
+    while filled < bytes.len() && !complete {
+        let count = unsafe {
+            libc::recv(
+                raw,
+                bytes[filled..].as_mut_ptr().cast(),
+                bytes.len() - filled,
+                0,
+            )
+        };
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) {
+                break;
+            }
+            return Err(io_error("daemon netlink reply cannot be read"));
+        }
+        if count == 0 {
+            break;
+        }
+        filled += count as usize;
+        complete = reply_is_complete(&bytes[..filled]);
+    }
+    if filled == 0 {
+        // No reply at all establishes nothing, which is not an empty truncated dump.
+        return Err(io_error("daemon netlink dump was not answered"));
+    }
+    bytes.truncate(filled);
+    Ok(SourceDump {
+        bytes,
+        truncated: !complete,
+    })
+}
+
+/// One dump request: the netlink header followed by the header its kind reads.
+#[cfg(unix)]
+fn netlink_dump_request(kind: u16, body: &[u8]) -> Vec<u8> {
+    let length = NLMSG_HEADER_BYTES + body.len();
     let mut request = Vec::with_capacity(length);
     request.extend_from_slice(&(length as u32).to_ne_bytes());
     request.extend_from_slice(&kind.to_ne_bytes());
     request.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
     request.extend_from_slice(&0_u32.to_ne_bytes());
     request.extend_from_slice(&0_u32.to_ne_bytes());
-    request.resize(length, 0);
+    request.extend_from_slice(body);
     request
 }
 

@@ -25,11 +25,29 @@ const READY_POLL: Duration = Duration::from_secs(10);
 /// because it keeps the addresses it was given even when they lead nowhere any more, such as the
 /// stand-ins a VPN app made up for them before it was restarted.
 const OUTAGE: Duration = Duration::from_secs(30);
+/// Cloudflare sends something on every connection each 5 s. After this long without any of it the
+/// connections are dead, though the program calls itself ready: it never tests them, and a VPN app
+/// keeps the near end of them open.
+const QUIET: Duration = Duration::from_secs(20);
+/// Cloudflare does not promise to send that, so a silence this short counts only in a run that was
+/// heard at so many polls in a row.
+const STEADY_POLLS: u32 = 6;
+/// In any other run: long enough that starting an idle tunnel again so rarely would do no harm.
+const UNSTEADY_QUIET: Duration = Duration::from_secs(300);
 const MAX_ANSWER_BYTES: u64 = 1_024 * 1_024;
 const MAX_DETAIL_CHARS: usize = 300;
 
 /// Prepares the command that starts the program, as whoever the host wants it to run as.
 pub type CloudflaredCommand = Arc<dyn Fn() -> io::Result<Command> + Send + Sync>;
+
+/// What the host does for the program.
+#[derive(Clone)]
+pub struct CloudflaredHost {
+    pub command: CloudflaredCommand,
+    /// How long the process has received nothing on any of its connections to the remote port, or
+    /// None when that cannot be told.
+    pub silence: fn(pid: u32, remote_port: u16) -> Option<Duration>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CloudflaredState {
@@ -58,11 +76,11 @@ pub struct CloudflaredHandle {
 }
 
 impl CloudflaredHandle {
-    /// `on_exit` runs when it ended without being asked to.
+    /// `on_exit` runs when it ended without being asked to, and is told how long it ran.
     pub fn start(
-        command: CloudflaredCommand,
+        host: CloudflaredHost,
         token: &str,
-        on_exit: Box<dyn FnOnce() + Send>,
+        on_exit: Box<dyn FnOnce(Duration) + Send>,
     ) -> io::Result<Self> {
         let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -76,21 +94,26 @@ impl CloudflaredHandle {
             .spawn(move || {
                 let outages = Arc::downgrade(&watched);
                 thread::spawn(move || {
+                    let mut is_heard = is_heard(|| {
+                        let pid = lock(&*outages.upgrade()?).child.as_ref()?.id();
+                        (host.silence)(pid, EDGE_PORT)
+                    });
                     end_on_outage(&outages, READY_POLL, OUTAGE, || {
                         // Without a network a new start would find no addresses either.
-                        is_ready(metrics) || edge_addresses().is_err()
+                        (is_ready(metrics) && is_heard()) || edge_addresses().is_err()
                     });
                 });
-                if let Err(error) = run(&command, &own_token, metrics, &watched) {
+                if let Err(error) = run(&host.command, &own_token, metrics, &watched) {
                     lock(&watched).error = Some(error.to_string());
                 }
+                let ran = started.elapsed();
                 let unasked = {
                     let mut shared = lock(&watched);
-                    shared.ended = Some(started.elapsed());
+                    shared.ended = Some(ran);
                     !shared.stopping
                 };
                 if unasked {
-                    on_exit();
+                    on_exit(ran);
                 }
             })?;
         Ok(Self {
@@ -217,7 +240,7 @@ fn end_on_outage(
     shared: &Weak<Mutex<Shared>>,
     poll: Duration,
     outage: Duration,
-    is_fine: impl Fn() -> bool,
+    mut is_fine: impl FnMut() -> bool,
 ) {
     let mut fine_at = Instant::now();
     loop {
@@ -238,6 +261,26 @@ fn end_on_outage(
             let _ = child.kill();
             return;
         }
+    }
+}
+
+/// Denies that Cloudflare is still heard.
+fn is_heard(mut silence: impl FnMut() -> Option<Duration>) -> impl FnMut() -> bool {
+    let mut heard = 0;
+    move || {
+        let Some(silence) = silence() else {
+            heard = 0;
+            return true;
+        };
+        if silence < QUIET {
+            heard += 1;
+            return true;
+        }
+        if heard >= STEADY_POLLS {
+            return false;
+        }
+        heard = 0;
+        silence < UNSTEADY_QUIET
     }
 }
 
@@ -421,7 +464,8 @@ pub fn tunnel_token(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Routes, Shared, end_on_outage, is_ready, lock, reported_error, serves, tunnel_token,
+        QUIET, Routes, STEADY_POLLS, Shared, UNSTEADY_QUIET, end_on_outage, is_heard, is_ready,
+        lock, reported_error, serves, tunnel_token,
     };
     use base64::Engine;
     use std::{
@@ -531,6 +575,31 @@ mod tests {
             server.join().unwrap();
             assert!(!is_ready(address));
         }
+    }
+
+    #[test]
+    fn a_short_silence_tells_a_dead_connection_only_where_cloudflare_was_heard_steadily() {
+        let heard = |before: u32, then: &[Option<Duration>]| {
+            let beats = (0..before).map(|_| Some(Duration::from_secs(5)));
+            let mut answers = beats.chain(then.iter().copied());
+            let mut is_heard = is_heard(|| answers.next().unwrap());
+            assert!((0..before).all(|_| is_heard()));
+            then.iter().map(|_| is_heard()).collect::<Vec<_>>()
+        };
+        let quiet = Some(QUIET);
+        let beat = Some(Duration::ZERO);
+        assert_eq!(
+            heard(STEADY_POLLS, &[quiet, quiet, beat, quiet]),
+            [false, false, true, false]
+        );
+        assert_eq!(heard(STEADY_POLLS, &[None, quiet]), [true, true]);
+        assert_eq!(
+            heard(
+                STEADY_POLLS - 1,
+                &[quiet, beat, quiet, Some(UNSTEADY_QUIET)]
+            ),
+            [true, true, true, false]
+        );
     }
 
     /// Stands in for the program in the test below.

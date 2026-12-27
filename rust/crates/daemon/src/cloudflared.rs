@@ -1,6 +1,6 @@
 //! Runs `cloudflared` without root: it only needs the network, and answers the internet.
 
-use runtime::CloudflaredCommand;
+use runtime::CloudflaredHost;
 use std::{
     fs::File,
     io,
@@ -14,10 +14,11 @@ const NOBODY: libc::uid_t = 9999;
 const INET_GROUP: libc::gid_t = 3003;
 
 /// None when this module came without the program.
-pub(crate) fn command(binary: PathBuf) -> Option<CloudflaredCommand> {
-    binary
-        .is_file()
-        .then(|| Arc::new(move || unprivileged(&binary)) as CloudflaredCommand)
+pub(crate) fn host(binary: PathBuf) -> Option<CloudflaredHost> {
+    binary.is_file().then(|| CloudflaredHost {
+        command: Arc::new(move || unprivileged(&binary)),
+        silence: crate::network::tcp_silence,
+    })
 }
 
 fn unprivileged(binary: &Path) -> io::Result<Command> {

@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## 0.9.7
+
+New
+- Experimental: the second screen now opens on Android 13 too. Typing on the main screen may be interrupted while an agent works there. Not every phone was tested, so please report what fails.
+
+Fixed
+- Root edition: a Cloudflare tunnel that lost its connection without noticing, so that agents got error 503 or 530 until the remote connection was turned off and on, now recovers by itself, usually in about a minute.
+- A remote connection that ends after running well starts again in seconds. It could take up to 5 minutes.
+- The App no longer closes now and then when the small window goes away.
+
 ## 0.9.6
 
 New

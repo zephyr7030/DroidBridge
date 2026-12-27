@@ -122,7 +122,7 @@ impl Daemon {
             product_version: env!("CARGO_PKG_VERSION").to_owned(),
             tunnel_key_seal: None,
             tsnet_binary: Some(module_root.join("bin").join("droidbridge-tsnet")),
-            cloudflared: crate::cloudflared::command(module_root.join("bin").join("cloudflared")),
+            cloudflared: crate::cloudflared::host(module_root.join("bin").join("cloudflared")),
         });
         connections.attach(None);
         Ok(Self {

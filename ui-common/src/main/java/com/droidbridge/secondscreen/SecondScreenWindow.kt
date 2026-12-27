@@ -346,7 +346,8 @@ class SecondScreenWindow private constructor(
         updates = null
         shown?.let { view ->
             view.glide?.cancel()
-            runCatching { windowManager.removeView(view) }
+            // A delayed removal ends the hardware drawing first, and a frame still due then fails on the picture.
+            runCatching { windowManager.removeViewImmediate(view) }
             windows.leave(view)
         }
         shown = null
@@ -433,6 +434,11 @@ class SecondScreenWindow private constructor(
             addView(
                 LinearLayout(windowContext).apply {
                     orientation = LinearLayout.VERTICAL
+                    Android13SecondScreen.note(text(WORKER_SP))?.let { note ->
+                        note.setBackgroundColor(SHADE)
+                        note.setPadding(dp(WORKER_SIDE_DP), dp(3), dp(WORKER_SIDE_DP), dp(3))
+                        addView(note)
+                    }
                     addView(returnedNote)
                     addView(
                         row(

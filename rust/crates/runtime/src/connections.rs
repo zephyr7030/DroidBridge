@@ -4,7 +4,7 @@
 //! each operation commits before it applies and answers with the committed state.
 
 use crate::{
-    ActivityLog, CloudflaredCommand, McpFacade, McpHost, McpListener, RemoteAccessManager,
+    ActivityLog, CloudflaredHost, McpFacade, McpHost, McpListener, RemoteAccessManager,
     RemoteStore, RemoteTransport, StopChoice, StopControls, TunnelKeySeal,
     connection_settings::{ConnectionSettings, TunnelSettings, valid_api_key, valid_tunnel_id},
     tunnel::{TunnelClient, TunnelDiagnostics, TunnelRuntime, validate_tunnel_credentials},
@@ -42,7 +42,7 @@ pub struct ConnectionsConfig {
     pub product_version: String,
     pub tunnel_key_seal: Option<Arc<dyn TunnelKeySeal>>,
     pub tsnet_binary: Option<PathBuf>,
-    pub cloudflared: Option<CloudflaredCommand>,
+    pub cloudflared: Option<CloudflaredHost>,
 }
 
 pub struct AgentConnections<H> {

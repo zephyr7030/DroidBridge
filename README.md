@@ -222,7 +222,7 @@ For a failed remote connection, first look at **Remote connection** in the app: 
 | 403 with `error 1010` | Cloudflare refuses the default signature of some programs, such as Python's `urllib`, and the request never reaches the phone. Send a `User-Agent` of your own, for example `DroidBridge-Connector/1.0`. If the agent cannot, turn off **Browser integrity check** in Cloudflare under **Security → Settings**; this applies to the whole domain |
 | 403 without that number, through your own tunnel | The tunnel rewrites the `Host` header. Leave it as it is |
 | 401 before signing in | Normal. The agent has to open the sign-in page and pair |
-| 502 or 530 | The tunnel is up but DroidBridge is not, the phone is offline, or the port was changed and Cloudflare or your own tunnel still points to the old one. Open DroidBridge, check that the remote connection is on, and try again after a minute |
+| 502, 503 or 530 | The tunnel is up but DroidBridge is not, the phone is offline, or the port was changed and Cloudflare or your own tunnel still points to the old one. Up to 0.9.6, the tunnel could also lose its connection unnoticed: update, or turn the remote connection off and on. Open DroidBridge, check that the remote connection is on, and try again after a minute |
 | Muse: "We couldn't complete this app connection" after pairing | The browser that opened the sign-in page is signed in to another Muse account than the Muse app. Use the same account in both, then connect again |
 | "Authorization expired", or the pairing code is refused | The sign-in page and the pairing code last 10 minutes, and 5 wrong codes end the pairing. Start again from the agent and get a new code |
 | `invalid_target` | The agent still has an old address. Add the connection again with the address the app shows now |
@@ -287,6 +287,7 @@ Every tool says whether it only reads or can change something. Clients such as C
 ## Good to know
 
 - The second screen pauses while the phone's screen is off, and DroidBridge never turns the screen on by itself. Unused for 2 minutes, the second screen closes.
+- On Android 13 the second screen is experimental: an agent's step there can close your keyboard while you type. Android 14 and later prevent this.
 - An agent cannot take an app you are using. It can borrow one that is open in the background, and gives it back afterwards.
 - System settings and payment pages hide floating windows, including ours. This is Android's protection, and DroidBridge does not work around it.
 - Shizuku may have to be started again after a reboot.

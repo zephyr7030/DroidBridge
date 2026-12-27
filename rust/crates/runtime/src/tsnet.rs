@@ -105,7 +105,7 @@ impl TsnetHandle {
         route: TsnetRoute,
         dns_servers: &[String],
         on_running: Arc<dyn Fn() + Send + Sync>,
-        on_exit: Box<dyn FnOnce() + Send>,
+        on_exit: Box<dyn FnOnce(bool) + Send>,
     ) -> Result<Self, String> {
         if !binary.is_file() {
             return Err("tsnet helper binary is unavailable".to_owned());
@@ -139,6 +139,7 @@ impl TsnetHandle {
         let status = Arc::new(Mutex::new(TsnetStatus::default()));
         let stopping = Arc::new(AtomicBool::new(false));
         let status_for_reader = Arc::clone(&status);
+        let status_at_exit = Arc::clone(&status);
         let stopping_for_reader = Arc::clone(&stopping);
         let reader = thread::Builder::new()
             .name("droidbridge-tsnet-reader".to_owned())
@@ -149,7 +150,14 @@ impl TsnetHandle {
                     // Off the reader thread, which a replacement of this handle joins.
                     let _ = thread::Builder::new()
                         .name("droidbridge-tsnet-exit".to_owned())
-                        .spawn(on_exit);
+                        .spawn(move || {
+                            let served = status_at_exit
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .origin
+                                .is_some();
+                            on_exit(served);
+                        });
                 }
             })
             .map_err(|error| format!("cannot watch tsnet helper: {error}"))?;

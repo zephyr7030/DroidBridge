@@ -14,8 +14,8 @@ use contract::{
 use daemon::network::{
     CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress, CaptureRegistry, CaptureStep,
     LinkFacts, NativeNetworkPort, NetworkHostSource, SOCKET_TABLES, SourceDump, complete_prefix,
-    default_interface_of, dns_servers_from_snapshot, interface_entries, link_facts, parse_sockets,
-    reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
+    default_interface_of, dns_servers_from_snapshot, interface_entries, least_silence, link_facts,
+    parse_sockets, reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -118,6 +118,50 @@ const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
+
+fn socket_message(inode: u32, silence_ms: u32) -> Vec<u8> {
+    let mut body = vec![0; 72];
+    body[68..72].copy_from_slice(&inode.to_ne_bytes());
+    let mut info = vec![0; 104];
+    info[52..56].copy_from_slice(&silence_ms.to_ne_bytes());
+    body.extend_from_slice(&attribute(8, &[0]));
+    body.extend_from_slice(&attribute(2, &info));
+    netlink_message(20, &body)
+}
+
+#[test]
+fn the_silence_of_a_program_is_that_of_its_own_connection_heard_last() {
+    let mut dump = socket_message(7, 10);
+    dump.extend_from_slice(&socket_message(8, 9_000));
+    dump.extend_from_slice(&socket_message(9, 4_000));
+    dump.extend_from_slice(&netlink_done());
+    let silence = |inodes: &[u32]| least_silence(&dump, inodes).unwrap();
+    assert_eq!(silence(&[8, 9]), Some(Duration::from_millis(4_000)));
+    assert_eq!(silence(&[8]), Some(Duration::from_millis(9_000)));
+    assert_eq!(silence(&[]), None);
+}
+
+/// The one test here that asks the real kernel, whose layout of these facts the parser relies on.
+#[cfg(unix)]
+#[test]
+fn the_kernel_tells_how_long_a_connection_has_been_silent() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut near = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (mut far, _) = listener.accept().unwrap();
+    let silence = || daemon::network::tcp_silence(std::process::id(), port).unwrap();
+    let pause = Duration::from_millis(600);
+    for _ in 0..2 {
+        far.write_all(b"x").unwrap();
+        near.read_exact(&mut [0]).unwrap();
+        assert!(silence() < pause / 2);
+        thread::sleep(pause);
+        assert!(silence() >= pause / 2);
+    }
+    assert_eq!(daemon::network::tcp_silence(std::process::id(), 1), None);
+}
 
 /// The link and address dumps one ordinary Magisk host sees: a loopback device and an
 /// addressed uplink.

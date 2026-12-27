@@ -6,7 +6,7 @@
 //! authority and one file format.
 
 use crate::{
-    CloudflaredCommand, CloudflaredHandle, CloudflaredState, OAuthPersistence, OAuthRecords,
+    CloudflaredHandle, CloudflaredHost, CloudflaredState, OAuthPersistence, OAuthRecords,
     OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle, TsnetMode, TsnetPhase,
     TsnetRoute, clear_tsnet_state, tsnet_state_dir,
 };
@@ -308,7 +308,7 @@ pub struct RemoteAccessManager {
     tsnet: Option<TsnetHandle>,
     /// Helpers in a row that ended before they reached the tailnet.
     tsnet_failures: u32,
-    cloudflared_command: Option<CloudflaredCommand>,
+    cloudflared_host: Option<CloudflaredHost>,
     cloudflared: Option<CloudflaredHandle>,
     /// Runs in a row that ended early.
     cloudflared_failures: u32,
@@ -327,7 +327,7 @@ impl RemoteAccessManager {
             tsnet_dns: Vec::new(),
             tsnet: None,
             tsnet_failures: 0,
-            cloudflared_command: None,
+            cloudflared_host: None,
             cloudflared: None,
             cloudflared_failures: 0,
             transport_error: None,
@@ -345,8 +345,8 @@ impl RemoteAccessManager {
     }
 
     /// The host that has `cloudflared` says how to run it; one that has not offers no such transport.
-    pub fn set_cloudflared(&mut self, command: Option<CloudflaredCommand>) {
-        self.cloudflared_command = command;
+    pub fn set_cloudflared(&mut self, host: Option<CloudflaredHost>) {
+        self.cloudflared_host = host;
     }
 
     pub fn update_tsnet_dns(&mut self, servers: Vec<String>) {
@@ -452,13 +452,17 @@ impl RemoteAccessManager {
             Some(ran) if ran < MAX_RETRY_DELAY => self.cloudflared_failures.saturating_add(1),
             _ => 0,
         };
-        let retry = retry_delay(self.cloudflared_failures);
-        let on_exit = Box::new(move || {
-            std::thread::sleep(retry);
+        let failures = self.cloudflared_failures;
+        let on_exit = Box::new(move |ran| {
+            std::thread::sleep(retry_delay(if ran < MAX_RETRY_DELAY {
+                failures
+            } else {
+                0
+            }));
             on_change();
         });
-        let started = match &self.cloudflared_command {
-            Some(command) => CloudflaredHandle::start(Arc::clone(command), token, on_exit)
+        let started = match &self.cloudflared_host {
+            Some(host) => CloudflaredHandle::start(host.clone(), token, on_exit)
                 .map_err(|error| format!("cannot start cloudflared: {error}")),
             None => Err("cloudflared is not installed".to_owned()),
         };
@@ -492,9 +496,9 @@ impl RemoteAccessManager {
         };
         let state_dir = tsnet_state_dir(self.store.base());
         let on_running = Arc::clone(&on_change);
-        let retry = retry_delay(self.tsnet_failures);
-        let on_exit = Box::new(move || {
-            std::thread::sleep(retry);
+        let failures = self.tsnet_failures;
+        let on_exit = Box::new(move |served| {
+            std::thread::sleep(retry_delay(if served { 0 } else { failures }));
             on_change();
         });
         match TsnetHandle::start(
@@ -733,7 +737,7 @@ impl RemoteAccessManager {
                 "enabled": false,
                 "transport": RemoteTransport::TailscaleFunnel.as_wire(),
                 "tsnet_available": tsnet_available,
-                "cloudflared_available": self.cloudflared_command.is_some(),
+                "cloudflared_available": self.cloudflared_host.is_some(),
                 "state": "off",
                 "tunnel_target": format!("http://127.0.0.1:{port}"),
                 "clients": [],
@@ -798,7 +802,7 @@ impl RemoteAccessManager {
             "enabled": settings.enabled,
             "transport": settings.transport.as_wire(),
             "tsnet_available": tsnet_available,
-            "cloudflared_available": self.cloudflared_command.is_some(),
+            "cloudflared_available": self.cloudflared_host.is_some(),
             "state": state,
             "tunnel_target": format!("http://127.0.0.1:{port}"),
             "clients": clients,

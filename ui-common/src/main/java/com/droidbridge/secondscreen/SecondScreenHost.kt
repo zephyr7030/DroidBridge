@@ -208,7 +208,7 @@ class SecondScreenHost(base: Context) {
     private val packageManager = base.packageManager
 
     /** Null on a phone that lacks one of them, which therefore has no second screen. */
-    private val displayFlags: Int? = REQUIRED_FLAGS.fold(0 as Int?) { all, name ->
+    private val displayFlags: Int? = Android13SecondScreen.flags(REQUIRED_FLAGS).fold(0 as Int?) { all, name ->
         val field = runCatching { DisplayManager::class.java.getField("VIRTUAL_DISPLAY_FLAG_$name") }.getOrNull()
         if (all == null || field == null) null else all or field.getInt(null)
     }
@@ -451,11 +451,12 @@ class SecondScreenHost(base: Context) {
             Handler(thread.looper),
         )
         try {
-            next.display = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+            val manager = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
                 .apply { isAccessible = true }
                 .newInstance(context)
-                .createVirtualDisplay(DISPLAY_NAME, width, height, densityDpi, reader.surface, flags)
-                ?: throw ScreenRefusal("NOT_SUPPORTED")
+            next.display = Android13SecondScreen.create {
+                manager.createVirtualDisplay(DISPLAY_NAME, width, height, densityDpi, reader.surface, flags)
+            } ?: throw ScreenRefusal("NOT_SUPPORTED")
         } catch (error: Exception) {
             thread.quitSafely()
             reader.close()
