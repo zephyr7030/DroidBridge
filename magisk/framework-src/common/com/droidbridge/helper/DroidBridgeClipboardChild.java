@@ -24,6 +24,8 @@ import org.json.JSONObject;
  * the native launcher closes the input.
  */
 public final class DroidBridgeClipboardChild {
+    /** Tells our clipboard accesses from those of other shell processes in Android's records. */
+    static final String ATTRIBUTION_TAG = "DroidBridge";
     private static final String SHELL_PACKAGE = "com.android.shell";
     private static final int SHELL_UID = 2_000;
     private static final int MAX_INPUT_BYTES = 262_144;

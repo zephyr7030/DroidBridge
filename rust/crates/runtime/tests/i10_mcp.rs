@@ -766,8 +766,29 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         (
             "command",
             json!({"action": "run", "input": {"command": "id", "run_as": "app"}, "extra": true}),
-            "params.arguments",
-            "expected an object with only action and input",
+            "params.arguments.extra",
+            concat!(
+                "unknown field; only action and input go here, and an action's fields go inside input: ",
+                r#"{"action":"run","input":{"extra":"..."}}"#
+            ),
+        ),
+        (
+            "context",
+            json!({"action": "catalog", "namespace": "command"}),
+            "params.arguments.namespace",
+            concat!(
+                "unknown field; only action and input go here, and an action's fields go inside input: ",
+                r#"{"action":"catalog","input":{"namespace":"..."}}"#
+            ),
+        ),
+        (
+            "command",
+            json!({"action": "catalog", "input": {"namespace": "command"}}),
+            "params.name",
+            concat!(
+                "only the tool context has catalog; call context with ",
+                r#"{"action":"catalog","input":{"namespace":"command"}}"#
+            ),
         ),
         (
             "android",

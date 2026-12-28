@@ -74,15 +74,15 @@ final class ApiBinding implements PlatformBinding {
     }
 
     static ClipData readClip(IBinder service) throws RemoteException {
-        return clipboard(service).getPrimaryClip(SHELL_PACKAGE, null, 0, 0);
+        return clipboard(service).getPrimaryClip(SHELL_PACKAGE, DroidBridgeClipboardChild.ATTRIBUTION_TAG, 0, 0);
     }
 
     static void writeClip(IBinder service, ClipData clip) throws RemoteException {
-        clipboard(service).setPrimaryClip(clip, SHELL_PACKAGE, null, 0, 0);
+        clipboard(service).setPrimaryClip(clip, SHELL_PACKAGE, DroidBridgeClipboardChild.ATTRIBUTION_TAG, 0, 0);
     }
 
     static void clearClip(IBinder service) throws RemoteException {
-        clipboard(service).clearPrimaryClip(SHELL_PACKAGE, null, 0, 0);
+        clipboard(service).clearPrimaryClip(SHELL_PACKAGE, DroidBridgeClipboardChild.ATTRIBUTION_TAG, 0, 0);
     }
 
     private static IClipboard clipboard(IBinder service) throws RemoteException {

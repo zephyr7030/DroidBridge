@@ -62,7 +62,8 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- Check device, Runtime readiness and capabilities with status. A task need not start with it: call the tool you need, and check status when a call fails.\n",
                 "- status.product names the installed version, the newest signed release once checked, and DroidBridge's source and issue URLs.\n",
                 "- Use detail=\"full\" for versions, grants and compatibility.\n",
-                "- catalog with namespace=<tool> lists that tool's actions and every field their input takes. Read it before an action whose fields you cannot see.\n",
+                "- catalog lists the actions of any tool and every field they take. Only this tool, context, has it: call context with {\"action\":\"catalog\",\"input\":{\"namespace\":\"visual\"}} for the fields of visual. Read it before an action whose fields you cannot see.\n",
+                "- In every tool the action's fields go inside input, not beside it.\n",
                 "- diagnostics returns the fault records the App's diagnostics export holds."
             ),
             true,
@@ -75,7 +76,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- Inspect, read, write, manage, archive and download files. Folders missing on the way to a new file are created.\n",
                 "- Paged reads: advance offset by returned_bytes until truncated=false; encoding=\"base64\" for binary files.\n",
-                "- Async operations return task_id."
+                "- Async operations return a task_id: follow it with task_control get."
             ),
             false,
             true,
@@ -86,7 +87,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Shell commands",
             concat!(
                 "- Run commands with an explicit, supported run_as.\n",
-                "- Use as_task=true for long-running commands.\n",
+                "- For a long-running command set as_task=true and a timeout_ms that is long enough: without one it is stopped after 30 seconds, as a Task too. Follow the task_id with task_control get.\n",
                 "- To install an APK, use android package install. Android's own installer commands cannot read /sdcard.\n",
                 "- Success: state=\"completed\" and exit_code=0, including the nested command result."
             ),
@@ -98,9 +99,9 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"network" => (
             "Network",
             concat!(
-                "- Inspect networks, diagnose connections, capture or inject packets.\n",
+                "- Inspect interfaces, routes, DNS servers and sockets, diagnose connections, capture or inject packets.\n",
                 "- Capture: select an interface, filter and limits; retain capture_id and task_id.\n",
-                "- Stop the capture, confirm Task completion, then read the retained capture."
+                "- Stop the capture, wait for its Task to end with task_control get, then read the retained capture."
             ),
             false,
             true,
@@ -150,6 +151,7 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- List, inspect, save, enable, delete and run automations.\n",
                 "- Read current records; supply expected_revision where required.\n",
                 "- save creates an automation, or updates the one named by automation_id. Each step that uses a tool is {\"type\":\"call\",\"tool\":...,\"action\":...,\"args\":...}; several go into a sequence.\n",
+                "- A trigger for every day at 07:30: {\"type\":\"rrule\",\"rrule\":\"DTSTART:20260101T073000\\nRRULE:FREQ=DAILY\",\"timezone\":\"Asia/Shanghai\"}. DTSTART gives the time of day in timezone, and no run comes before its date.\n",
                 "- Trigger manual runs only when asked to. element resolves targets by text at run time.\n",
                 "- run only asks for a run. See how it went with get: the run appears in its history, with the step that failed."
             ),
@@ -162,7 +164,8 @@ const fn presentation(name: &str) -> ToolPresentation {
             "Tasks",
             concat!(
                 "- List, inspect or cancel Tasks by task_id.\n",
-                "- Poll get until completed, failed, cancelled or interrupted; inspect result/error. While it runs, progress gives the newest output of a command or the bytes a download has received.\n",
+                "- get waits for the Task to end and returns at most 45 seconds later. If it still runs then, call get again; no pause is needed in between. progress gives the newest output of a command or the bytes a download has received.\n",
+                "- A Task ends as completed, failed, cancelled or interrupted; then read result or error.\n",
                 "- cancel_requested=true alone does not confirm cancellation; check the terminal state."
             ),
             false,
@@ -191,6 +194,12 @@ fn tool_examples(name: &str, run_as: &str) -> Result<Value, DomainError> {
                 "action": "status",
                 "input": {
                     "detail": "full"
+                }
+            },
+            {
+                "action": "catalog",
+                "input": {
+                    "namespace": "command"
                 }
             },
             {
@@ -324,7 +333,7 @@ fn tool_examples(name: &str, run_as: &str) -> Result<Value, DomainError> {
                     "enabled": true,
                     "trigger": {
                         "type": "rrule",
-                        "rrule": "DTSTART:20270101T073000\nRRULE:FREQ=DAILY",
+                        "rrule": "DTSTART:20260101T073000\nRRULE:FREQ=DAILY",
                         "timezone": "Asia/Shanghai"
                     },
                     "action": {
@@ -884,10 +893,7 @@ impl<H: McpHost> McpFacade<H> {
         else {
             return invalid_params(id, field_detail("params.name", "not an advertised tool"));
         };
-        let Some(arguments) = params["arguments"]
-            .as_object()
-            .filter(|arguments| only_keys(arguments, &["action", "input"]))
-        else {
+        let Some(arguments) = params["arguments"].as_object() else {
             return invalid_params(
                 id,
                 field_detail(
@@ -896,6 +902,32 @@ impl<H: McpHost> McpFacade<H> {
                 ),
             );
         };
+        let action = arguments.get("action").and_then(Value::as_str);
+        if action == Some("catalog") && name != "context" {
+            let corrected = json!({"action": "catalog", "input": {"namespace": name}});
+            return invalid_params(
+                id,
+                field_detail(
+                    "params.name",
+                    &format!("only the tool context has catalog; call context with {corrected}"),
+                ),
+            );
+        }
+        if let Some(stray) = arguments
+            .keys()
+            .find(|key| !["action", "input"].contains(&key.as_str()))
+        {
+            let corrected = json!({"action": action.unwrap_or("..."), "input": {stray: "..."}});
+            return invalid_params(
+                id,
+                field_detail(
+                    &format!("params.arguments.{stray}"),
+                    &format!(
+                        "unknown field; only action and input go here, and an action's fields go inside input: {corrected}"
+                    ),
+                ),
+            );
+        }
         // A failure this facade answers itself is named the way the Runtime names one, so a caller
         // reads `<tool>.<action>` from either.
         let operation = match arguments.get("action").and_then(Value::as_str) {
@@ -1351,7 +1383,7 @@ impl<H: McpHost> McpFacade<H> {
                 "artifact_query": {"operation": "read", "uri": uri},
             }))
             .await?;
-        let (Some("image"), Some(size), Some(mime), Some(mut descriptor)) = (
+        let (Some("image"), Some(size), Some(mime), Some(descriptor)) = (
             reply.payload.get("kind").and_then(Value::as_str),
             reply.payload.get("size").and_then(Value::as_u64),
             reply.payload.get("mime").and_then(Value::as_str),
@@ -1366,21 +1398,9 @@ impl<H: McpHost> McpFacade<H> {
         {
             return Err(invalid_host_reply());
         }
-        // Up to 8 MiB of file reads stay off the async workers that serve other exchanges.
-        let bytes = tokio::task::spawn_blocking(move || {
-            let mut bytes = Vec::new();
-            descriptor
-                .by_ref()
-                .take(size.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        })
-        .await
-        .map_err(|_| invalid_host_reply())?
-        .map_err(|_| invalid_host_reply())?;
-        if bytes.len() as u64 != size {
-            return Err(invalid_host_reply());
-        }
+        let bytes = read_exactly(descriptor, size)
+            .await
+            .ok_or_else(invalid_host_reply)?;
         Ok(Some(json!({
             "type": "image",
             "data": STANDARD.encode(bytes),
@@ -1489,7 +1509,7 @@ impl<H: McpHost> McpFacade<H> {
         if reply.payload.get("error").and_then(Value::as_str) == Some("not_found") {
             return invalid_params(id, field_detail("params.uri", "no such resource"));
         }
-        let (Some(kind), Some(size), Some(mut descriptor)) = (
+        let (Some(kind), Some(size), Some(descriptor)) = (
             reply.payload.get("kind").and_then(Value::as_str),
             reply.payload.get("size").and_then(Value::as_u64),
             reply.descriptor,
@@ -1499,17 +1519,9 @@ impl<H: McpHost> McpFacade<H> {
         if reply.payload.get("uri").and_then(Value::as_str) != Some(uri) {
             return internal_error(id);
         }
-        let mut bytes = Vec::new();
-        if descriptor
-            .by_ref()
-            .take(size.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 != size
-        {
+        let Some(bytes) = read_exactly(descriptor, size).await else {
             return internal_error(id);
-        }
-        drop(descriptor);
+        };
         let mime = reply.payload.get("mime").and_then(Value::as_str);
         let contents = match kind {
             "stdout" | "stderr" | "data" => match String::from_utf8(bytes) {
@@ -2034,6 +2046,21 @@ fn legacy_projection(response: McpResponse, tool_list: bool) -> McpResponse {
         }
     }
     json_response(response.status, &message)
+}
+
+/// The whole artifact behind `descriptor`, if it holds `size` bytes. Reading megabytes stays off the
+/// async workers that serve other exchanges.
+async fn read_exactly(descriptor: std::fs::File, size: u64) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        descriptor
+            .take(size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 == size).then_some(bytes)
+    })
+    .await
+    .ok()?
 }
 
 fn only_keys(params: &Map<String, Value>, allowed: &[&str]) -> bool {

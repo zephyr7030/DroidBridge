@@ -1,5 +1,16 @@
 # Changelog / 更新日志
 
+## 0.9.9
+
+New
+- Android's clipboard records now mark what DroidBridge read or wrote with the tag "DroidBridge", on Android 14 and later.
+
+Changed
+- The descriptions agents read are clearer, so they need fewer attempts to look up a tool, wait for a long task or set a daily automation. Gemini may ask you to allow the tools again.
+
+Fixed
+- An agent that calls a tool the wrong way is now told which part is wrong and how to write it.
+
 ## 0.9.8
 
 New

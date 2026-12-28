@@ -273,14 +273,18 @@ pub fn validate_command_input(call: &CommandCall) -> Result<(), DomainError> {
             "command.run max_output_bytes is out of bounds",
         ));
     }
-    let timeout_max = match input.run_as {
-        RunAs::Root => COMMAND_ROOT_TIMEOUT_MAX_MS,
-        _ => COMMAND_APP_TIMEOUT_MAX_MS,
+    let (timeout_max, refusal) = match input.run_as {
+        RunAs::Root => (
+            COMMAND_ROOT_TIMEOUT_MAX_MS,
+            "timeout_ms must be 1000 to 3600000 for run_as=root",
+        ),
+        _ => (
+            COMMAND_APP_TIMEOUT_MAX_MS,
+            "timeout_ms must be 1000 to 150000 for run_as=app or shell",
+        ),
     };
     if !(COMMAND_MIN_TIMEOUT_MS..=timeout_max).contains(&input.timeout_ms) {
-        return Err(DomainError::invalid(
-            "command.run timeout_ms is out of bounds",
-        ));
+        return Err(DomainError::invalid(refusal));
     }
     Ok(())
 }

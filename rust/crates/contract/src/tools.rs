@@ -687,7 +687,7 @@ pub struct CommandRunInput {
     #[serde(default = "d64k")]
     #[schemars(range(min = 1024, max = 1048576))]
     pub max_output_bytes: u64,
-    /// Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.
+    /// Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.
     #[serde(default)]
     pub as_task: bool,
 }

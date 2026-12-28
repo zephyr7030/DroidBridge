@@ -29,11 +29,12 @@ internal object ShizukuClipboardReader {
             .invoke(null, "clipboard")
         val clipboard = Class.forName("android.content.IClipboard\$Stub").getMethod("asInterface", IBinder::class.java)
             .invoke(null, binder)
-        // Newer versions added an attribution tag and a device id; null and 0 are their defaults.
+        // Newer versions added an attribution tag and a device id, whose default is 0.
         val method = Class.forName("android.content.IClipboard").methods.single { it.name == "getPrimaryClip" }
         val values = method.parameterTypes.mapIndexed<Class<*>, Any?> { index, type ->
             when {
                 index == 0 -> SHELL_PACKAGE
+                type == String::class.java -> ATTRIBUTION_TAG
                 type == Int::class.javaPrimitiveType -> 0
                 else -> null
             }
@@ -43,6 +44,9 @@ internal object ShizukuClipboardReader {
     }
 
     private const val SHELL_PACKAGE = "com.android.shell"
+
+    /** Tells our clipboard accesses from those of other shell processes in Android's records. */
+    private const val ATTRIBUTION_TAG = "DroidBridge"
 
     /** One more than the Runtime accepts, so a longer text is refused there instead of cut silently. */
     private const val MAX_CHARACTERS = 65_537

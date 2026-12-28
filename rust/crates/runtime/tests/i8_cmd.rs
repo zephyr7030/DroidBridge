@@ -561,6 +561,24 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
         validate_command_input(&invalid).unwrap_err().code,
         ErrorCode::InvalidArgument
     );
+    // The refusal names the limits of the identity asked for.
+    for (run_as, limit) in [
+        (RunAs::App, runtime::COMMAND_APP_TIMEOUT_MAX_MS),
+        (RunAs::Shell, runtime::COMMAND_APP_TIMEOUT_MAX_MS),
+        (RunAs::Root, runtime::COMMAND_ROOT_TIMEOUT_MAX_MS),
+    ] {
+        let mut call = run_call(run_as, false);
+        let CommandCall::Run(input) = &mut call;
+        input.timeout_ms = limit;
+        validate_command_input(&call).unwrap();
+        let CommandCall::Run(input) = &mut call;
+        input.timeout_ms = limit + 1;
+        let reason = validate_command_input(&call).unwrap_err().reason;
+        assert!(
+            reason.contains(&format!("{} to {limit} ", runtime::COMMAND_MIN_TIMEOUT_MS)),
+            "{reason}"
+        );
+    }
     let probing = ScriptedPort::new();
     probing.script(RunAs::App, Ok(exited(0)));
     let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, probing.clone());

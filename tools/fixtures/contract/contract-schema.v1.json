@@ -819,7 +819,7 @@
           "type": "object",
           "properties": {
             "as_task": {
-              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "description": "Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.",
               "type": "boolean",
               "default": false
             },
@@ -3108,7 +3108,7 @@
           "type": "object",
           "properties": {
             "as_task": {
-              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "description": "Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.",
               "type": "boolean",
               "default": false
             },
@@ -8078,7 +8078,7 @@
           "type": "object",
           "properties": {
             "as_task": {
-              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "description": "Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.",
               "type": "boolean",
               "default": false
             },
@@ -10056,7 +10056,7 @@
           "type": "object",
           "properties": {
             "as_task": {
-              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "description": "Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.",
               "type": "boolean",
               "default": false
             },
@@ -11842,7 +11842,7 @@
           "type": "object",
           "properties": {
             "as_task": {
-              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "description": "Return a task_id immediately. task_control get waits for the end; then inspect result.state and result.exit_code.",
               "type": "boolean",
               "default": false
             },
