@@ -89,7 +89,9 @@ pub mod process {
         }
         let canonical_base = PathBuf::from("/data/adb/droidbridge").join(module_id);
         let mut backoff = RestartBackoff::default();
-        let mut update_at_boot = false;
+        // An init-managed supervisor has a fixed process group and boot-parsed RC. Replacing
+        // it with a child would make init restart the service and race the replacement.
+        let mut update_at_boot = std::env::var_os(UPDATE_AT_BOOT).is_some();
         loop {
             // The daemon's stderr outlives the process that wrote it: it is the only record of a
             // panic, which the fault store reports as an exit code alone. The log lives in the

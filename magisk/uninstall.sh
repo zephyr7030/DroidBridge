@@ -1,5 +1,9 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
+# Stop the non-oneshot init service before killing its processes, or init will restart it.
+case "${MODDIR##*/}" in
+    droidbridge|droidbridge_debug) setprop ctl.stop "${MODDIR##*/}_supervisor" >/dev/null 2>&1 ;;
+esac
 for pid in $(pidof droidbridge-supervisor droidbridged 2>/dev/null); do
     exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
     case "$exe" in

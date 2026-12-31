@@ -1,17 +1,25 @@
 SKIPUNZIP=0
 
-# APatch and KernelSU both report a Magisk version for compatibility, so each is asked for itself
-# first and Magisk answers only for an installer that claims to be neither.
-if [ "${APATCH:-false}" = "true" ]; then
-    ROOT_PROVIDER=apatch
-elif [ "${KSU:-false}" = "true" ]; then
-    ROOT_PROVIDER=kernelsu
-else
-    ROOT_PROVIDER=magisk
-fi
+. "$MODPATH/root-environment.sh"
+ROOT_PROVIDER=$(detect_root_provider)
 printf '%s\n' "$ROOT_PROVIDER" > "$MODPATH/root-provider" || abort "! Cannot record the root provider"
 
+# KernelSU collects module initrc/*.rc at installation time for the next boot.
+# Magisk/APatch and old or late-loaded KernelSU keep the existing service.sh backend.
+KSUD=/data/adb/ksud
+if [ ! -x "$KSUD" ]; then
+    KSUD=$(command -v ksud)
+fi
+if supports_initrc "$ROOT_PROVIDER" "$KSUD" && write_initrc "$MODPATH" "$(basename "$MODPATH")"; then
+    set_perm_recursive "$MODPATH/initrc" 0 0 0755 0644
+    ui_print "- Android init supervision available after reboot (with service.sh fallback)"
+else
+    rm -rf "$MODPATH/initrc"
+    ui_print "- Using the existing DroidBridge supervisor"
+fi
+
 set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/root-environment.sh" 0 0 0644
 set_perm "$MODPATH/frontend.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/root-provider" 0 0 0644
@@ -37,7 +45,10 @@ fi
 # turns itself off until the restart. The live module.prop is still the old version's here.
 if [ "$BOOTMODE" = "true" ] && pidof droidbridge-supervisor >/dev/null; then
     running=$(sed -n 's/^versionCode=//p' "/data/adb/modules/$(basename "$MODPATH")/module.prop")
-    if [ "${running:-0}" -ge 8005 ]; then
+    name=$(init_service_name "$(basename "$MODPATH")")
+    if [ "$(getprop "init.svc.$name")" = running ] || [ "$(getprop "init.svc.$name")" = restarting ]; then
+        ui_print "- Restart the phone to update the init-managed DroidBridge"
+    elif [ "${running:-0}" -ge 8005 ]; then
         ui_print "- DroidBridge changes to this version by itself. Restart only if the app asks for it"
     else
         ui_print "- Restart the phone to finish the update"

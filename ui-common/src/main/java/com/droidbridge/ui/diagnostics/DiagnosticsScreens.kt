@@ -176,7 +176,25 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
             }
             item { GroupCard(Modifier.padding(top = 16.dp)) {
                 Fact(R.string.diag_apk_version, apkVersion, absent, "apk_version", R.drawable.ic_android)
-                Fact(R.string.diag_runtime_host, runtimeHost.text("host") ?: session.text("host"), absent, "runtime_host", R.drawable.ic_memory)
+                val host = runtimeHost.text("host") ?: session.text("host")
+                if (host == "magisk_backend") {
+                    val provider = when (session.text("root_provider")) {
+                        "magisk" -> "Magisk"
+                        "kernelsu" -> "KernelSU"
+                        "apatch" -> "APatch"
+                        else -> absent
+                    }
+                    Fact(R.string.diag_runtime_host, stringResource(R.string.diag_root_backend), absent, "runtime_host", R.drawable.ic_memory)
+                    Fact(R.string.diag_root_provider, provider, absent, "root_provider", R.drawable.ic_verified_user)
+                    val supervision = when (session.text("supervision")) {
+                        "init" -> "Android init"
+                        "supervisor" -> stringResource(R.string.diag_builtin_supervisor)
+                        else -> null
+                    }
+                    Fact(R.string.diag_supervision, supervision, absent, "supervision", R.drawable.ic_terminal)
+                } else {
+                    Fact(R.string.diag_runtime_host, host, absent, "runtime_host", R.drawable.ic_memory)
+                }
                 Fact(R.string.diag_component_version, runtimeHost.text("component_version"), absent, "component_version", R.drawable.ic_extension)
                 magisk.text("daemon_version")?.let { Fact(R.string.diag_daemon_version, it, absent, "daemon_version", R.drawable.ic_terminal) }
                 magisk.text("module_version")?.let { Fact(R.string.diag_module_version, it, absent, "module_version", R.drawable.ic_extension) }

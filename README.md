@@ -62,7 +62,7 @@ You need Android 13 to 17. Pick an edition:
 | **Root edition** | arm64 phones rooted with Magisk, KernelSU or APatch. Runs on its own in the background and starts at boot | `droidbridge-magisk-<version>.zip` from the newest [`magisk-v` release](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true) |
 
 - **DroidBridge:** install the APK and open it. Later versions arrive on the app's **Updates** page.
-- **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions; from 0.8.5 on, they need no reboot.
+- **Root edition:** install the ZIP in your root manager, reboot, then open **DroidBridge Root**, which comes with the module. Your root manager offers later versions; from 0.8.5 on, they normally need no reboot. On KernelSU with init.rc injection, Android init can restart DroidBridge’s supervisor if it exits; this mode requires a reboot for module updates. Other root environments keep the existing supervisor. The Root app’s Diagnostics page reports the installed root manager and actual supervision mode.
 
 Both editions can be installed on the same phone without getting in each other's way.
 
