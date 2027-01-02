@@ -96,6 +96,10 @@ struct TunnelDiagnosticEvent {
     attempts: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     elapsed_ms: Option<u64>,
+    /// From when the control plane made a command to its arrival, by the clocks of both: one that
+    /// is off shifts every value alike, also below zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     backoff_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,6 +140,7 @@ impl TunnelDiagnostics {
             command_count: None,
             attempts: None,
             elapsed_ms: None,
+            queued_ms: None,
             backoff_ms: None,
             error: None,
             reason: None,
@@ -232,9 +237,13 @@ impl TunnelDiagnostics {
         instance_id: Uuid,
         request_id: &str,
         rpc_method: Option<String>,
+        created_at: &str,
     ) {
         let mut event = Self::event("command_received", instance_id);
         event.request_ref = Some(redacted_ref(request_id));
+        event.queued_ms = chrono::DateTime::parse_from_rfc3339(created_at)
+            .ok()
+            .map(|created| event.at_ms.saturating_sub(created.timestamp_millis()));
         event.rpc_method = rpc_method;
         self.push(|_| {}, Some(event));
     }
@@ -1030,6 +1039,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             self.instance_id,
             &base.request_id,
             rpc_method.clone(),
+            &command.created_at,
         );
         let received_epoch_ms = now_epoch_ms();
         self.last_call_epoch_ms
@@ -1144,6 +1154,7 @@ impl<H: McpHost + 'static> TunnelClient<H> {
             self.instance_id,
             &base.request_id,
             Some("session_termination".to_owned()),
+            &command.created_at,
         );
         let status = if base.channel == "main" { 405 } else { 400 };
         let response = TunnelResponse::ack(&base, status, "session_termination_response");
@@ -2404,20 +2415,21 @@ mod tests {
         let diagnostics = TunnelDiagnostics::new();
         let id = Uuid::new_v4();
         diagnostics.record_started(id);
-        diagnostics.record_command_received(id, "req-first", Some("tools/call".to_owned()));
+        let created_at = chrono::Utc::now() - chrono::TimeDelta::milliseconds(1_500);
+        let created_at = created_at.to_rfc3339();
+        let tool = || Some("tools/call".to_owned());
+        diagnostics.record_command_received(id, "req-first", tool(), &created_at);
         for _ in 0..200 {
             diagnostics.record_poll_ok(id, 204, 0, Duration::from_millis(5), false);
         }
         let snap = diagnostics.snapshot("running", 0, None);
         assert_eq!(snap["counters"]["polls_ok"].as_u64().unwrap(), 200);
         assert_eq!(snap["events"].as_array().unwrap().len(), 2);
+        let queued = snap["events"][1]["queued_ms"].as_i64().unwrap();
+        assert!((1_500..10_000).contains(&queued), "{queued}");
 
         for i in 0..100 {
-            diagnostics.record_command_received(
-                id,
-                &format!("req-{i}"),
-                Some("tools/call".to_owned()),
-            );
+            diagnostics.record_command_received(id, &format!("req-{i}"), tool(), &created_at);
         }
         let bounded = diagnostics.snapshot("running", 0, None);
         assert_eq!(

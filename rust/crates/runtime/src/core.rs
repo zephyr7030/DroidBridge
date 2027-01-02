@@ -1,13 +1,14 @@
 use crate::automation_execution::AUTOMATION_ADMISSION_BYTES;
 use crate::{
-    AdmittedExecution, ArtifactPort, AutomationClock, CapabilityPort, CapabilitySnapshot,
-    ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, HostControlPort,
-    NetworkDefaultChangedEvent, NetworkDefaultEventPlane, NetworkDefaultEventSource,
-    NetworkDefaultSourceRegistration, NetworkDefaultSubscription, NetworkEventDelivery,
-    NotificationEvents, PersistencePort, RESERVE_FLOOR_BYTES, RETAINED_MUTATION_RECORD_BYTES,
-    RETAINED_RESULT_LIMIT_BYTES, RecoveryProof, RetainedMutationRecord, RuntimeState,
-    STORE_LIMIT_BYTES, SYNCHRONOUS_RECORD_BYTES, SynchronousExecutionRecord,
-    SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin, TaskRecord,
+    AdmittedExecution, AdvisedReason, ArtifactPort, AutomationClock, CapabilityPort,
+    CapabilitySnapshot, ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord,
+    HostControlPort, NetworkDefaultChangedEvent, NetworkDefaultEventPlane,
+    NetworkDefaultEventSource, NetworkDefaultSourceRegistration, NetworkDefaultSubscription,
+    NetworkEventDelivery, NotificationEvents, PersistencePort, RESERVE_FLOOR_BYTES,
+    RETAINED_MUTATION_RECORD_BYTES, RETAINED_RESULT_LIMIT_BYTES, RecoveryProof,
+    RetainedMutationRecord, RuntimeState, STORE_LIMIT_BYTES, SYNCHRONOUS_RECORD_BYTES,
+    SynchronousExecutionRecord, SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin,
+    TaskRecord,
 };
 use chrono::DateTime;
 use contract::{
@@ -620,7 +621,7 @@ where
         if !self.make_room(&mut state, growth.saturating_add(reservation))? {
             return Err(DomainError::new(
                 ErrorCode::ResourceLimit,
-                "store settlement capacity is full",
+                STORE_BUSY.reason,
             ));
         }
         let mut lifecycle = TaskLifecycle::new();
@@ -1674,7 +1675,7 @@ where
         if !self.make_room(&mut state, growth)? {
             return Err(DomainError::new(
                 ErrorCode::ResourceLimit,
-                "store capacity is full",
+                STORE_BUSY.reason,
             ));
         }
         state.used_bytes = state
@@ -2094,14 +2095,19 @@ fn encoded_cancel_terminal_bytes(ended_at: &str, error: &PublicError) -> Result<
     })
 }
 
+/// The error reason where the calls that still run leave no room in the store for another.
+pub(crate) const STORE_BUSY: AdvisedReason = AdvisedReason {
+    reason: "the running calls fill the store",
+    guidance: concat!(
+        "Too many calls are running at once, and this one did not run. Wait for one to finish, ",
+        "then send it again."
+    ),
+};
+
 /// Refuses a call for which the running ones leave no room. They end by themselves.
 fn busy_error(operation: &str) -> PublicError {
     PublicError {
-        message: Some(
-            "Too many calls are running at once, and this one did not run. Wait for one to \
-             finish, then send it again."
-                .to_owned(),
-        ),
+        message: Some(STORE_BUSY.guidance.to_owned()),
         ..public_error(ErrorCode::ResourceLimit, operation, true)
     }
 }

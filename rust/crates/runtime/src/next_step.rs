@@ -66,6 +66,7 @@ fn by_reason(reason: &str) -> Option<&'static str> {
             advice(
                 &[
                     crate::EDITOR_REFUSED_TEXT,
+                    crate::core::STORE_BUSY,
                     crate::TEXT_LEFT_ON_CLIPBOARD,
                     crate::filesystem::NO_EXCHANGE,
                 ],
@@ -228,6 +229,16 @@ mod tests {
         };
         assert!(message("notification").contains("List the notifications again"));
         assert!(message("interact").contains("Call visual observe again"));
+    }
+
+    #[test]
+    fn a_full_store_is_not_answered_with_asking_for_less() {
+        let arguments = json!({"action": "run", "input": {"command": "true"}});
+        let error = with_next_step(
+            json!({"code": "RESOURCE_LIMIT", "details": {"reason": crate::core::STORE_BUSY.reason}}),
+            arguments.as_object().unwrap(),
+        );
+        assert_eq!(error["message"], crate::core::STORE_BUSY.guidance);
     }
 
     #[test]

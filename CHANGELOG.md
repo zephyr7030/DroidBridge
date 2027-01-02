@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## 0.9.11
+
+Changed
+- Root edition: Diagnostics names the root manager that is installed, such as KernelSU, instead of Magisk for all of them. Thanks to zwz211123.
+- The exported diagnostics tell how long each call through the ChatGPT tunnel waited before it reached the phone.
+
+Fixed
+- When running calls leave no room for a new task, agents are told to wait and try again, not to ask for less data.
+
 ## 0.9.10
 
 New

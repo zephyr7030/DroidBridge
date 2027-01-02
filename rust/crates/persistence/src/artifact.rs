@@ -327,11 +327,11 @@ impl ArtifactStore {
         self.state_store.validate_lease(&self.lease)?;
         let path = self.path_for_ref(artifact_ref)?;
         match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
+            Ok(()) => sync_directory(path.parent().expect("artifact path has parent")),
+            // Its directory may be missing as well.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(error)),
         }
-        sync_directory(path.parent().expect("artifact path has parent"))
     }
 
     /// Removes every artifact file the manifest does not list. An end between writing a file and

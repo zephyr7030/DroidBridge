@@ -544,7 +544,7 @@ fn reserve_admission_capacity(state: &mut RuntimeState) -> Result<(), DomainErro
     if total > STORE_LIMIT_BYTES {
         return Err(DomainError::new(
             ErrorCode::ResourceLimit,
-            "store settlement capacity is full",
+            crate::core::STORE_BUSY.reason,
         ));
     }
     state.used_bytes += growth;
