@@ -371,12 +371,21 @@ impl Daemon {
         }
     }
 
+    fn supervision(&self) -> &'static str {
+        if std::env::var_os("DROIDBRIDGE_INIT_MANAGED").is_some() {
+            "init"
+        } else {
+            "supervisor"
+        }
+    }
+
     fn status(&self) -> Value {
         let slot = self.slot();
         let mut status = json!({
             "schema_version": 1,
             "module_id": self.identity.module_id,
             "root_provider": self.root_provider(),
+            "supervision": self.supervision(),
             "version_name": env!("CARGO_PKG_VERSION"),
             "version_code": VERSION_CODE,
             "started": slot.host.is_some(),
@@ -432,6 +441,7 @@ impl Daemon {
                 "started": started,
                 "host": "magisk_backend",
                 "root_provider": self.root_provider(),
+                "supervision": self.supervision(),
             },
         });
         if let Ok(response) = status

@@ -117,6 +117,8 @@
     <string name="diag_recent_failures">最近のエラー</string>
     <string name="diag_root_backend">Root バックエンド</string>
     <string name="diag_root_provider">Root 管理ツール</string>
+    <string name="diag_supervision">プロセス監視</string>
+    <string name="diag_builtin_supervisor">内蔵 supervisor</string>
     <string name="diag_runtime_host">Runtime ホスト</string>
     <string name="diag_runtime_readiness">Runtime の準備状態</string>
     <string name="diag_store_schema">ストアスキーマバージョン</string>

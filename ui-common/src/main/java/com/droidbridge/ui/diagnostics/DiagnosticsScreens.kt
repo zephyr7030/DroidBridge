@@ -186,6 +186,12 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
                     }
                     Fact(R.string.diag_runtime_host, stringResource(R.string.diag_root_backend), absent, "runtime_host", R.drawable.ic_memory)
                     Fact(R.string.diag_root_provider, provider, absent, "root_provider", R.drawable.ic_verified_user)
+                    val supervision = when (session.text("supervision")) {
+                        "init" -> "Android init"
+                        "supervisor" -> stringResource(R.string.diag_builtin_supervisor)
+                        else -> null
+                    }
+                    Fact(R.string.diag_supervision, supervision, absent, "supervision", R.drawable.ic_terminal)
                 } else {
                     Fact(R.string.diag_runtime_host, host, absent, "runtime_host", R.drawable.ic_memory)
                 }

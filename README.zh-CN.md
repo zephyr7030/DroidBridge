@@ -62,7 +62,7 @@
 | **Root 版** | 已用 Magisk、KernelSU 或 APatch 取得 Root 的 arm64 手机。后台独立运行，开机自启 | 最新的 [`magisk-v` 版本](https://github.com/zephyr7030/DroidBridge/releases?q=magisk-v&expanded=true)里的 `droidbridge-magisk-<版本>.zip` |
 
 - **卓爱桥：** 安装 APK 后打开。以后在 App 的 **更新** 页升级。
-- **Root 版：** 在 Root 管理器里安装 ZIP，重启，再打开随模块装好的 **DroidBridge Root**。以后由 Root 管理器提示更新；从 0.8.5 起，更新无需重启。
+- **Root 版：** 在 Root 管理器里安装 ZIP，重启，再打开随模块装好的 **DroidBridge Root**。以后由 Root 管理器提示更新；从 0.8.5 起，更新通常无需重启。支持 init.rc 注入的 KernelSU 环境可以由 Android init 在 supervisor 退出时重启它；此模式下模块更新需要重启手机。其他 Root 环境继续使用原有保活方案。在 Root App 的诊断页面可查看实际使用的 Root 管理器及保活方式。
 
 两个版本可以装在同一台手机上，互不影响。
 

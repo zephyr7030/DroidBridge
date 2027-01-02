@@ -115,6 +115,8 @@
     <string name="diag_recent_failures">最近的失败记录</string>
     <string name="diag_root_backend">Root 后端</string>
     <string name="diag_root_provider">Root 管理器</string>
+    <string name="diag_supervision">守护进程保活</string>
+    <string name="diag_builtin_supervisor">内置 supervisor</string>
     <string name="diag_runtime_host">运行环境宿主</string>
     <string name="diag_runtime_readiness">运行环境状态</string>
     <string name="diag_store_schema">存储结构版本</string>

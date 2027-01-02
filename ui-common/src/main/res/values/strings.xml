@@ -118,6 +118,8 @@
     <string name="diag_recent_failures">Recent failures</string>
     <string name="diag_root_backend">Root backend</string>
     <string name="diag_root_provider">Root manager</string>
+    <string name="diag_supervision">Process supervision</string>
+    <string name="diag_builtin_supervisor">Built-in supervisor</string>
     <string name="diag_runtime_host">Runtime host</string>
     <string name="diag_runtime_readiness">Runtime readiness</string>
     <string name="diag_store_schema">Store schema version</string>
