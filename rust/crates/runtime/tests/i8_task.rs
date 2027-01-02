@@ -289,7 +289,7 @@ async fn i8_task_g01_encoded_public_list_get_cancel_share_one_registry_and_exact
 }
 
 #[tokio::test]
-async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
+async fn i8_task_g04_history_makes_way_for_new_tasks_then_ends_by_age() {
     let (core, persistence, executions, _, _) = make_core();
     executions.set_cancel_cleanup_verified(true);
     let base = instant("2026-09-08T00:00:00.000Z");
@@ -314,17 +314,24 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
         .unwrap();
     }
     assert_eq!(persistence.snapshot().tasks.len(), 500);
-    assert_eq!(
-        core.admit_task(admission(501, base + Duration::seconds(2), base_ms + 2_000))
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::ResourceLimit
-    );
+    // A full history of Tasks from the last minutes refuses nothing: the oldest makes way.
+    let next = admission(501, base + Duration::seconds(2), base_ms + 2_000);
+    core.admit_task(next.clone()).await.unwrap();
+    core.cancel_task(
+        &next.task_id,
+        timestamp(base + Duration::seconds(3)),
+        base_ms + 3_000,
+    )
+    .await
+    .unwrap();
+    let kept = persistence.snapshot();
+    assert_eq!(kept.tasks.len(), 500);
+    assert!(kept.task(&uuid(0x8300_0000, 1)).is_none());
+    assert!(kept.task(&next.task_id).is_some());
 
     let after_replay_window = base_ms + DAY_MS + 2_000;
     let newest = admission(
-        501,
+        502,
         base + Duration::days(1) + Duration::milliseconds(1),
         after_replay_window,
     );
@@ -338,7 +345,7 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
     .unwrap();
     let retained = persistence.snapshot();
     assert_eq!(retained.tasks.len(), 500);
-    assert!(retained.task(&uuid(0x8300_0000, 1)).is_none());
+    assert!(retained.task(&uuid(0x8300_0000, 2)).is_none());
     assert!(retained.task(&newest.task_id).is_some());
 
     let after_history_window = base + Duration::days(9);

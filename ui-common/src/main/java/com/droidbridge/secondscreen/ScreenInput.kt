@@ -172,10 +172,11 @@ class ScreenInput(private val displayId: Int, private val stopped: () -> Boolean
         }
     }
 
-    /** Types [text] into whatever has input focus, as a keyboard that has a key for each character. */
+    /** Types [text] into whatever has input focus, by keys where a keyboard has one for each character. */
     private fun type(text: String) {
         val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
-            ?: throw ScreenRefusal("NOT_TYPABLE")
+            // No keyboard has keys for it, such as Chinese or an emoji.
+            ?: return ScreenReader(displayId, stopped).read { it.focusedEditor().insertText(text) }
         // Android drops events that were made long before they arrive.
         fun send(event: KeyEvent) = inject(KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0))
         val held = ArrayDeque<KeyEvent>()

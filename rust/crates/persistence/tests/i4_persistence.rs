@@ -626,6 +626,165 @@ async fn i4_g10_an_expired_large_input_frees_its_measured_size_for_the_next_admi
     assert!(canonical.reservations.is_empty());
 }
 
+/// A day of heavy use filled the store with requests still inside their replay window, and then every
+/// call was refused while status stayed ready, until the oldest was a day old (issue #12). What ended
+/// makes way for what is asked now.
+#[tokio::test]
+async fn i4_g10_a_store_full_of_recent_requests_and_tasks_still_admits_a_call() {
+    use contract::{ExecutionClass, MotherTool, PublicError, RunAs, RuntimeHost, TaskState};
+    use runtime::{
+        ExecutionCompletion, ExecutionOutcome, ExecutionPayload, ExecutorRecord, ProviderToken,
+        RecoveryProof, RuntimeCore, SynchronousAdmission, TaskAdmission, TaskAdmissionResult,
+        fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl},
+    };
+    const NOW_MS: u64 = 1_788_825_600_000;
+    const INPUT_BYTES: usize = 64 * 1024;
+
+    let (_directory, store, lease) = initialized_store("full-of-recent");
+    store
+        .compare_and_commit(&lease, 0, |state| {
+            for index in 0_u64..120 {
+                let request_id = id(10_000 + index * 3);
+                let task_id = id(10_001 + index * 3);
+                state.request_records.push(RequestRecord {
+                    request_id: request_id.clone(),
+                    payload_sha256: format!("{index:064x}"),
+                    expires_at_ms: Some(NOW_MS + 86_400_000 - 1_000 + index),
+                    task_id: Some(task_id.clone()),
+                    synchronous_execution: None,
+                    mutation_result: None,
+                });
+                state.tasks.push(StoredTask {
+                    agent: None,
+                    request_id: Some(request_id),
+                    task_id,
+                    execution_id: id(10_002 + index * 3),
+                    state: TaskState::Failed,
+                    cancel_requested: false,
+                    tool: MotherTool::Command,
+                    action: "run".to_owned(),
+                    created_at: format!("2026-09-07T22:{:02}:{:02}.000Z", index / 60, index % 60),
+                    started_at: None,
+                    ended_at: Some(format!(
+                        "2026-09-07T23:{:02}:{:02}.000Z",
+                        index / 60,
+                        index % 60
+                    )),
+                    waiting_reason: None,
+                    executor: Some(ExecutorRecord {
+                        host: RuntimeHost::ApkRuntime,
+                        provider: ProviderToken::AppNative,
+                        execution_class: ExecutionClass::App,
+                        capability_generation: 2,
+                        fence: contract::Fence {
+                            runtime_epoch: id(1),
+                            host_generation: 1,
+                            runtime_instance_id: id(2),
+                        },
+                    }),
+                    route: Some(StoredRoute::Command { run_as: RunAs::App }),
+                    payload: Some(ExecutionPayload::OpaqueOperation("p".repeat(INPUT_BYTES))),
+                    result: None,
+                    error: Some(PublicError {
+                        code: contract::ErrorCode::IoError,
+                        operation: "command.run".to_owned(),
+                        retryable: false,
+                        message: None,
+                        capability: None,
+                        details: None,
+                    }),
+                    reserved_bytes: runtime::RESERVE_FLOOR_BYTES,
+                    automation_owner: None,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let lease = Arc::new(lease);
+    let filled = store.load_measured(&lease).unwrap().1 as usize;
+    assert!(filled > 7 * 1024 * 1024 && filled < STORE_LIMIT_BYTES);
+
+    let capabilities = FakeCapabilities::new(ready_capability());
+    let executions = FakeExecutions::default();
+    executions.push(Ok(ExecutionCompletion {
+        fence: ready_capability().fence,
+        capability_generation: 2,
+        outcome: ExecutionOutcome::SynchronousCompleted {
+            result: serde_json::json!("ok"),
+            encoded_bytes: 4,
+        },
+        cleanup_verified: true,
+    }));
+    let core = RuntimeCore::new(
+        JsonPersistencePort::new(store.clone(), lease.clone()),
+        FakeArtifacts::default(),
+        executions,
+        capabilities.clone(),
+        FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
+    );
+    let call = SynchronousAdmission {
+        request_id: id(900),
+        payload_sha256: "90".repeat(32),
+        execution_id: id(901),
+        operation: "command.run".to_owned(),
+        route: domain::ExecutorRequest::Command(RunAs::App),
+        payload: ExecutionPayload::OpaqueOperation("i".repeat(INPUT_BYTES)),
+        settlement_bound_bytes: runtime::SETTLEMENT_BOUND_BYTES * 4,
+        now_ms: NOW_MS,
+    };
+    assert_eq!(
+        core.run_synchronous(call, "2026-09-08T00:00:00.500Z".to_owned(), NOW_MS + 500)
+            .await
+            .unwrap(),
+        serde_json::json!("ok")
+    );
+    let canonical = store.load(&lease).unwrap();
+    assert!(canonical.reservations.is_empty());
+    assert!(
+        !canonical
+            .tasks
+            .iter()
+            .any(|task| task.task_id == id(10_001))
+    );
+    assert!(
+        canonical
+            .tasks
+            .iter()
+            .any(|task| task.task_id == id(10_001 + 119 * 3)),
+        "the Task that ended last is kept"
+    );
+    // The answered call keeps its result for a replay, but not its input.
+    let answered = canonical
+        .request_records
+        .iter()
+        .find(|record| record.request_id == id(900))
+        .and_then(|record| record.synchronous_execution.as_ref())
+        .unwrap();
+    assert_eq!(
+        *answered.payload,
+        ExecutionPayload::OpaqueOperation("command.run".to_owned())
+    );
+
+    let task = TaskAdmission {
+        agent: None,
+        request_id: id(910),
+        payload_sha256: "91".repeat(32),
+        task_id: id(911),
+        execution_id: id(912),
+        tool: MotherTool::Command,
+        action: "run".to_owned(),
+        route: domain::ExecutorRequest::Command(RunAs::App),
+        payload: ExecutionPayload::OpaqueOperation("t".repeat(INPUT_BYTES)),
+        created_at: "2026-09-08T00:00:01.000Z".to_owned(),
+        settlement_bound_bytes: runtime::SETTLEMENT_BOUND_BYTES * 8,
+        now_ms: NOW_MS + 1_000,
+    };
+    assert!(matches!(
+        core.admit_task(task).await.unwrap(),
+        TaskAdmissionResult::Admitted(_)
+    ));
+}
+
 #[tokio::test]
 async fn i4_g10_a_result_over_the_retention_bound_is_not_rewritten_with_every_later_commit() {
     use contract::{ErrorCode, RunAs};
@@ -835,7 +994,7 @@ async fn i8_task_g02_cancel_round_trips_through_the_canonical_store() {
 }
 
 #[tokio::test]
-async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admission() {
+async fn i8_task_g04_real_store_full_of_recent_tasks_replays_and_admits() {
     use contract::{ExecutionClass, MotherTool, PublicError, RunAs, TaskState};
     use runtime::{
         ExecutionPayload, ExecutorRecord, ProviderToken, RecoveryProof, RuntimeCore, TaskAdmission,
@@ -941,14 +1100,14 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
         now_ms,
     };
 
-    let mut replay_admission = admission(1, BASE_MS + 1);
+    let mut replay_admission = admission(499, BASE_MS + 1);
     replay_admission.task_id = id(90_001);
     replay_admission.execution_id = id(88_001);
     let replay = core.admit_task(replay_admission).await.unwrap();
     let TaskAdmissionResult::Replay(replayed) = replay else {
         panic!("retained Task request was admitted again")
     };
-    assert_eq!(replayed.task_id, id(10_004));
+    assert_eq!(replayed.task_id, id(11_498));
     assert_eq!(replayed.state, TaskState::Cancelled);
     assert!(replayed.cancel_requested);
 
@@ -966,16 +1125,9 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
     let full = store.load(&lease).unwrap();
     assert!(full.reservations.is_empty());
     assert_eq!(full.tasks.len(), 500);
-    assert_eq!(
-        core.admit_task(admission(501, BASE_MS + 1))
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::ResourceLimit
-    );
 
-    let after_expiry = BASE_MS + RETENTION_MS + 3;
-    let replacement = admission(501, after_expiry);
+    let soon_after = BASE_MS + 3;
+    let replacement = admission(501, soon_after);
     assert!(matches!(
         core.admit_task(replacement.clone()).await.unwrap(),
         TaskAdmissionResult::Admitted(_)
@@ -984,7 +1136,7 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
         .cancel_task(
             &replacement.task_id,
             "2026-09-09T00:00:01.000Z".to_owned(),
-            after_expiry + 1,
+            soon_after + 1,
         )
         .await
         .unwrap();

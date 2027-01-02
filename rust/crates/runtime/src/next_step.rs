@@ -65,7 +65,8 @@ fn by_reason(reason: &str) -> Option<&'static str> {
         .or_else(|| {
             advice(
                 &[
-                    crate::SHIZUKU_ASCII_ONLY,
+                    crate::EDITOR_REFUSED_TEXT,
+                    crate::core::STORE_BUSY,
                     crate::TEXT_LEFT_ON_CLIPBOARD,
                     crate::filesystem::NO_EXCHANGE,
                 ],
@@ -231,15 +232,29 @@ mod tests {
     }
 
     #[test]
-    fn text_shizuku_cannot_type_names_what_can() {
+    fn a_full_store_is_not_answered_with_asking_for_less() {
+        let arguments = json!({"action": "run", "input": {"command": "true"}});
+        let error = with_next_step(
+            json!({"code": "RESOURCE_LIMIT", "details": {"reason": crate::core::STORE_BUSY.reason}}),
+            arguments.as_object().unwrap(),
+        );
+        assert_eq!(error["message"], crate::core::STORE_BUSY.guidance);
+    }
+
+    #[test]
+    fn text_a_password_field_refused_names_what_it_takes() {
         let arguments =
             json!({"action": "interact", "input": {"operation": "text", "text": "中文"}});
         let error = with_next_step(
-            json!({"code": "UNSUPPORTED", "details": {"reason": crate::SHIZUKU_ASCII_ONLY.reason}}),
+            json!({"code": "UNSUPPORTED", "details": {"reason": crate::EDITOR_REFUSED_TEXT.reason}}),
             arguments.as_object().unwrap(),
         );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("accessibility service") && message.contains("second screen"));
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("password field")
+        );
     }
 
     #[test]

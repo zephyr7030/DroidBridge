@@ -82,7 +82,7 @@ The root edition needs neither of the first two steps: open **DroidBridge Root**
 |---|---|---|---|
 | See the screen and tap | Accessibility service | ✓ | ✓ |
 | Screenshots | With your screen-capture consent | ✓ | ✓ |
-| Type text | Accessibility service | Any text on the second screen; on the main screen, non-English text and emoji need the Accessibility service | ✓ |
+| Type text | Accessibility service | ✓ | ✓ |
 | Second screen and small window | — | ✓ | ✓ |
 | Read and reply to notifications | Notification access | Notification access | ✓ |
 | Commands | As the app | As the app or shell | As root |

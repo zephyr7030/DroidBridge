@@ -286,3 +286,55 @@ fn i8_fs_artifact_publish_evicts_expired_manifest_and_bytes_before_admission() {
             .exists()
     );
 }
+
+/// A screenshot belongs to a call answered at once, not to a Task. A day with many of them filled the
+/// manifest, and every further picture was refused. The oldest makes way; one of a running call stays.
+#[test]
+fn i8_vis_artifact_publish_replaces_the_oldest_picture_of_an_answered_call() {
+    let directory = TestDirectory::new();
+    let store = Arc::new(StateStore::new(directory.path().to_path_buf()));
+    let mut state = command_task(id(22));
+    let now = chrono::Utc::now();
+    let stamp =
+        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    for index in 0..persistence::MAX_ARTIFACT_RECORDS as u64 {
+        let created = now - chrono::Duration::milliseconds(3_600_000 - index as i64);
+        state.artifact_manifest.push(persistence::ArtifactRecord {
+            artifact_ref: format!("dbref:image:{}", id(1_000 + index).as_str()),
+            kind: ArtifactKind::Image,
+            size: 1,
+            created_at: stamp(created),
+            expires_at: stamp(created + chrono::Duration::days(1)),
+            sha256: Some("00".repeat(32)),
+            mime: Some("image/jpeg".to_owned()),
+            task_id: (index == 0).then(|| id(21)),
+            request_id: Some(if index == 0 {
+                id(20)
+            } else {
+                id(50_000 + index)
+            }),
+        });
+    }
+    store.initialize(&owner(), &state).unwrap();
+    let lease = Arc::new(store.acquire_lifetime(live()).unwrap());
+    let artifacts = RuntimeArtifactPort::new(Arc::clone(&store), Arc::clone(&lease));
+
+    let published = artifacts.publish(b"new").unwrap();
+
+    let manifest = store.load(&lease).unwrap().artifact_manifest.clone();
+    let holds = |index: u64| {
+        let reference = format!("dbref:image:{}", id(1_000 + index).as_str());
+        manifest
+            .iter()
+            .any(|record| record.artifact_ref == reference)
+    };
+    assert_eq!(manifest.len(), persistence::MAX_ARTIFACT_RECORDS);
+    assert!(
+        manifest
+            .iter()
+            .any(|record| record.artifact_ref == published.artifact_ref)
+    );
+    assert!(holds(0), "a running Task keeps its artifact");
+    assert!(!holds(1));
+    assert!(holds(2));
+}

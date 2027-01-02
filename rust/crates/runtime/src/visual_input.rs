@@ -246,13 +246,12 @@ pub const TEXT_LEFT_ON_CLIPBOARD: AdvisedReason = AdvisedReason {
     ),
 };
 
-/// The error reason for text Shizuku has no keys for.
-pub const SHIZUKU_ASCII_ONLY: AdvisedReason = AdvisedReason {
-    reason: "Shizuku text input covers printable ASCII only",
+/// The error reason for a focused editor that text cannot be set in.
+pub const EDITOR_REFUSED_TEXT: AdvisedReason = AdvisedReason {
+    reason: "the focused editor does not accept this text",
     guidance: concat!(
-        "Nothing was typed. Without DroidBridge's accessibility service, only English letters, ",
-        "digits and symbols can be typed on the main screen. Ask the user to turn it on, or work ",
-        "on the second screen, which takes any text."
+        "Nothing was typed. Without DroidBridge's accessibility service, a password field takes ",
+        "only English letters, digits and symbols."
     ),
 };
 
@@ -345,10 +344,14 @@ pub fn input_delivered(reply: &[u8], claim: &LocalExecutionClaim) -> Result<(), 
             ErrorCode::ExecutionFailed,
             "main screen did not accept the input",
         ),
-        Some("NOT_TYPABLE") => DomainError::new(
-            ErrorCode::Unsupported,
-            "the virtual keyboard cannot type this text",
+        Some("READER_BUSY") => crate::screen_reader_busy(),
+        Some("NO_EDITOR" | "NO_APP") => DomainError::new(
+            ErrorCode::CapabilityUnavailable,
+            "no editor has input focus",
         ),
+        Some("NOT_EDITABLE") => {
+            DomainError::new(ErrorCode::Unsupported, EDITOR_REFUSED_TEXT.reason)
+        }
         Some(_) => DomainError::new(ErrorCode::IoError, "main screen input failed"),
     };
     Err(refused(error))
@@ -393,7 +396,15 @@ mod tests {
         for (reply, code) in [
             (r#"{"refused":"STOPPED_BY_USER"}"#, ErrorCode::Cancelled),
             (r#"{"refused":"INPUT_REFUSED"}"#, ErrorCode::ExecutionFailed),
-            (r#"{"refused":"NOT_TYPABLE"}"#, ErrorCode::Unsupported),
+            (r#"{"refused":"NOT_EDITABLE"}"#, ErrorCode::Unsupported),
+            (
+                r#"{"refused":"NO_EDITOR"}"#,
+                ErrorCode::CapabilityUnavailable,
+            ),
+            (
+                r#"{"refused":"READER_BUSY"}"#,
+                ErrorCode::CapabilityUnavailable,
+            ),
             (r#"{"refused":"FAILED"}"#, ErrorCode::IoError),
             ("", ErrorCode::IoError),
         ] {

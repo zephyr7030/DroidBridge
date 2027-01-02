@@ -1692,7 +1692,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
                   "type": "string"
                 }
               },
@@ -5489,7 +5489,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
                   "type": "string"
                 }
               },
@@ -8951,7 +8951,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
                   "type": "string"
                 }
               },
@@ -10929,7 +10929,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
                   "type": "string"
                 }
               },
@@ -12715,7 +12715,7 @@
                   ]
                 },
                 "text": {
-                  "description": "Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.",
+                  "description": "Text to enter. On the second screen it replaces what the editor holds.",
                   "type": "string"
                 }
               },

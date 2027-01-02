@@ -563,3 +563,35 @@ fn accessibility_presses_keys_only_when_shizuku_cannot() {
         Ok(Provider::Shizuku)
     );
 }
+
+#[test]
+fn answered_requests_beyond_the_bound_are_forgotten_oldest_first() {
+    let request = |index: u64| {
+        contract::RequestId::parse(format!("10000000-0000-4000-8000-{index:012x}")).unwrap()
+    };
+    let digest = "00".repeat(32);
+    let bound = domain::MAX_SETTLED_REQUESTS as u64;
+    let mut index = DedupIndex::default();
+    for number in 0..bound + 3 {
+        index
+            .decide_and_reserve(request(number), digest.clone(), 1, false)
+            .unwrap();
+        // The first one is still running.
+        if number > 0 {
+            index.settle(&request(number), 1_000 - number).unwrap();
+        }
+    }
+    index.forget_old(2_000);
+    let kept = |number: u64| {
+        index
+            .entries()
+            .iter()
+            .any(|entry| entry.request_id == request(number))
+    };
+    assert_eq!(index.entries().len() as u64, bound + 1);
+    assert!(kept(0) && kept(1) && kept(bound));
+    assert!(
+        !kept(bound + 1) && !kept(bound + 2),
+        "these were answered first"
+    );
+}

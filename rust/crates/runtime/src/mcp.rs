@@ -113,6 +113,7 @@ const fn presentation(name: &str) -> ToolPresentation {
             concat!(
                 "- Observe, view images or interact. observe already includes any available image.\n",
                 "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
+                "- If a result has an image_ref but you see no picture, your app does not pass pictures to you, and view cannot change that. Work from the controls with include_nodes=true, or ask the user what the screen shows.\n",
                 "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
                 "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
                 "- Text without node_ref and keys need the observation_id they follow. Copy it whole: a node_ref shows only its beginning.\n",
