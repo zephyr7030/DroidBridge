@@ -266,8 +266,9 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
         from(tsnetBinary) {
             into("bin")
         }
+        // It runs with this directory of its own, from `magisk/`, as its whole file system.
         from(cloudflaredBinary) {
-            into("bin")
+            into("cloudflared")
         }
         helperJars.forEach { (api, task) ->
             from(task.flatMap { it.archiveFile }) {

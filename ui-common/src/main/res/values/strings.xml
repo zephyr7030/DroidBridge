@@ -171,6 +171,10 @@
     <string name="home_attention">Needs attention</string>
     <string name="home_mcp">Local MCP</string>
     <string name="home_state_no_agent">No agent connected</string>
+    <string name="home_state_paused">Paused</string>
+    <string name="home_pause">Pause</string>
+    <string name="home_resume">Resume</string>
+    <string name="home_pause_failed">Not changed. Try again.</string>
     <string name="home_state_usable">Ready to use</string>
     <string name="home_state_waiting">On, waiting for an agent</string>
     <string name="home_updates">Updates &amp; compatibility</string>
@@ -223,6 +227,7 @@
     <string name="run_as_shell">Shell</string>
     <string name="run_error_failed">Failed</string>
     <string name="run_error_not_found">Target not found</string>
+    <string name="run_error_paused">DroidBridge is paused</string>
     <string name="run_error_permission">Permission denied</string>
     <string name="run_error_run_as">Run-as identity unavailable</string>
     <string name="run_error_timeout">Timed out</string>
@@ -495,6 +500,7 @@
     <string name="remote_auth_failure_refresh_expired">Unused for 30 days, the authorization expired. Connect again</string>
     <string name="remote_auth_failure_not_saved">The authorization could not be saved. Check the free storage</string>
     <string name="remote_auth_failure_unknown">The authorization is no longer valid. Connect again</string>
+    <string name="remote_start_log">Startup log</string>
     <string name="remote_state_failed">Not serving. Turn remote connection off and on, or check Diagnostics.</string>
     <string name="remote_state_funnel_unavailable">Waiting for Tailscale Funnel to be enabled</string>
     <string name="remote_state_needs_login">Waiting for Tailscale sign-in</string>
@@ -587,6 +593,7 @@
     <string name="activity_summary">What agents did recently</string>
     <string name="activity_empty">No activity</string>
     <string name="home_feed_title">Recent activity</string>
+    <string name="activity_no_match">No matches</string>
     <string name="activity_task_started">Task started</string>
     <string name="activity_unknown">Outcome unknown</string>
     <string name="activity_timed_out">Timed out</string>
@@ -594,6 +601,7 @@
     <string name="activity_duration">Duration</string>
     <string name="activity_milliseconds">%1$d ms</string>
     <string name="activity_seconds">%1$s s</string>
+    <string name="action_search">Search</string>
     <string name="action_clear">Clear</string>
     <string name="dialog_clear_activity_title">Clear activity?</string>
     <string name="task_context_diagnostics">Read diagnostics</string>

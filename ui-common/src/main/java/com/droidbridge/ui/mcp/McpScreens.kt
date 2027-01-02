@@ -254,7 +254,7 @@ fun McpRoute(
                         leadingContent = { RowIcon(R.drawable.ic_monitor_heart) },
                         supportingContent = {
                             Text(stringResource(if (state.unread) R.string.state_error else mcpStateLabel(settings)))
-                            if (!state.unread && settings.enabled && settings.listener != McpListenerState.Running) {
+                            if (!state.unread && settings.enabled && settings.listener !in setOf(McpListenerState.Running, McpListenerState.Paused)) {
                                 Text(stringResource(failedReason ?: R.string.state_error))
                             }
                         },
@@ -371,6 +371,7 @@ internal fun tunnelStatusLabel(settings: TunnelSettingsView?): Int = when {
     settings.state == TunnelRuntimeState.Running -> R.string.mcp_state_running
     settings.state == TunnelRuntimeState.Connecting -> R.string.tunnel_state_connecting
     settings.state == TunnelRuntimeState.Failed -> R.string.task_state_failed
+    settings.state == TunnelRuntimeState.Paused -> R.string.home_state_paused
     else -> R.string.mcp_state_off
 }
 

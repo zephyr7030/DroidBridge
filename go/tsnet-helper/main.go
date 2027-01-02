@@ -74,6 +74,11 @@ func (e *emitter) send(ev eventPayload) {
 	_, _ = e.out.Write(append(data, '\n'))
 }
 
+// log tells one line of how it starts, which the page for the connection shows.
+func (e *emitter) log(format string, args ...any) {
+	e.send(eventPayload{Event: "log", Detail: fmt.Sprintf(format, args...)})
+}
+
 type dnsRegistry struct {
 	servers atomic.Pointer[[]string]
 }
@@ -463,6 +468,7 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		_, err := netmon.GetInterfaceList()
 		return err
 	}
+	emit.log("Waiting for a network")
 	if !waitForInterfaces(ctx, listInterfaces, interfaceRetry) {
 		return nil
 	}
@@ -489,8 +495,14 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		Hostname: cfg.hostname,
 		Logf:     func(string, ...any) {},
 		UserLogf: func(format string, args ...any) {
-			if authURL := extractAuthURL(fmt.Sprintf(format, args...)); authURL != "" {
+			line := fmt.Sprintf(format, args...)
+			if authURL := extractAuthURL(line); authURL != "" {
 				reportAuthURL(authURL)
+				return
+			}
+			// Only its own directories and name.
+			if !strings.HasPrefix(line, "tsnet ") {
+				emit.log("%s", line)
 			}
 		},
 	}
@@ -498,6 +510,7 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		_ = srv.Close()
 	}()
 
+	emit.log("Starting Tailscale as %s", cfg.hostname)
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("tsnet start: %w", err)
 	}
@@ -521,6 +534,9 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 			n, err := watcher.Next()
 			if err != nil {
 				return
+			}
+			if n.State != nil {
+				emit.log("Tailscale state: %s", *n.State)
 			}
 			if n.BrowseToURL != nil && *n.BrowseToURL != "" {
 				reportAuthURL(*n.BrowseToURL)
@@ -575,6 +591,7 @@ func runTsnetOnce(ctx context.Context, cfg config, emit *emitter) error {
 		return errors.New("tailscale MagicDNS hostname is empty; enable MagicDNS and HTTPS in Tailscale admin")
 	}
 	origin := "https://" + dnsName
+	emit.log("Connected as %s, opening port 443", dnsName)
 
 	var ln net.Listener
 	if cfg.mode == modeFunnel {

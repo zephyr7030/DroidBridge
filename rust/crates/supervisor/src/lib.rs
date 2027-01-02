@@ -238,7 +238,7 @@ pub mod process {
             }
             running = match (daemon_of(service.id(), daemon), running) {
                 (Some(now), Some((known, since))) if now == known => {
-                    if since.elapsed() >= PROOF_RUN && StagedModule::proved(replaced) {
+                    if since.elapsed() >= PROOF_RUN && StagedModule::proved(replaced, known) {
                         return Ok(());
                     }
                     Some((known, since))

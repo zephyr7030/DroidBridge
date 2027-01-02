@@ -592,6 +592,7 @@ private fun tunnelStateLabel(settings: TunnelSettingsView): Int = when (settings
     TunnelRuntimeState.Connecting -> R.string.tunnel_state_connecting
     TunnelRuntimeState.Running -> R.string.mcp_state_running
     TunnelRuntimeState.Failed -> R.string.task_state_failed
+    TunnelRuntimeState.Paused -> R.string.home_state_paused
 }
 
 private fun tunnelReadinessLabel(settings: TunnelSettingsView): Int = when {
@@ -599,6 +600,7 @@ private fun tunnelReadinessLabel(settings: TunnelSettingsView): Int = when {
     settings.state == TunnelRuntimeState.Stopped -> R.string.mcp_state_off
     settings.state == TunnelRuntimeState.Connecting -> R.string.tunnel_state_connecting
     settings.state == TunnelRuntimeState.Running -> R.string.state_ready
+    settings.state == TunnelRuntimeState.Paused -> R.string.home_state_paused
     else -> R.string.task_state_failed
 }
 

@@ -47,7 +47,7 @@ Once connected, tell your agent what you want in plain words:
 > Which files in Downloads take the most space? List them so I can pick what to delete.
 
 - **You keep your phone.** With Shizuku or root, the agent works on a second screen. A small window shows which agent is working and what it does. Stop it, take over, or finish a step for it and hand the app back.
-- **Stop it at any moment.** While an agent works on the main screen, there is a Stop button on it, and three quick presses of volume down stop the agent too. **Settings → Activity** shows what agents did.
+- **Stop it at any moment.** While an agent works on the main screen, there is a Stop button on it, and three quick presses of volume down stop the agent too. Tap the status on the home page to pause every connection and automation until you tap again. **Settings → Activity** shows what agents did.
 - **Connect from anywhere.** Reach the phone from an agent on the web, on a computer or on the phone itself.
 - **Ask once, keep it running.** Automations are saved on the phone and run on time, or when a notification arrives, without the agent.
 - **You set the limits.** An agent can do what you allowed on the phone and no more. Each remote agent is paired first and can be revoked at any time.
@@ -308,7 +308,7 @@ Every tool says whether it only reads or can change something. Clients such as C
 - **Remote agents are approved one by one.** You create the pairing code on the phone. It works once, for 10 minutes, and is void after 5 wrong attempts. The phone stores only hashes of the tokens it issues.
 - **Local MCP listens on the phone only** and always requires its token. The remote address does not accept that token.
 - **Keys are protected.** The ChatGPT tunnel key is encrypted with the Android Keystore; in the root edition only root can read it.
-- **The activity log stays on the phone.** It keeps the last 500 calls with their commands, file paths and apps, but no output, typed text or screen content. A command can contain a password you gave the agent; clear the log under **Settings → Activity**.
+- **The activity log stays on the phone.** It keeps the last 5,000 calls with their commands, file paths and apps, but no output, typed text or screen content. A command can contain a password you gave the agent; clear the log under **Settings → Activity**.
 - **Updates are signed.** The app checks the signature before it installs an update, and every release includes `SHA256SUMS.txt`.
 
 Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).

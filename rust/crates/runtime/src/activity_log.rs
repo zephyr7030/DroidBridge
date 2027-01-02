@@ -11,6 +11,7 @@ use contract::{
 use domain::DomainError;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -19,9 +20,12 @@ use std::{
 };
 
 const FILE: &str = "activity.jsonl";
-const KEPT: usize = 500;
+const KEPT: usize = 5_000;
 /// A call is appended; only a file this long is written anew.
-const REWRITTEN_AT: usize = 2 * KEPT;
+const REWRITTEN_AT: usize = KEPT + 1_000;
+/// As many as one answer lists. Home reads it over and over, and it has to fit into one Binder
+/// transaction of the App edition.
+const PAGE: usize = 500;
 const SUBJECT_CHARS: usize = 4_000;
 const LINE_CHARS: usize = 200;
 
@@ -68,13 +72,63 @@ pub(crate) struct CommandEnd {
     pub(crate) duration_ms: u64,
 }
 
-/// The calls, the newest first, and when the user last cleared them. Tasks outlive the log, and those
-/// from before are no longer listed with it.
+/// One page of the calls, the newest first, and when the user last cleared them. Tasks outlive the log,
+/// and those from before are no longer listed with it.
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Recorded {
     entries: Vec<Activity>,
+    /// Whether calls that began before these are kept as well.
+    older: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cleared_at_epoch_ms: Option<u64>,
+}
+
+/// Which page of the calls is asked for; the default is the newest one of all.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ActivityPage {
+    before_epoch_ms: Option<u64>,
+    /// Words that all have to be in what the list shows of a call, or in the rest of its subject.
+    query: String,
+    /// What the list calls an operation, by `operation` or `operation.step`.
+    names: HashMap<String, String>,
+    /// What the list calls the agent that has no name.
+    unnamed_agent: String,
+}
+
+impl ActivityPage {
+    fn words(&self) -> Vec<String> {
+        self.query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect()
+    }
+
+    fn shows(&self, activity: &Activity, words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let name = activity
+            .step
+            .as_ref()
+            .and_then(|step| self.names.get(&format!("{}.{step}", activity.operation)))
+            .or_else(|| self.names.get(&activity.operation))
+            .unwrap_or(&activity.operation);
+        let text = [
+            name,
+            activity.agent.as_ref().unwrap_or(&self.unnamed_agent),
+            activity.subject.as_deref().unwrap_or_default(),
+        ]
+        .join("\n")
+        .to_lowercase();
+        words.iter().all(|word| text.contains(word))
+    }
+}
+
+/// All that is read of a call to put it in order.
+#[derive(Deserialize)]
+struct Began {
+    at_epoch_ms: u64,
 }
 
 /// The first line of a log that was cleared.
@@ -125,7 +179,6 @@ pub(crate) fn begin<'a>(
     caller: &McpCaller,
     operation: &str,
     call: &PublicPayload,
-    id: &str,
 ) -> ActivityEntry<'a> {
     let (step, subject) = about(call);
     ActivityEntry {
@@ -138,7 +191,8 @@ pub(crate) fn begin<'a>(
             subject: subject.map(|subject| shortened(&subject, SUBJECT_CHARS)),
             outcome: ActivityOutcome::Unknown,
             command: None,
-            id: Some(id.to_owned()),
+            // Not that of the request, which can be delivered more than once.
+            id: crate::new_uuid().ok().map(|id| id.as_str().to_owned()),
             task_id: None,
         },
     }
@@ -267,15 +321,33 @@ impl ActivityLog {
 
     /// The newest first, by when they began: a call is recorded as it ends. Each names its subject in
     /// one [line], because this is read over and over; [Self::entry] has the whole.
-    pub(crate) fn recent(&self) -> Result<Recorded, DomainError> {
+    pub(crate) fn page(&self, asked: &ActivityPage) -> Result<Recorded, DomainError> {
         let _lines = self.lines();
         let recorded = self.read().map_err(|error| failed(&error))?;
-        let mut entries = newest(&recorded);
-        for entry in &mut entries {
-            entry.subject = entry.subject.as_deref().map(line);
+        let words = asked.words();
+        let mut entries: Vec<Activity> = Vec::new();
+        let mut older = false;
+        for (at, call) in newest(&recorded) {
+            if asked.before_epoch_ms.is_some_and(|before| at >= before) {
+                continue;
+            }
+            let Ok(mut activity) = serde_json::from_str::<Activity>(call) else {
+                continue;
+            };
+            if !asked.shows(&activity, &words) {
+                continue;
+            }
+            // The next page begins before this one's last millisecond, so that is never divided.
+            if entries.len() >= PAGE && entries.last().is_some_and(|last| last.at_epoch_ms != at) {
+                older = true;
+                break;
+            }
+            activity.subject = activity.subject.as_deref().map(line);
+            entries.push(activity);
         }
         Ok(Recorded {
             entries,
+            older,
             cleared_at_epoch_ms: cleared(&recorded).map(|mark| mark.cleared_at_epoch_ms),
         })
     }
@@ -286,6 +358,8 @@ impl ActivityLog {
         let recorded = self.read().map_err(|error| failed(&error))?;
         Ok(newest(&recorded)
             .into_iter()
+            .filter(|(_, call)| call.contains(id))
+            .filter_map(|(_, call)| serde_json::from_str::<Activity>(call).ok())
             .find(|activity| activity.id.as_deref() == Some(id)))
     }
 
@@ -304,7 +378,7 @@ impl ActivityLog {
         let mut lines = self.lines();
         let known = match *lines {
             Some(known) => known,
-            None => self.read()?.len(),
+            None => self.read()?.lines().count(),
         };
         let mut line = serde_json::to_string(activity)?;
         line.push('\n');
@@ -322,14 +396,14 @@ impl ActivityLog {
     }
 
     /// Writes the file anew with these calls, given the newest first.
-    fn replace(&self, mark: Option<&Cleared>, calls: &[Activity]) -> io::Result<()> {
+    fn replace(&self, mark: Option<&Cleared>, calls: &[(u64, &str)]) -> io::Result<()> {
         let mut text = String::new();
-        for line in mark
-            .map(serde_json::to_string)
-            .into_iter()
-            .chain(calls.iter().rev().map(serde_json::to_string))
-        {
-            text.push_str(&line?);
+        if let Some(mark) = mark {
+            text.push_str(&serde_json::to_string(mark)?);
+            text.push('\n');
+        }
+        for (_, call) in calls.iter().rev() {
+            text.push_str(call);
             text.push('\n');
         }
         let temporary = self.path.with_extension("tmp");
@@ -344,13 +418,10 @@ impl ActivityLog {
         replace_file(&temporary, &self.path)
     }
 
-    fn read(&self) -> io::Result<Vec<String>> {
+    fn read(&self) -> io::Result<String> {
         match fs::read(&self.path) {
-            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(str::to_owned)
-                .collect()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             Err(error) => Err(error),
         }
     }
@@ -360,21 +431,21 @@ impl ActivityLog {
     }
 }
 
-/// The [KEPT] calls that began last, the newest first.
-fn newest(recorded: &[String]) -> Vec<Activity> {
+/// The [KEPT] calls that began last, the newest first, each with when it began.
+fn newest(recorded: &str) -> Vec<(u64, &str)> {
     // A line cut short by a power loss is no call.
-    let mut calls: Vec<Activity> = recorded
-        .iter()
+    let mut calls: Vec<(u64, &str)> = recorded
+        .lines()
         .rev()
-        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter_map(|line| Some((serde_json::from_str::<Began>(line).ok()?.at_epoch_ms, line)))
         .collect();
-    calls.sort_by_key(|activity| std::cmp::Reverse(activity.at_epoch_ms));
+    calls.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     calls.truncate(KEPT);
     calls
 }
 
-fn cleared(recorded: &[String]) -> Option<Cleared> {
-    serde_json::from_str(recorded.first()?).ok()
+fn cleared(recorded: &str) -> Option<Cleared> {
+    serde_json::from_str(recorded.lines().next()?).ok()
 }
 
 fn failed(error: &io::Error) -> DomainError {
@@ -406,7 +477,7 @@ mod tests {
         operation: &str,
     ) -> ActivityEntry<'a> {
         let call = payload(serde_json::json!({"tool": "context", "action": "status", "input": {}}));
-        super::begin(log, caller, operation, &call, "id")
+        super::begin(log, caller, operation, &call)
     }
 
     #[test]
@@ -473,103 +544,202 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let log = ActivityLog::new(&base);
         let command = format!("echo\n{}", "é".repeat(SUBJECT_CHARS - 5));
-        for (id, command) in [("whole", command.clone()), ("cut", format!("{command}x"))] {
+        let ids = [command.clone(), format!("{command}x")].map(|command| {
             let call = payload(serde_json::json!(
                 {"tool": "command", "action": "run", "input": {"command": command, "run_as": "root"}}
             ));
-            drop(super::begin(
+            let entry = super::begin(
                 Some(&log),
                 &McpCaller::CHATGPT_TUNNEL,
                 "command.run",
                 &call,
-                id,
-            ));
-        }
+            );
+            entry.activity.id.clone().unwrap()
+        });
         let subject = |id: &str| log.entry(id).unwrap().unwrap().subject.unwrap();
-        assert_eq!(subject("whole"), command);
-        assert_eq!(subject("cut"), format!("{command}…"));
+        assert_eq!(subject(&ids[0]), command);
+        assert_eq!(subject(&ids[1]), format!("{command}…"));
         assert_eq!(log.entry("other").unwrap(), None);
-        let listed = log.recent().unwrap().entries[0].subject.clone().unwrap();
+        let listed = listed(&log).entries[0].subject.clone().unwrap();
         assert!(listed.starts_with("echo é") && listed.ends_with('…'));
         assert_eq!(listed.chars().count(), LINE_CHARS + 1);
         fs::remove_dir_all(&base).unwrap();
     }
 
-    #[test]
-    fn the_last_calls_are_kept_newest_first_until_cleared() {
-        let base =
-            std::env::temp_dir().join(format!("droidbridge-activity-{}", std::process::id()));
+    fn listed(log: &ActivityLog) -> Recorded {
+        log.page(&ActivityPage::default()).unwrap()
+    }
+
+    /// Calls as the file has them, which began at these times.
+    fn write_calls(log: &ActivityLog, began: std::ops::Range<u64>) {
+        let text = began
+            .map(|at| {
+                format!(
+                    r#"{{"at_epoch_ms":{at},"agent":null,"operation":"tool.{at}","outcome":"completed"}}"#
+                ) + "\n"
+            })
+            .collect::<String>();
+        fs::write(&log.path, text).unwrap();
+        *log.lines() = None;
+    }
+
+    fn operations(recorded: &Recorded) -> Vec<&str> {
+        recorded
+            .entries
+            .iter()
+            .map(|activity| activity.operation.as_str())
+            .collect()
+    }
+
+    fn fresh(name: &str) -> (PathBuf, ActivityLog) {
+        let base = std::env::temp_dir().join(format!(
+            "droidbridge-activity-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let log = ActivityLog::new(&base);
-        assert_eq!(log.recent().unwrap().entries, []);
-        for index in 0..REWRITTEN_AT + 3 {
-            let mut entry = begin(
+        (base, log)
+    }
+
+    #[test]
+    fn the_last_calls_are_kept_and_the_file_is_written_anew_without_the_rest() {
+        let (base, log) = fresh("kept");
+        let count = REWRITTEN_AT as u64 - 1;
+        write_calls(&log, 0..count);
+        // One that began before all the others does not push a newer one out by ending last.
+        let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
+        long.activity.at_epoch_ms = 0;
+        drop(long);
+        let text = log.read().unwrap();
+        assert_eq!(text.lines().count(), KEPT);
+        assert!(!text.contains("tool.long"));
+        assert_eq!(newest(&text)[0].0, count - 1);
+        assert_eq!(newest(&text)[KEPT - 1].0, count - KEPT as u64);
+        drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.new"));
+        assert_eq!(log.read().unwrap().lines().count(), KEPT + 1);
+        assert_eq!(listed(&log).entries[0].operation, "tool.new");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn pages_follow_each_other_without_a_gap_and_a_millisecond_is_not_divided() {
+        let (base, log) = fresh("pages");
+        let count = PAGE as u64 + 20;
+        write_calls(&log, 0..count);
+        let mut same = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.same");
+        same.activity.at_epoch_ms = 20;
+        drop(same);
+        let first = listed(&log);
+        assert_eq!((first.entries.len(), first.older), (PAGE + 1, true));
+        let last = first.entries.last().unwrap().at_epoch_ms;
+        assert_eq!(last, 20);
+        let second = log
+            .page(&ActivityPage {
+                before_epoch_ms: Some(last),
+                ..ActivityPage::default()
+            })
+            .unwrap();
+        assert_eq!((second.entries.len(), second.older), (20, false));
+        assert_eq!(second.entries[0].operation, "tool.19");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_search_finds_what_the_list_shows_and_the_whole_command() {
+        let (base, log) = fresh("search");
+        let command = format!("df -h\n/data {} Ende", "x".repeat(LINE_CHARS));
+        let calls = [
+            (
+                "command.run",
+                serde_json::json!({"tool": "command", "action": "run", "input": {"command": command, "run_as": "root"}}),
+            ),
+            (
+                "filesystem.manage",
+                serde_json::json!({"tool": "filesystem", "action": "manage", "input":
+                    {"operation": "delete", "target": {"type": "path", "value": "/sdcard/Data"}}}),
+            ),
+        ];
+        for (operation, call) in calls {
+            drop(super::begin(
                 Some(&log),
                 &McpCaller::CHATGPT_TUNNEL,
-                &format!("tool.{index}"),
-            );
-            if index % 2 == 0 {
-                entry.ended(ActivityOutcome::Completed);
-            }
+                operation,
+                &payload(call),
+            ));
         }
-        let recent = ActivityLog::new(&base).recent().unwrap();
-        assert_eq!(recent.cleared_at_epoch_ms, None);
-        let recent = recent.entries;
-        assert_eq!(recent.len(), KEPT);
-        assert_eq!(recent[0].operation, format!("tool.{}", REWRITTEN_AT + 2));
-        assert_eq!(recent[0].agent.as_deref(), Some("ChatGPT"));
-        assert_eq!(recent[0].outcome, ActivityOutcome::Completed);
-        assert_eq!(recent[1].outcome, ActivityOutcome::Unknown);
-        assert_eq!(log.read().unwrap().len(), KEPT + 3);
+        let mut unnamed = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "visual.observe");
+        unnamed.activity.agent = None;
+        drop(unnamed);
+        for (query, found) in [
+            (
+                "",
+                &["visual.observe", "filesystem.manage", "command.run"][..],
+            ),
+            ("DATA", &["filesystem.manage", "command.run"]),
+            ("df -h /data", &["command.run"]),
+            ("ende", &["command.run"]),
+            ("运行 df", &["command.run"]),
+            ("删除", &["filesystem.manage"]),
+            ("管理", &[]),
+            ("chatgpt", &["filesystem.manage", "command.run"]),
+            ("本地", &["visual.observe"]),
+            ("observe", &["visual.observe"]),
+            ("nothing", &[]),
+        ] {
+            let asked: ActivityPage = serde_json::from_value(serde_json::json!({
+                "query": query,
+                "unnamed_agent": "本地 MCP",
+                "names": {
+                    "command.run": "运行命令",
+                    "filesystem.manage": "管理文件",
+                    "filesystem.manage.delete": "删除文件",
+                },
+            }))
+            .unwrap();
+            assert_eq!(operations(&log.page(&asked).unwrap()), found, "{query}");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
 
+    #[test]
+    fn the_calls_are_listed_newest_first_until_cleared() {
+        let (base, log) = fresh("cleared");
+        assert_eq!(listed(&log).entries, []);
+        drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.first"));
         let mut started = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "command.run");
+        started.ended(ActivityOutcome::Completed);
         started.started("task");
         drop(started);
-        assert_eq!(
-            log.recent().unwrap().entries[0].task_id.as_deref(),
-            Some("task")
-        );
+        let recent = listed(&ActivityLog::new(&base));
+        assert_eq!(recent.cleared_at_epoch_ms, None);
+        assert_eq!(operations(&recent), ["command.run", "tool.first"]);
+        assert_eq!(recent.entries[0].agent.as_deref(), Some("ChatGPT"));
+        assert_eq!(recent.entries[0].task_id.as_deref(), Some("task"));
+        assert_eq!(recent.entries[0].outcome, ActivityOutcome::Completed);
+        assert_eq!(recent.entries[1].outcome, ActivityOutcome::Unknown);
 
         log.clear().unwrap();
-        let emptied = log.recent().unwrap();
+        let emptied = listed(&log);
         assert_eq!(emptied.entries, []);
         assert!(emptied.cleared_at_epoch_ms.is_some());
         drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.after"));
-        assert_eq!(log.recent().unwrap().entries.len(), 1);
-
         let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
         long.activity.at_epoch_ms = 1;
         drop(long);
-        assert_eq!(log.recent().unwrap().entries[1].operation, "tool.long");
-
-        // One that began before all the others does not push a newer one out by ending last.
-        for index in 0..KEPT - 1 {
-            drop(begin(
-                Some(&log),
-                &McpCaller::CHATGPT_TUNNEL,
-                &format!("tool.{index}"),
-            ));
-        }
-        let mut long = begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.long");
-        long.activity.at_epoch_ms = 1;
-        drop(long);
-        let recent = log.recent().unwrap();
-        assert_eq!(recent.entries.len(), KEPT);
-        assert_eq!(recent.entries[KEPT - 1].operation, "tool.after");
+        assert_eq!(operations(&listed(&log)), ["tool.after", "tool.long"]);
 
         // Written anew, the file still tells when it was cleared.
-        for index in 0..KEPT {
-            drop(begin(
-                Some(&log),
-                &McpCaller::CHATGPT_TUNNEL,
-                &format!("tool.{index}"),
-            ));
-        }
-        assert!(log.read().unwrap().len() < REWRITTEN_AT);
-        let rewritten = ActivityLog::new(&base).recent().unwrap();
-        assert_eq!(rewritten.entries.len(), KEPT);
-        assert_eq!(rewritten.cleared_at_epoch_ms, emptied.cleared_at_epoch_ms);
+        let mark = log.read().unwrap().lines().next().unwrap().to_owned();
+        write_calls(&log, 0..REWRITTEN_AT as u64 - 2);
+        let calls = log.read().unwrap();
+        fs::write(&log.path, format!("{mark}\n{calls}")).unwrap();
+        drop(begin(Some(&log), &McpCaller::CHATGPT_TUNNEL, "tool.last"));
+        assert_eq!(log.read().unwrap().lines().count(), KEPT + 1);
+        assert_eq!(
+            listed(&ActivityLog::new(&base)).cleared_at_epoch_ms,
+            emptied.cleared_at_epoch_ms
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 }

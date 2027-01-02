@@ -8,6 +8,7 @@ import com.droidbridge.ui.common.GroupItem
 import com.droidbridge.ui.common.RowIcon
 import com.droidbridge.ui.common.RowTone
 import com.droidbridge.ui.product.runtime.PublicResult
+import android.content.res.Resources
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
@@ -132,14 +133,13 @@ internal fun TaskRow(row: TaskSummary, modifier: Modifier = Modifier, open: () -
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-fun TaskDetailRoute(viewModel: TaskDetailViewModel, back: () -> Unit) {
+fun TaskDetailRoute(viewModel: TaskDetailViewModel, gone: () -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     KeepCurrent { viewModel.poll() }
-    // A missing identity returns to the owning list; no placeholder Task is synthesized.
     LaunchedEffect(state.notFound) {
         if (state.notFound) {
             viewModel.consumeNotFound()
-            back()
+            gone()
         }
     }
     Scaffold(
@@ -248,6 +248,9 @@ internal fun instant(value: String): String {
 @Composable
 internal fun taskName(tool: String, action: String, step: String? = null): String =
     (taskNames["$tool.$action.$step"] ?: taskNames["$tool.$action"])?.let { stringResource(it) } ?: "$tool.$action"
+
+/** Every name that [taskName] gives, by its operation. */
+internal fun taskNames(resources: Resources): Map<String, String> = taskNames.mapValues { resources.getString(it.value) }
 
 private val taskNames = mapOf(
     "context.status" to R.string.task_context_status,

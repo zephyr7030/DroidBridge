@@ -8,11 +8,18 @@ use domain::{
     ResolverFacts, TaskEvent,
 };
 use runtime::{
-    CapabilityPort, CapabilitySnapshot, ExecutionPayload, PersistencePort, RecoveryProof,
-    RuntimeCore, TaskAdmission, TaskAdmissionResult,
+    AdmittedExecution, CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome,
+    ExecutionCompletion, ExecutionFailure, ExecutionPayload, ExecutionPort, PersistencePort,
+    PortFuture, RecoveryProof, RuntimeCore, RuntimeState, TaskAdmission, TaskAdmissionResult,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
 };
-use std::{sync::Arc, time::Duration as StdDuration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration as StdDuration,
+};
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -584,16 +591,23 @@ async fn i8_task_g02_cancellation_has_one_owner_and_durable_truth() {
     assert!(durable.cancel_requested);
     assert_eq!(executions.cancelled(), vec![running.execution_id]);
 
-    let current = core
+    // What runs may not have heard of it, so it is asked again.
+    let asked_again = core
         .cancel_task(
             &running.task_id,
             timestamp(base + Duration::seconds(6)),
             millis(base) + 6_000,
         )
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(asked_again.code, ErrorCode::CancelFailed);
+    let current = persistence
+        .snapshot()
+        .task(&running.task_id)
+        .unwrap()
+        .snapshot();
     assert_eq!(current, durable);
-    assert_eq!(executions.cancelled().len(), 1);
+    assert_eq!(executions.cancelled().len(), 2);
 
     let (
         uncertain_core,
@@ -741,6 +755,105 @@ async fn i8_task_g02_cancel_after_running_commit_cannot_start_effect_after_clean
         .unwrap();
     assert_eq!(runner_result, cancelled);
     assert!(executions.effects().is_empty());
+}
+
+/// Its work is always past the point where it could still be cancelled.
+struct PastCancelling(FakeExecutions);
+
+impl ExecutionPort for PastCancelling {
+    fn claim_and_start<'a>(
+        &'a self,
+        execution: AdmittedExecution,
+    ) -> PortFuture<'a, Result<ExecutionCompletion, ExecutionFailure>> {
+        self.0.claim_and_start(execution)
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _execution_id: &'a UuidV4,
+    ) -> PortFuture<'a, Result<ExecutionCancelOutcome, DomainError>> {
+        Box::pin(async { Ok(ExecutionCancelOutcome::CompletionWon) })
+    }
+}
+
+struct CountedReads(FakePersistence, Arc<AtomicUsize>);
+
+impl PersistencePort for CountedReads {
+    fn load(&self) -> Result<RuntimeState, DomainError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.load()
+    }
+
+    fn measure(&self, state: &RuntimeState) -> Result<u64, DomainError> {
+        self.0.measure(state)
+    }
+
+    fn compare_and_commit(
+        &self,
+        expected_revision: u64,
+        candidate: RuntimeState,
+    ) -> Result<(), DomainError> {
+        self.0.compare_and_commit(expected_revision, candidate)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn i8_task_cancelling_work_that_is_done_waits_for_its_result_without_reading_over_and_over() {
+    let executions = FakeExecutions::default();
+    let settle = executions.pause_before_effect();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let capabilities = FakeCapabilities::new(capability(2));
+    let core = Arc::new(RuntimeCore::new(
+        CountedReads(FakePersistence::default(), Arc::clone(&reads)),
+        FakeArtifacts::default(),
+        PastCancelling(executions.clone()),
+        capabilities.clone(),
+        FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
+    ));
+    let base = instant("2026-09-08T01:00:00.000Z");
+    let request = admission(51, base, millis(base));
+    core.admit_task(request.clone()).await.unwrap();
+    let runner = {
+        let (core, task_id) = (Arc::clone(&core), request.task_id.clone());
+        tokio::spawn(async move {
+            core.run_task(
+                &task_id,
+                "2026-09-08T01:00:01.000Z".to_owned(),
+                millis(base) + 3_000,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(StdDuration::from_secs(1), async {
+        while executions.started().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Task runs");
+    let canceller = {
+        let (core, task_id) = (Arc::clone(&core), request.task_id.clone());
+        tokio::spawn(async move {
+            core.cancel_task(
+                &task_id,
+                "2026-09-08T01:00:02.000Z".to_owned(),
+                millis(base) + 2_000,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+    assert!(!canceller.is_finished());
+    let read = reads.load(Ordering::SeqCst);
+    assert!(read < 20, "read {read} times");
+    settle.add_permits(1);
+    let ended = tokio::time::timeout(StdDuration::from_secs(1), canceller)
+        .await
+        .expect("the result ends the wait")
+        .unwrap()
+        .unwrap();
+    assert!(ended.ended_at.is_some());
+    assert_eq!(ended, runner.await.unwrap().unwrap());
 }
 
 #[tokio::test]
@@ -891,4 +1004,62 @@ async fn i8_task_a_settlement_refused_by_the_store_lands_once_the_store_recovers
         capabilities.current().unwrap().context.readiness,
         RuntimeReadiness::Ready
     );
+}
+
+#[tokio::test]
+async fn nothing_starts_until_what_ran_before_a_pause_has_ended() {
+    let folder = std::env::temp_dir().join(format!("droidbridge-hold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (core, persistence, executions, _, _) = make_core();
+    let core = core.with_pause(runtime::Pause::new(&folder));
+    let base = Utc::now();
+    let queued = admission(1, base, millis(base));
+    core.admit_task(queued.clone()).await.unwrap();
+    let waiting = admission(2, base, millis(base));
+    core.admit_task(waiting.clone()).await.unwrap();
+
+    // The user has gone on already, yet the work of before is not done.
+    let hold = core.hold_for_pause().unwrap();
+    let ended = core
+        .run_task(&queued.task_id, timestamp(base), millis(base))
+        .await
+        .unwrap();
+    assert_eq!(ended.state, TaskState::Cancelled);
+    let refused = core
+        .admit_task(admission(3, base, millis(base)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::PermissionDenied);
+    runtime::end_all_work(core.clone(), hold).await.unwrap();
+    let state = persistence.snapshot();
+    assert_eq!(
+        state.task(&waiting.task_id).unwrap().state(),
+        TaskState::Cancelled
+    );
+    assert!(executions.started().is_empty());
+    core.admit_task(admission(3, base, millis(base)))
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_request_id_is_not_taken_twice_while_its_task_is_kept() {
+    let (core, persistence, _, _, _) = make_core();
+    let base = Utc::now();
+    let task = admission(1, base, millis(base));
+    core.admit_task(task.clone()).await.unwrap();
+    core.cancel_task(&task.task_id, timestamp(base), millis(base))
+        .await
+        .unwrap();
+    let mut state = persistence.load().unwrap();
+    let expected = state.revision;
+    state.dedup.forget(&task.request_id);
+    state.revision += 1;
+    persistence.compare_and_commit(expected, state).unwrap();
+
+    let refused = core.admit_task(task).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+    assert_eq!(persistence.snapshot().tasks.len(), 1);
 }

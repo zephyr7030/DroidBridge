@@ -170,6 +170,10 @@
     <string name="home_attention">対応が必要</string>
     <string name="home_mcp">ローカル MCP</string>
     <string name="home_state_no_agent">エージェント未接続</string>
+    <string name="home_state_paused">一時停止中</string>
+    <string name="home_pause">一時停止</string>
+    <string name="home_resume">再開</string>
+    <string name="home_pause_failed">変更できませんでした。もう一度お試しください</string>
     <string name="home_state_usable">使用できます</string>
     <string name="home_state_waiting">オン、接続待ち</string>
     <string name="home_updates">更新と互換性</string>
@@ -222,6 +226,7 @@
     <string name="run_as_shell">Shell</string>
     <string name="run_error_failed">失敗</string>
     <string name="run_error_not_found">対象が見つかりません</string>
+    <string name="run_error_paused">DroidBridge は一時停止中です</string>
     <string name="run_error_permission">権限がありません</string>
     <string name="run_error_run_as">指定した実行ユーザーを利用できません</string>
     <string name="run_error_timeout">タイムアウト</string>
@@ -492,6 +497,7 @@
     <string name="remote_auth_failure_refresh_expired">30 日間使用されなかったため、許可の有効期限が切れました。接続し直してください</string>
     <string name="remote_auth_failure_not_saved">許可を保存できませんでした。空き容量を確認してください</string>
     <string name="remote_auth_failure_unknown">許可が無効になっています。接続し直してください</string>
+    <string name="remote_start_log">起動ログ</string>
     <string name="remote_state_failed">動作していません。リモート接続をオフにしてからオンにするか、診断を確認してください。</string>
     <string name="remote_state_funnel_unavailable">Tailscale Funnel の有効化を待っています</string>
     <string name="remote_state_needs_login">Tailscale へのログインを待っています</string>
@@ -583,6 +589,7 @@
     <string name="activity_summary">エージェントの最近の操作</string>
     <string name="activity_empty">操作履歴はありません</string>
     <string name="home_feed_title">最近の操作</string>
+    <string name="activity_no_match">一致する履歴はありません</string>
     <string name="activity_task_started">タスク開始</string>
     <string name="activity_unknown">結果不明</string>
     <string name="activity_timed_out">タイムアウト</string>
@@ -590,6 +597,7 @@
     <string name="activity_duration">所要時間</string>
     <string name="activity_milliseconds">%1$d ミリ秒</string>
     <string name="activity_seconds">%1$s 秒</string>
+    <string name="action_search">検索</string>
     <string name="action_clear">消去</string>
     <string name="dialog_clear_activity_title">操作履歴を消去しますか？</string>
     <string name="task_context_diagnostics">診断情報を取得</string>

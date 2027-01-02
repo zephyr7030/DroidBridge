@@ -609,7 +609,7 @@ public final class ReleaseTool {
         verifySums(dist, releaseFiles(version, "magisk"));
         try (ZipFile zip = new ZipFile(dist.resolve(moduleName(version)).toFile())) {
             for (String binary : List.of("bin/droidbridged", "bin/droidbridge-supervisor", "bin/droidbridge-exec-guard",
-                    "bin/droidbridge-tsnet", "bin/cloudflared", "customize.sh", "service.sh", "uninstall.sh", "root-environment.sh", "frontend.sh", "frontend.apk")) {
+                    "bin/droidbridge-tsnet", "cloudflared/cloudflared", "cloudflared/etc/resolv.conf", "customize.sh", "service.sh", "uninstall.sh", "root-environment.sh", "frontend.sh", "frontend.apk")) {
                 check(zip.getEntry(binary) != null, "module carries " + binary);
             }
             check(moduleProp(config, version).equals(entryText(zip, "module.prop")), "module.prop names this release and its updateJson");

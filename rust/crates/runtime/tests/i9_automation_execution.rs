@@ -516,3 +516,82 @@ async fn i9_g08_terminal_history_keeps_the_newest_hundred_per_automation() {
         at_minutes(101, 0)
     );
 }
+
+#[tokio::test]
+async fn i9_while_the_user_has_paused_dues_pass_and_nothing_runs() {
+    let base = std::env::temp_dir().join(format!("droidbridge-pause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let store = |choice: Value| std::fs::write(base.join("pause.json"), choice.to_string());
+    let (core, persistence) = make_core();
+    let core = core.with_pause(runtime::Pause::new(&base));
+    let automation_id = saved_interval(&core).await;
+    let running = admitted(
+        core.admit_due_automation(&automation_id, at_minutes(1, 0))
+            .await
+            .unwrap(),
+    );
+    let run = async |request: u64, at: &str| {
+        let input = json!({"automation_id": automation_id});
+        public(&core, request, "automation", "run", input, at).await
+    };
+
+    let hold = core.hold_for_pause().unwrap();
+    store(json!({"paused": true})).unwrap();
+    runtime::end_all_work(core.clone(), hold).await.unwrap();
+    let stored = persistence.snapshot();
+    assert_eq!(
+        stored.task(&running.summary.task_id).unwrap().state(),
+        TaskState::Cancelled
+    );
+    assert_eq!(stored.automations[0].active_execution_id, None);
+
+    // Its due passes, so that nothing is made up for when the user goes on.
+    let passed = core
+        .admit_due_automation(&automation_id, at_minutes(5, 30))
+        .await
+        .unwrap();
+    assert_eq!(passed, AutomationAdmission::NotDue);
+    let stored = persistence.snapshot();
+    assert_eq!(stored.automation_executions.len(), 1);
+    assert_eq!(
+        stored.automations[0].next_due_at.as_deref(),
+        Some(at_minutes(6, 0).as_str())
+    );
+    assert!(stored.automations[0].automation.enabled);
+    let refused = run(3, &at_minutes(5, 31)).await;
+    assert_eq!(refused["error"]["code"], "PERMISSION_DENIED", "{refused}");
+    let command = json!({"command": "id", "run_as": "app", "as_task": true});
+    let refused = public(&core, 4, "command", "run", command, &at_minutes(5, 32)).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "DroidBridge is paused by the user on the phone",
+        "{refused}"
+    );
+
+    // Nor is what the scheduler did not come to before the user went on.
+    store(json!({"paused": false, "went_on_at_ms": millis(&at_minutes(7, 10))})).unwrap();
+    result(&run(5, &at_minutes(5, 40)).await);
+    let passed = core
+        .admit_requested_run(&automation_id, at_minutes(7, 15))
+        .await
+        .unwrap();
+    assert_eq!(passed, AutomationAdmission::NotDue);
+    let passed = core
+        .admit_due_automation(&automation_id, at_minutes(7, 20))
+        .await
+        .unwrap();
+    assert_eq!(passed, AutomationAdmission::NotDue);
+    let stored = persistence.snapshot();
+    assert_eq!(stored.automations[0].run_requested_at, None);
+    assert_eq!(
+        stored.automations[0].next_due_at.as_deref(),
+        Some(at_minutes(8, 0).as_str())
+    );
+    result(&run(6, &at_minutes(7, 30)).await);
+    admitted(
+        core.admit_due_automation(&automation_id, at_minutes(8, 0))
+            .await
+            .unwrap(),
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}

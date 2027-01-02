@@ -17,6 +17,7 @@ class AgentConnectionsTest {
         val enabled = mutableSetOf<AgentConnection>()
         val served = mutableSetOf<AgentConnection>()
         var refuses = false
+        var paused = false
 
         /** What another thread does while the call runs, before it has committed anything. */
         var meanwhile: () -> Unit = {}
@@ -26,6 +27,7 @@ class AgentConnectionsTest {
             meanwhile.also { meanwhile = {} }()
             if (refuses) return """{"error":"IO_ERROR"}"""
             if (operation == "submit") return null
+            if (operation == "pause_set") paused = "true" in payload
             val connection = AgentConnection.entries.firstOrNull { operation.startsWith(it.prefix) } ?: return "{}"
             when {
                 operation.endsWith("_set_enabled") ->
@@ -46,8 +48,8 @@ class AgentConnectionsTest {
             served -= connection
         }
 
-        override fun isEnabled(connection: AgentConnection) = connection in enabled
-        override fun isHeld(connection: AgentConnection) = connection in enabled && connection in served
+        override fun isWanted(connection: AgentConnection) = connection in enabled && !paused
+        override fun isHeld(connection: AgentConnection) = isWanted(connection) && connection in served
     }
 
     private val connections = AgentConnections(native).apply {
@@ -56,7 +58,7 @@ class AgentConnectionsTest {
                 if (active && rejects) throw SecurityException("background start blocked")
                 events += "foreground:$connection:$active"
             },
-            enabledObserver = { observed += it },
+            wantedObserver = { observed += it },
         )
     }
 
@@ -149,6 +151,24 @@ class AgentConnectionsTest {
             listOf("foreground:Tunnel:true", "serve:Tunnel", "tunnel_configure"),
             taken { call("tunnel_configure") },
         )
+    }
+
+    @Test
+    fun aPauseTakesEveryConnectionOutOfTheForegroundAndGoingOnPutsItThereFirst() {
+        fun pause(paused: Boolean) = connections.call("pause_set", JsonObject(mapOf("paused" to JsonPrimitive(paused))))
+        enable("mcp_", true)
+        call("remote_configure")
+        assertEquals(
+            listOf("pause_set", "foreground:Local:false", "foreground:Remote:false"),
+            taken { pause(true) },
+        )
+        assertEquals(false, observed.last())
+        assertEquals(listOf<String>(), taken { connections.restore(AgentConnection.Remote) })
+        assertEquals(
+            listOf("pause_set", "foreground:Local:true", "serve:Local", "foreground:Remote:true", "serve:Remote"),
+            taken { pause(false) },
+        )
+        assertEquals(true, observed.last())
     }
 
     @Test

@@ -168,6 +168,10 @@
     <string name="home_attention">需要处理</string>
     <string name="home_mcp">本地 MCP</string>
     <string name="home_state_no_agent">未连接智能体</string>
+    <string name="home_state_paused">已暂停</string>
+    <string name="home_pause">暂停</string>
+    <string name="home_resume">恢复</string>
+    <string name="home_pause_failed">更改失败，请重试</string>
     <string name="home_state_usable">可用</string>
     <string name="home_state_waiting">已开启，等待智能体</string>
     <string name="home_updates">更新与兼容性</string>
@@ -220,6 +224,7 @@
     <string name="run_as_shell">Shell</string>
     <string name="run_error_failed">执行失败</string>
     <string name="run_error_not_found">没找到目标</string>
+    <string name="run_error_paused">DroidBridge 已暂停</string>
     <string name="run_error_permission">没有权限</string>
     <string name="run_error_run_as">该运行身份不可用</string>
     <string name="run_error_timeout">超时</string>
@@ -492,6 +497,7 @@
     <string name="remote_auth_failure_refresh_expired">超过 30 天未使用，授权已过期，请重新连接</string>
     <string name="remote_auth_failure_not_saved">授权无法保存，请检查存储空间</string>
     <string name="remote_auth_failure_unknown">授权已失效，请重新连接</string>
+    <string name="remote_start_log">启动日志</string>
     <string name="remote_state_failed">未在服务。请关闭再打开远程连接，或查看诊断。</string>
     <string name="remote_state_funnel_unavailable">等待在 Tailscale 控制台开启 Funnel</string>
     <string name="remote_state_needs_login">等待登录 Tailscale</string>
@@ -583,6 +589,7 @@
     <string name="activity_summary">智能体最近的操作</string>
     <string name="activity_empty">暂无操作记录</string>
     <string name="home_feed_title">最近操作</string>
+    <string name="activity_no_match">无匹配记录</string>
     <string name="activity_task_started">任务已启动</string>
     <string name="activity_unknown">结果未知</string>
     <string name="activity_timed_out">已超时</string>
@@ -590,6 +597,7 @@
     <string name="activity_duration">耗时</string>
     <string name="activity_milliseconds">%1$d 毫秒</string>
     <string name="activity_seconds">%1$s 秒</string>
+    <string name="action_search">搜索</string>
     <string name="action_clear">清除</string>
     <string name="dialog_clear_activity_title">清除操作记录？</string>
     <string name="task_context_diagnostics">读取诊断</string>

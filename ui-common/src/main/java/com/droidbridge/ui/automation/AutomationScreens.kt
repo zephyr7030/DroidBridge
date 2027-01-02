@@ -1274,7 +1274,7 @@ private fun executionText(execution: AutomationExecutionRow): String {
 
 @Composable
 private fun errorText(error: PublicError): String =
-    runErrorLabel(error.code)?.let { stringResource(it) } ?: error.message ?: error.code
+    (if (error.isPause) R.string.run_error_paused else runErrorLabel(error.code))?.let { stringResource(it) } ?: error.message ?: error.code
 
 @Composable
 private fun problemText(problem: PlanProblem): String = when (problem) {

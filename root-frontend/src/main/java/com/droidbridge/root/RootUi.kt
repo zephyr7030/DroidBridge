@@ -145,7 +145,7 @@ private fun PrimaryPage(
     rows: List<CapabilityRow>,
     capabilityAction: (CapabilityAction) -> Unit,
 ) {
-    val home = viewModel { HomeViewModel(graph.connection, graph.feed) }
+    val home = viewModel { HomeViewModel(graph.connection, graph.feed, graph.automations) }
     val homeState by home.state.collectAsStateWithLifecycle()
     val available = state.clientState is ClientState.Available
     LaunchedEffect(available) { home.refresh() }

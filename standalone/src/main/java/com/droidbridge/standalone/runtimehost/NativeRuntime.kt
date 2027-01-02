@@ -13,7 +13,7 @@ internal object NativeRuntime {
     external fun nativeConnectionsCall(operation: String, payload: String): String?
     external fun nativeConnectionServe(connection: Int)
     external fun nativeConnectionWithhold(connection: Int, rejected: Boolean)
-    external fun nativeConnectionEnabled(connection: Int): Boolean
+    external fun nativeConnectionWanted(connection: Int): Boolean
     external fun nativeConnectionHeld(connection: Int): Boolean
     external fun nativeConnectionsNetwork(handle: Long)
     external fun nativeConnectionsDns(serversCsv: String)

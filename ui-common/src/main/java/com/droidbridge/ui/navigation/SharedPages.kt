@@ -40,7 +40,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Main : NavKey
 @Serializable data object Capabilities : NavKey
-@Serializable data class TaskDetail(val taskId: String) : NavKey
+/** [callId] is the recorded call that started the Task, which is kept for longer. */
+@Serializable data class TaskDetail(val taskId: String, val callId: String? = null) : NavKey
 @Serializable data class AutomationDetail(val automationId: String) : NavKey
 @Serializable data class AutomationEditor(val automationId: String? = null) : NavKey
 @Serializable data object AgentConnections : NavKey
@@ -74,7 +75,11 @@ fun EntryProviderScope<NavKey>.sharedPages(
     val notificationsUnavailable = shouldAskToNotify != null &&
         snapshot?.grants?.get("android.notifications")?.state == AvailabilityState.Unavailable
     entry<TaskDetail> { key ->
-        TaskDetailRoute(viewModel { TaskDetailViewModel(graph.tasks, key.taskId) }, back = navigation::back)
+        TaskDetailRoute(
+            viewModel { TaskDetailViewModel(graph.tasks, key.taskId) },
+            gone = { key.callId?.let { navigation.replace(ActivityDetail(it)) } ?: navigation.back() },
+            back = navigation::back,
+        )
     }
     entry<AutomationDetail> { key ->
         AutomationDetailRoute(

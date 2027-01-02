@@ -122,7 +122,7 @@ impl Daemon {
             product_version: env!("CARGO_PKG_VERSION").to_owned(),
             tunnel_key_seal: None,
             tsnet_binary: Some(module_root.join("bin").join("droidbridge-tsnet")),
-            cloudflared: crate::cloudflared::host(module_root.join("bin").join("cloudflared")),
+            cloudflared: crate::cloudflared::host(module_root.join("cloudflared")),
         });
         connections.attach(None);
         Ok(Self {
@@ -314,12 +314,24 @@ impl Daemon {
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
+        let pausing = (operation == runtime::PAUSE_SET)
+            .then(|| {
+                let submitter = self.slot().host.as_ref()?.submitter();
+                let hold = submitter.hold_for_pause()?;
+                Some((submitter, hold))
+            })
+            .flatten();
         if let Some(answered) = self.connections.handle(operation, payload) {
             if operation == runtime::STOP_CONTROLS_SET
                 && let Some(host) = &self.slot().host
                 && let Err(error) = host.submitter().stop_choice_changed()
             {
                 return error_payload(&error);
+            }
+            if let Some((submitter, hold)) = pausing
+                && answered["paused"] == true
+            {
+                submitter.end_all_work(hold);
             }
             return answered;
         }

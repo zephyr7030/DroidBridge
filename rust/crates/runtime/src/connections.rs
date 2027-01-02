@@ -4,11 +4,15 @@
 //! each operation commits before it applies and answers with the committed state.
 
 use crate::{
-    ActivityLog, CloudflaredHost, McpFacade, McpHost, McpListener, RemoteAccessManager,
+    ActivityLog, CloudflaredHost, McpFacade, McpHost, McpListener, Pause, RemoteAccessManager,
     RemoteStore, RemoteTransport, StopChoice, StopControls, TunnelKeySeal,
-    connection_settings::{ConnectionSettings, TunnelSettings, valid_api_key, valid_tunnel_id},
+    activity_log::ActivityPage,
+    connection_settings::{
+        ConnectionSettings, McpSettings, TunnelSettings, valid_api_key, valid_tunnel_id,
+    },
     tunnel::{TunnelClient, TunnelDiagnostics, TunnelRuntime, validate_tunnel_credentials},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     net::{Ipv4Addr, TcpListener},
@@ -54,11 +58,16 @@ pub struct AgentConnections<H> {
 /// The operation after which the Runtime's host calls [crate::stop_choice_changed].
 pub const STOP_CONTROLS_SET: &str = "stop_controls_set";
 
+/// The operation after which the Runtime's host calls [crate::end_all_work], if the answer says
+/// `paused`.
+pub const PAUSE_SET: &str = "pause_set";
+
+/// What an enabled connection reports while the user has paused all of them.
+const PAUSED: &str = "paused";
+
 /// The host that serves a connection, or why none does when the reason is worth telling.
 enum Service<H> {
     Served(H),
-    /// Turned off by the user although the setting could not be written; turning it on serves it again.
-    Off(H),
     Withheld(Option<&'static str>),
 }
 
@@ -77,6 +86,9 @@ struct State<H> {
     default_port: u16,
     product_version: String,
     service: [Service<H>; 3],
+    /// Turned off by the user although the setting could not be written, until they turn it on again.
+    off: [bool; 3],
+    pause: Pause,
     network: DefaultNetwork,
     listener: Option<(McpListener, Option<String>)>,
     tunnel: Option<(TunnelRuntime, TunnelSettings)>,
@@ -99,10 +111,12 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             activity: Arc::clone(&activity),
             state: Arc::new(Mutex::new(State {
                 activity,
+                pause: Pause::new(&config.base),
                 settings: ConnectionSettings::new(config.base, config.tunnel_key_seal),
                 default_port: config.port,
                 product_version: config.product_version,
                 service: [const { Service::Withheld(None) }; 3],
+                off: [false; 3],
                 network: DefaultNetwork::Unwatched,
                 listener: None,
                 tunnel: None,
@@ -140,9 +154,10 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
         self.state().withhold(connection, reason);
     }
 
-    /// Whether the connection is turned on in its committed settings.
-    pub fn is_enabled(&self, connection: AgentConnection) -> bool {
-        self.state().is_enabled(connection)
+    /// Whether the user has the connection on and has not paused.
+    pub fn is_wanted(&self, connection: AgentConnection) -> bool {
+        let state = self.state();
+        state.is_enabled(connection) && !state.off[connection as usize] && !state.pause.is_on()
     }
 
     /// Whether the connection runs, or waits for something it will run on.
@@ -187,6 +202,22 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
         remote
     }
 
+    /// Stops every connection, or serves the enabled ones again.
+    fn pause_set(&self, paused: bool) -> Value {
+        let mut state = self.state();
+        if state.pause.write(paused).is_err() {
+            return failure("IO_ERROR");
+        }
+        if paused {
+            state.stop_listener();
+            state.stop_tunnel();
+            state.remote.suspend();
+        } else {
+            state.reconcile(&self.state);
+        }
+        pause_reply(paused)
+    }
+
     /// What the user stops an agent on the main screen with.
     pub fn stop_choice(&self) -> StopChoice {
         self.stop_controls.choice()
@@ -202,8 +233,8 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             .map_or_else(|_| failure("IO_ERROR"), |()| stop_reply(choice))
     }
 
-    fn activity(&self) -> Value {
-        match self.activity.recent() {
+    fn activity(&self, asked: &ActivityPage) -> Value {
+        match self.activity.page(asked) {
             Ok(recorded) => {
                 let mut reply = json!(recorded);
                 reply["schema_version"] = 1.into();
@@ -223,7 +254,7 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
 
     fn activity_clear(&self) -> Value {
         match self.activity.clear() {
-            Ok(()) => self.activity(),
+            Ok(()) => self.activity(&ActivityPage::default()),
             Err(_) => failure("IO_ERROR"),
         }
     }
@@ -252,6 +283,9 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
             }
             "tunnel_clear" => Some(self.state().tunnel_clear()),
             "remote_settings" => Some(self.state().remote_settings()),
+            "remote_log" => {
+                Some(json!({"schema_version": 1, "lines": self.state().remote.start_log()}))
+            }
             "remote_configure" => Some(self.state().remote_configure(&self.state, payload)),
             "remote_pair" => Some(self.state().remote_pair()),
             "remote_set_enabled" => {
@@ -264,9 +298,13 @@ impl<H: McpHost + Clone + 'static> AgentConnections<H> {
                 .zip(text("name"))
                 .map(|(client_id, name)| self.state().remote_rename(client_id, name)),
             "remote_clear" => Some(self.state().remote_clear()),
-            "activity" => Some(self.activity()),
+            "activity" => ActivityPage::deserialize(payload)
+                .ok()
+                .map(|asked| self.activity(&asked)),
             "activity_entry" => text("id").map(|id| self.activity_entry(id)),
             "activity_clear" => Some(self.activity_clear()),
+            "pause" => Some(pause_reply(self.state().pause.is_on())),
+            PAUSE_SET => flag("paused").map(|paused| self.pause_set(paused)),
             "stop_controls" => Some(self.stop_controls()),
             STOP_CONTROLS_SET => {
                 flag("button")
@@ -313,8 +351,10 @@ fn lock<H>(state: &Mutex<State<H>>) -> MutexGuard<'_, State<H>> {
 impl<H: McpHost + Clone + 'static> State<H> {
     fn host(&self, connection: AgentConnection) -> Option<&H> {
         match &self.service[connection as usize] {
-            Service::Served(host) => Some(host),
-            Service::Off(_) | Service::Withheld(_) => None,
+            Service::Served(host) if !self.off[connection as usize] && !self.pause.is_on() => {
+                Some(host)
+            }
+            Service::Served(_) | Service::Withheld(_) => None,
         }
     }
 
@@ -324,9 +364,11 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
     /// Why an enabled connection is not served, when that is worth telling.
     fn withheld_reason(&self, connection: AgentConnection) -> Option<&'static str> {
+        if self.off[connection as usize] {
+            return Some(SETTING_NOT_SAVED);
+        }
         match self.service[connection as usize] {
             Service::Served(_) => None,
-            Service::Off(_) => Some(SETTING_NOT_SAVED),
             Service::Withheld(reason) => reason,
         }
     }
@@ -360,15 +402,9 @@ impl<H: McpHost + Clone + 'static> State<H> {
         self.stop(connection);
     }
 
-    /// Turns a connection off without its setting, or back on for the host that served it.
+    /// Turns a connection off without its setting, or back on.
     fn switch(&mut self, connection: AgentConnection, on: bool) {
-        let slot = &mut self.service[connection as usize];
-        let service = std::mem::replace(slot, Service::Withheld(None));
-        *slot = match service {
-            Service::Served(host) | Service::Off(host) if on => Service::Served(host),
-            Service::Served(host) | Service::Off(host) => Service::Off(host),
-            withheld @ Service::Withheld(_) => withheld,
-        };
+        self.off[connection as usize] = !on;
         if !on {
             self.stop(connection);
         }
@@ -398,9 +434,13 @@ impl<H: McpHost + Clone + 'static> State<H> {
         }
         self.remote.reconcile();
         self.reconcile_listener();
+        let Some(port) = self.port() else {
+            self.remote.suspend();
+            return;
+        };
         let shared: Weak<Mutex<Self>> = Arc::downgrade(shared);
         self.remote.reconcile_transport(
-            self.port(),
+            port,
             // Runs on the helper's own thread, which never holds this lock.
             Arc::new(move || {
                 if let Some(shared) = shared.upgrade() {
@@ -415,7 +455,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
     fn mcp_settings(&self) -> Value {
         match self.settings.mcp() {
-            Ok(settings) => self.mcp_status(settings.enabled),
+            Ok(settings) => self.mcp_status(&settings),
             Err(_) => failure("IO_ERROR"),
         }
     }
@@ -435,16 +475,20 @@ impl<H: McpHost + Clone + 'static> State<H> {
         }
         self.switch(AgentConnection::Local, true);
         self.reconcile_listener();
-        self.mcp_status(enabled)
+        self.mcp_status(&settings)
     }
 
-    /// Where the listener is, for Local MCP and for remote access behind it.
-    fn port(&self) -> u16 {
-        self.settings
-            .mcp()
-            .ok()
-            .and_then(|settings| settings.port)
-            .unwrap_or(self.default_port)
+    /// Where the listener is or will be, for Local MCP and for remote access behind it; none while
+    /// that cannot be read.
+    fn port(&self) -> Option<u16> {
+        match &self.listener {
+            Some((listener, _)) => Some(listener.port()),
+            None => Some(self.chosen_port(&self.settings.mcp().ok()?)),
+        }
+    }
+
+    fn chosen_port(&self, settings: &McpSettings) -> u16 {
+        settings.port.unwrap_or(self.default_port)
     }
 
     /// Moves the listener, unless another program holds [port], and starts every connection anew so
@@ -457,7 +501,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
         let Ok(mut settings) = self.settings.mcp() else {
             return failure("IO_ERROR");
         };
-        if port != self.port() {
+        if port != self.chosen_port(&settings) {
             if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
                 return failure("PORT_IN_USE");
             }
@@ -470,7 +514,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             self.remote.suspend();
             self.reconcile(shared);
         }
-        self.mcp_status(settings.enabled)
+        self.mcp_status(&settings)
     }
 
     fn mcp_rotate(&mut self) -> Value {
@@ -482,7 +526,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
             return failure("IO_ERROR");
         }
         self.reconcile_listener();
-        self.mcp_status(settings.enabled)
+        self.mcp_status(&settings)
     }
 
     fn mcp_reveal(&self) -> Value {
@@ -498,9 +542,11 @@ impl<H: McpHost + Clone + 'static> State<H> {
             .is_some_and(|(listener, _)| listener.local_state() == "running")
     }
 
-    fn mcp_status(&self, enabled: bool) -> Value {
+    fn mcp_status(&self, settings: &McpSettings) -> Value {
+        let enabled = settings.enabled;
         let running = enabled && self.local_running();
-        let reason = if !enabled || running {
+        let paused = enabled && self.pause.is_on();
+        let reason = if !enabled || running || paused {
             None
         } else if self.serves(AgentConnection::Local) {
             Some(LISTENER_FAILED)
@@ -510,13 +556,14 @@ impl<H: McpHost + Clone + 'static> State<H> {
         let state = match (reason, running) {
             (Some(_), _) => "failed",
             (None, true) => "running",
+            (None, false) if paused => PAUSED,
             (None, false) => "stopped",
         };
         let mut status = json!({
             "schema_version": 1,
             "enabled": enabled,
             "listener": state,
-            "endpoint": format!("http://127.0.0.1:{}/mcp", self.port()),
+            "endpoint": format!("http://127.0.0.1:{}/mcp", self.chosen_port(settings)),
             "protocol_version": crate::MCP_PROTOCOL_VERSION,
         });
         if let Some(reason) = reason {
@@ -548,7 +595,8 @@ impl<H: McpHost + Clone + 'static> State<H> {
         let Ok(current) = self.settings.tunnel() else {
             return failure("IO_ERROR");
         };
-        let enabled = current.is_some_and(|settings| settings.enabled);
+        let off = self.off[AgentConnection::Tunnel as usize];
+        let enabled = current.is_some_and(|settings| settings.enabled) && !off;
         let Ok(settings) = self.settings.set_tunnel(tunnel_id, api_key, enabled) else {
             return failure("IO_ERROR");
         };
@@ -596,7 +644,8 @@ impl<H: McpHost + Clone + 'static> State<H> {
         let settings = settings.map(|settings| self.keep_first_call(settings, observed_call));
         let enabled = settings.as_ref().is_some_and(|settings| settings.enabled);
         let native = self.tunnel.as_ref().map(|(tunnel, _)| tunnel.state());
-        let reason = if !enabled {
+        let paused = enabled && self.pause.is_on();
+        let reason = if !enabled || paused {
             None
         } else if !self.serves(AgentConnection::Tunnel) {
             self.withheld_reason(AgentConnection::Tunnel)
@@ -607,6 +656,7 @@ impl<H: McpHost + Clone + 'static> State<H> {
         };
         let state = match (enabled, reason, native) {
             (false, _, _) => "stopped",
+            _ if paused => PAUSED,
             (true, Some(_), _) => "failed",
             (true, None, Some("running")) => "running",
             (true, None, _) => "connecting",
@@ -676,7 +726,10 @@ impl<H: McpHost + Clone + 'static> State<H> {
         }
         let started = McpFacade::new(host, self.product_version.clone())
             .map(|facade| facade.with_activity(Arc::clone(&self.activity)))
-            .and_then(|facade| McpListener::start(self.port(), token.clone(), facade))
+            .and_then(|facade| {
+                let port = self.chosen_port(&self.settings.mcp()?);
+                McpListener::start(port, token.clone(), facade)
+            })
             .and_then(|listener| match listener.set_remote(remote) {
                 Ok(()) => Ok(listener),
                 Err(error) => {
@@ -688,8 +741,13 @@ impl<H: McpHost + Clone + 'static> State<H> {
     }
 
     fn remote_settings(&self) -> Value {
-        self.remote
-            .settings_json(self.listener.is_some(), self.port())
+        let mut settings = self
+            .remote
+            .settings_json(self.listener.is_some(), self.port());
+        if settings["enabled"] == true && self.pause.is_on() {
+            settings["state"] = PAUSED.into();
+        }
+        settings
     }
 
     /// Commits the transport and what it needs; a first configuration turns remote access on.
@@ -716,6 +774,9 @@ impl<H: McpHost + Clone + 'static> State<H> {
 
     /// Issues an ephemeral 6-digit pairing code on the running OAuthServer in place.
     fn remote_pair(&mut self) -> Value {
+        if self.pause.is_on() {
+            return failure("NOT_RUNNING");
+        }
         match self.remote.start_pairing() {
             Ok((settings, session)) => self.remote.pairing_reply_json(
                 settings,
@@ -865,6 +926,10 @@ impl<H> Drop for State<H> {
         self.stop_listener();
         self.stop_tunnel();
     }
+}
+
+fn pause_reply(paused: bool) -> Value {
+    json!({"schema_version": 1, "paused": paused})
 }
 
 fn stop_reply(choice: StopChoice) -> Value {
@@ -1251,6 +1316,76 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_stops_every_connection_until_the_user_goes_on_and_keeps_their_switches() {
+        let (base, port) = fresh("pause");
+        let connections = serving_nothing(&base, port, None);
+        connections.attach(Some(Host));
+        connections.run("mcp_set_enabled", json!({"enabled": true}));
+        connections.run("remote_configure", external("https://pad.example.xyz"));
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+        let reply = connections.run("pause_set", json!({"paused": true}));
+        assert_eq!(reply, json!({"schema_version": 1, "paused": true}));
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        drop(connections);
+
+        // It outlives a restart, and what is turned on meanwhile waits with the others.
+        let connections = serving_nothing(&base, port, None);
+        connections.attach(Some(Host));
+        write_owner_only(
+            &base.join("tunnel.json"),
+            &json!({
+                "schema_version": 1, "enabled": false, "api_key": "sk-test",
+                "tunnel_id": format!("tunnel_{}", "a".repeat(32)),
+            })
+            .to_string(),
+        );
+        connections.run("tunnel_set_enabled", json!({"enabled": true}));
+        connections.run("mcp_rotate_token", json!({}));
+        let local = connections.run("mcp_settings", json!({}));
+        assert_eq!(local["enabled"], true);
+        assert_eq!(local["listener"], "paused");
+        assert_eq!(local["reason"], Value::Null);
+        for operation in ["tunnel_settings", "remote_settings"] {
+            let settings = connections.run(operation, json!({}));
+            assert_eq!(settings["enabled"], true, "{settings}");
+            assert_eq!(settings["state"], "paused", "{settings}");
+        }
+        assert_eq!(
+            connections.run("remote_pair", json!({}))["error"],
+            "NOT_RUNNING"
+        );
+        for connection in AgentConnection::ALL {
+            assert!(!connections.is_held(connection) && !connections.is_wanted(connection));
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+
+        connections.run("tunnel_set_enabled", json!({"enabled": false}));
+        connections.run("pause_set", json!({"paused": false}));
+        assert_eq!(connections.run("pause", json!({}))["paused"], false);
+        assert_eq!(
+            connections.run("mcp_settings", json!({}))["listener"],
+            "running"
+        );
+        assert_eq!(
+            connections.run("remote_settings", json!({}))["state"],
+            "running"
+        );
+        assert_eq!(
+            connections.run("tunnel_settings", json!({}))["state"],
+            "stopped"
+        );
+
+        // A choice that cannot be read keeps agents out until it is made again.
+        std::fs::write(base.join("pause.json"), "{").unwrap();
+        assert_eq!(connections.run("pause", json!({}))["paused"], true);
+        connections.run("pause_set", json!({"paused": false}));
+        assert_eq!(connections.run("pause", json!({}))["paused"], false);
+        drop(connections);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn local_mcp_serves_its_token_until_it_is_rotated_or_withheld() {
         let (base, port) = fresh("local");
         let connections = serving_nothing(&base, port, None);
@@ -1343,6 +1478,19 @@ mod tests {
             format!("http://127.0.0.1:{chosen}")
         );
         connections.run("mcp_rotate_token", json!({}));
+
+        // While the choice cannot be read, remote access stays where it is, or does not start.
+        let file = std::fs::read(base.join("mcp.json")).unwrap();
+        std::fs::write(base.join("mcp.json"), "{").unwrap();
+        connections.run("remote_set_enabled", json!({"enabled": true}));
+        let remote = connections.run("remote_settings", json!({}));
+        assert_eq!(remote["state"], "running", "{remote}");
+        connections.withhold(AgentConnection::Remote, None);
+        connections.serve(AgentConnection::Remote, Host);
+        let remote = connections.run("remote_settings", json!({}));
+        assert_eq!(remote["state"], "failed", "{remote}");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        std::fs::write(base.join("mcp.json"), file).unwrap();
         drop(connections);
 
         // It outlasts a restart, and the edition's own port leaves nothing in the file.
@@ -1461,7 +1609,7 @@ mod tests {
         assert_eq!(configured["state"], "running", "{configured}");
         assert!(connections.is_held(AgentConnection::Remote));
         connections.withhold(AgentConnection::Remote, None);
-        assert!(connections.is_enabled(AgentConnection::Remote));
+        assert!(connections.is_wanted(AgentConnection::Remote));
         assert!(!connections.is_held(AgentConnection::Remote));
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
         connections.serve(AgentConnection::Remote, Host);
@@ -1601,6 +1749,10 @@ mod tests {
             // Nothing but turning it on again brings it back.
             connections.default_network(Some(operation.to_owned()));
             connections.run("mcp_rotate_token", json!({}));
+            assert!(!connections.is_held(connection), "{operation}");
+            connections.withhold(connection, None);
+            assert!(!connections.is_wanted(connection), "{operation}");
+            connections.serve(connection, Host);
             assert!(!connections.is_held(connection), "{operation}");
         }
         assert!(connections.state.lock().unwrap().tunnel.is_none());

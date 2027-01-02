@@ -164,6 +164,8 @@ struct PortState {
     second_screen_taken: bool,
     /// The user pressed Stop, and nobody has taken note yet.
     second_screen_stopped: bool,
+    /// The user stops the agent while the controls are read, which is told with them.
+    second_screen_stopped_reading: bool,
     /// The user has the app and cannot see the small window.
     second_screen_unseen: bool,
     /// Whether the user can see the small window and the notification.
@@ -195,6 +197,7 @@ impl Default for FixtureVisualPort {
                 second_screen_lent: false,
                 second_screen_taken: false,
                 second_screen_stopped: false,
+                second_screen_stopped_reading: false,
                 second_screen_unseen: false,
                 second_screen_sight: None,
             })),
@@ -496,6 +499,11 @@ impl VisualPrimitivePort for FixtureVisualPort {
                     if busy {
                         facts["nodes_refused"] = "READER_BUSY".into();
                     }
+                }
+                if state.second_screen_stopped_reading {
+                    facts.as_object_mut().unwrap().remove("nodes");
+                    facts.as_object_mut().unwrap().remove("hierarchy_sha256");
+                    facts["nodes_refused"] = "STOPPED_BY_USER".into();
                 }
                 facts["truncated"] = state.second_screen_truncated.into();
                 image = include_image.then(|| vec![0xff, 0xd8, 0xff, 0xd9]);
@@ -2232,6 +2240,18 @@ async fn i8_vis_the_users_stop_ends_the_agents_turn_and_nothing_else() {
     let seen = submit_as(&core, Some("a"), 509, second_screen_observe(), later + 1).await;
     assert_eq!(reason(&seen), STOPPED, "{seen}");
     let next = submit_as(&core, Some("a"), 510, tasks(), later + 2).await;
+    assert_eq!(reason(&next), STOPPED, "{next}");
+
+    // So is one that comes while the screen is read after a step that was done.
+    let later = later + 4_000;
+    primitive
+        .state
+        .lock()
+        .unwrap()
+        .second_screen_stopped_reading = true;
+    let opened = submit_as(&core, Some("a"), 511, open(), later).await;
+    assert_eq!(reason(&opened), STOPPED, "{opened}");
+    let next = submit_as(&core, Some("a"), 512, tasks(), later + 1).await;
     assert_eq!(reason(&next), STOPPED, "{next}");
 }
 

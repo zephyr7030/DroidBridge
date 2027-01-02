@@ -63,6 +63,11 @@ class ProductNavigation(val backStack: NavBackStack<NavKey>, internal val tabs: 
         backStack.add(page)
     }
 
+    /** Shows [page] in the place of the one on top. */
+    fun replace(page: NavKey) {
+        backStack[backStack.lastIndex] = page
+    }
+
     fun back() {
         backStack.removeLastOrNull()
     }

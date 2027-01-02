@@ -103,6 +103,7 @@ private fun WayRow(@StringRes title: Int, @DrawableRes icon: Int, @StringRes sta
 internal fun mcpStateLabel(settings: McpSettingsView): Int = when (HomeProjection.use(settings)) {
     ConnectionUse.Off -> R.string.mcp_state_off
     ConnectionUse.Waiting, ConnectionUse.InUse -> R.string.mcp_state_running
+    ConnectionUse.Paused -> R.string.home_state_paused
     else -> R.string.mcp_state_enabled_not_running
 }
 
@@ -136,6 +137,7 @@ internal fun agentConnectionLabel(agents: AgentConnections): String {
         .map { (use, label) -> stringResource(label, agentNames(agents.those(use))) }
     return when {
         parts.isNotEmpty() -> parts.joinToString(" · ")
+        ConnectionUse.Paused in agents -> stringResource(R.string.home_state_paused)
         ConnectionUse.Unread in agents -> stringResource(R.string.state_error)
         else -> stringResource(R.string.agent_connection_idle)
     }

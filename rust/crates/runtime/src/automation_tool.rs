@@ -92,6 +92,8 @@ where
             })
             .await
         }
+        // It would only wait for the scheduler, and then run when the user goes on.
+        AutomationCall::Run(_) if core.is_paused() => Err(crate::pause::paused()),
         AutomationCall::Run(input) => {
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
                 request_run(state, input, &timestamp)

@@ -35,7 +35,7 @@ class I11DeviceGateTest {
                 "cancel_requested":${cancelRequested.get()},"execution_class":"app"}}""".encodeToByteArray()
         })
         val viewModel = TaskDetailViewModel(repository, "99700000-0000-4000-8000-000000000001")
-        compose.setContent { MaterialTheme { TaskDetailRoute(viewModel) { } } }
+        compose.setContent { MaterialTheme { TaskDetailRoute(viewModel, gone = {}, back = {}) } }
 
         awaitTag("task_detail:cancel")
         compose.onNodeWithTag("task_detail:execution_class", useUnmergedTree = true).assertExists()

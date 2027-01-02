@@ -14,13 +14,13 @@ import kotlinx.coroutines.sync.Mutex
  * without telling the page. The first read is made as the page appears.
  */
 @Composable
-fun KeepCurrent(key: Any? = Unit, refresh: suspend () -> Unit) {
+fun KeepCurrent(key: Any? = Unit, everyMillis: Long = POLL_MILLIS, refresh: suspend () -> Unit) {
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, key) {
+    LaunchedEffect(owner, key, everyMillis) {
         owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 refresh()
-                delay(POLL_MILLIS)
+                delay(everyMillis)
             }
         }
     }

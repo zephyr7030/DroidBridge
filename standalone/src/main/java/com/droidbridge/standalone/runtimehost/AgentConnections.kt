@@ -13,7 +13,9 @@ internal interface AgentConnectionsPort {
     fun call(operation: String, payload: String): String?
     fun serve(connection: AgentConnection)
     fun withhold(connection: AgentConnection, rejected: Boolean)
-    fun isEnabled(connection: AgentConnection): Boolean
+
+    /** Whether it is turned on, and the user has not paused. */
+    fun isWanted(connection: AgentConnection): Boolean
 
     /** Whether it runs or waits for something it will run on, and so needs the foreground. */
     fun isHeld(connection: AgentConnection): Boolean
@@ -28,8 +30,8 @@ internal object NativeAgentConnections : AgentConnectionsPort {
     override fun withhold(connection: AgentConnection, rejected: Boolean) =
         NativeRuntime.nativeConnectionWithhold(connection.ordinal, rejected)
 
-    override fun isEnabled(connection: AgentConnection): Boolean =
-        NativeRuntime.nativeConnectionEnabled(connection.ordinal)
+    override fun isWanted(connection: AgentConnection): Boolean =
+        NativeRuntime.nativeConnectionWanted(connection.ordinal)
 
     override fun isHeld(connection: AgentConnection): Boolean = NativeRuntime.nativeConnectionHeld(connection.ordinal)
 }
@@ -47,13 +49,13 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
 
     /** Puts the Service in the foreground for one connection or takes it out; throws when Android refuses. */
     private var foreground: ((AgentConnection, Boolean) -> Unit)? = null
-    private var enabledObserver: ((Boolean) -> Unit)? = null
+    private var wantedObserver: ((Boolean) -> Unit)? = null
 
-    /** [enabledObserver] is told now and after every change whether any connection is turned on. */
-    fun attach(foreground: (AgentConnection, Boolean) -> Unit, enabledObserver: (Boolean) -> Unit) {
+    /** [wantedObserver] is told now and after every change whether any connection is to run. */
+    fun attach(foreground: (AgentConnection, Boolean) -> Unit, wantedObserver: (Boolean) -> Unit) {
         synchronized(lock) {
             this.foreground = foreground
-            this.enabledObserver = enabledObserver
+            this.wantedObserver = wantedObserver
             settle()
         }
     }
@@ -61,7 +63,7 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
     /** Stops every connection with its Service and leaves the settings for the next one. */
     fun detach() {
         synchronized(lock) {
-            enabledObserver = null
+            wantedObserver = null
             AgentConnection.entries.forEach { native.withhold(it, rejected = false) }
             kept.forEach { foreground?.invoke(it, false) }
             kept.clear()
@@ -70,6 +72,7 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
     }
 
     fun call(operation: String, payload: JsonObject): String {
+        if (operation == PAUSE_SET) return pauseSet(payload)
         val connection = AgentConnection.entries.firstOrNull { operation.startsWith(it.prefix) }
             // What concerns no single connection starts and stops none.
             ?: return native.call(operation, payload.toString()) ?: UNKNOWN
@@ -91,10 +94,16 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
         }
     }
 
+    /** Serves none across the change, so that going on puts the Service in the foreground first. */
+    private fun pauseSet(payload: JsonObject): String = synchronized(lock) {
+        AgentConnection.entries.forEach { native.withhold(it, rejected = false) }
+        native.call(PAUSE_SET, payload.toString()).also { restore(*AgentConnection.entries.toTypedArray()) } ?: UNKNOWN
+    }
+
     /** Starts those of [connections] that are turned on and not running. */
     fun restore(vararg connections: AgentConnection) {
         synchronized(lock) {
-            connections.filter(native::isEnabled).forEach(::keep)
+            connections.filter(native::isWanted).forEach(::keep)
             settle()
         }
     }
@@ -103,7 +112,7 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
         when (operation.removePrefix(connection.prefix)) {
             "set_enabled" -> payload["enabled"]?.jsonPrimitive?.booleanOrNull == true
             // Saving a tunnel's credentials does not turn it on; the first remote address does.
-            "configure" -> connection == AgentConnection.Remote || native.isEnabled(connection)
+            "configure" -> connection == AgentConnection.Remote || native.isWanted(connection)
             else -> false
         }
 
@@ -135,10 +144,11 @@ internal class AgentConnections(private val native: AgentConnectionsPort = Nativ
                 kept -= it
             }
         }
-        enabledObserver?.invoke(AgentConnection.entries.any(native::isEnabled))
+        wantedObserver?.invoke(AgentConnection.entries.any(native::isWanted))
     }
 
     private companion object {
+        const val PAUSE_SET = "pause_set"
         const val UNKNOWN = """{"schema_version":1,"error":"UNKNOWN_OPERATION"}"""
         const val FGS_START_REJECTED = """{"schema_version":1,"error":"FGS_START_REJECTED"}"""
     }

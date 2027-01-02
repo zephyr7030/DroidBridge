@@ -11,8 +11,8 @@ use jni::{
 };
 use runtime::{
     ActivityLog, AgentConnection, AgentConnections, ConnectionsConfig, MCP_DEBUG_PORT,
-    MCP_STABLE_PORT, McpArtifactReply, McpHost, PortFuture, RemoteAccessManager, RemoteStore,
-    SealedApiKey, StopChoice, TunnelKeySeal,
+    MCP_STABLE_PORT, McpArtifactReply, McpHost, PauseHold, PortFuture, RemoteAccessManager,
+    RemoteStore, SealedApiKey, StopChoice, TunnelKeySeal,
 };
 use serde_json::Value;
 use std::{
@@ -338,6 +338,16 @@ pub(crate) fn stop_choice() -> StopChoice {
     )
 }
 
+/// Goes on by itself: a step that cannot be broken off may take a while to end.
+async fn end_all_work(core: crate::ApkCore, hold: PauseHold) {
+    if let Err(error) = runtime::end_all_work(core, hold).await {
+        eprintln!(
+            "DroidBridge: the pause did not end everything: {:?} {}",
+            error.code, error.reason
+        );
+    }
+}
+
 /// Removes remote access and the activity log as part of a Runtime reset, before the reset counts as done.
 pub(crate) fn clear_for_reset(base: &Path) -> Result<(), DomainError> {
     let failed = match CONNECTIONS.get() {
@@ -419,6 +429,10 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
         .with_env(|owned| -> jni::errors::Result<jstring> {
             let operation = operation.mutf8_chars(owned)?.to_str().into_owned();
             let payload = payload.mutf8_chars(owned)?.to_str().into_owned();
+            // Without a Runtime nothing runs.
+            let hold = (operation == runtime::PAUSE_SET)
+                .then(|| crate::with_host(|host| Ok(host.core.hold_for_pause())).ok()?)
+                .flatten();
             let reply = CONNECTIONS.get().and_then(|connections| {
                 let payload = serde_json::from_str(&payload).ok()?;
                 connections.handle(&operation, &payload)
@@ -426,6 +440,15 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
             if operation == runtime::STOP_CONTROLS_SET {
                 // Without a Runtime no agent is at work.
                 let _ = crate::with_host(|host| runtime::stop_choice_changed(&host.core));
+            }
+            if let Some(hold) = hold
+                && reply.as_ref().is_some_and(|reply| reply["paused"] == true)
+            {
+                let _ = crate::with_host(|host| {
+                    host.async_runtime
+                        .spawn(end_all_work(host.core.clone(), hold));
+                    Ok(())
+                });
             }
             match reply {
                 Some(reply) => Ok(owned.new_string(reply.to_string())?.into_raw()),
@@ -467,7 +490,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeConnectionEnabled(
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeConnectionWanted(
     _env: EnvUnowned,
     _class: JClass,
     index: jint,
@@ -475,7 +498,7 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     CONNECTIONS
         .get()
         .zip(connection(index))
-        .is_some_and(|(connections, connection)| connections.is_enabled(connection))
+        .is_some_and(|(connections, connection)| connections.is_wanted(connection))
 }
 
 /// Whether the connection runs or waits for something it will run on, and so needs its keeper.

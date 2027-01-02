@@ -38,8 +38,27 @@ data class CommandEnd(val runAs: String, val exitCode: Int?, val timedOut: Boole
 /** One call as last read; [gone] once it is no longer kept. */
 data class EntryReading(val entry: ActivityEntry?, val gone: Boolean)
 
-/** The calls, newest first, and when the user last cleared them. */
-data class ActivityLog(val entries: List<ActivityEntry>, val clearedAtEpochMs: Long? = null)
+/** The calls, newest first, and when the user last cleared them; [older] when more of them are kept. */
+data class ActivityLog(
+    val entries: List<ActivityEntry>,
+    val clearedAtEpochMs: Long? = null,
+    val older: Boolean = false,
+) {
+    /**
+     * These newest calls and, after them, what a page has [known] so far, so that it reads none of that
+     * again. Where calls in between could be missing it starts over.
+     */
+    fun before(known: ActivityLog?): ActivityLog {
+        val last = entries.lastOrNull()?.atEpochMs
+        val first = known?.entries?.firstOrNull()?.atEpochMs
+        if (!older || last == null || first == null || first < last || known.clearedAtEpochMs != clearedAtEpochMs) return this
+        return copy(entries = entries + known.entries.filter { it.atEpochMs < last }, older = known.older)
+    }
+
+    /** These calls and the [next] page of them. */
+    fun andThen(next: ActivityLog): ActivityLog =
+        if (next.clearedAtEpochMs != clearedAtEpochMs) this else copy(entries = entries + next.entries, older = next.older)
+}
 
 object ActivityReplies {
     /** Null for `{error}` or a malformed reply. */
@@ -48,6 +67,7 @@ object ActivityReplies {
         ActivityLog(
             facts.getValue("entries").jsonArray.map { it.jsonObject.entry() },
             facts["cleared_at_epoch_ms"]?.let { requireNotNull((it as JsonPrimitive).longOrNull) },
+            older = facts.getValue("older").jsonPrimitive.boolean,
         )
     }.getOrNull()
 

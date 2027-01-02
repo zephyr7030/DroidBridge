@@ -31,7 +31,7 @@ fun chosenPort(typed: String): Int? = typed.toIntOrNull()?.takeIf { it in 1024..
 
 const val MCP_PORT_IN_USE = "PORT_IN_USE"
 
-enum class McpListenerState { Stopped, Running, Failed }
+enum class McpListenerState { Stopped, Running, Failed, Paused }
 
 /** One validated S-MCP-003 settings reply; the token is never part of it. */
 data class McpSettingsView(
@@ -51,6 +51,7 @@ object McpSettingsReplies {
             "stopped" -> McpListenerState.Stopped
             "running" -> McpListenerState.Running
             "failed" -> McpListenerState.Failed
+            "paused" -> McpListenerState.Paused
             else -> error("listener")
         }
         val expected = setOf("schema_version", "enabled", "listener", "endpoint", "protocol_version") +

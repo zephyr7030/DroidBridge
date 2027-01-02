@@ -3,6 +3,7 @@
 //! The helper handles only Tailscale/Funnel TLS termination and Host-preserving HTTP forwarding to
 //! the local loopback `McpListener`; all OAuth 2.1, PIN, token and MCP authority remains in Rust.
 
+use crate::{StartLine, StartLog};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -94,6 +95,7 @@ pub struct TsnetHandle {
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     status: Arc<Mutex<TsnetStatus>>,
+    log: Arc<Mutex<StartLog>>,
     stopping: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
 }
@@ -138,14 +140,21 @@ impl TsnetHandle {
             .ok_or_else(|| "tsnet helper stdout unavailable".to_owned())?;
         let status = Arc::new(Mutex::new(TsnetStatus::default()));
         let stopping = Arc::new(AtomicBool::new(false));
+        let log = Arc::new(Mutex::new(StartLog::default()));
+        let log_for_reader = Arc::clone(&log);
         let status_for_reader = Arc::clone(&status);
         let status_at_exit = Arc::clone(&status);
         let stopping_for_reader = Arc::clone(&stopping);
         let reader = thread::Builder::new()
             .name("droidbridge-tsnet-reader".to_owned())
             .spawn(move || {
-                let exited =
-                    read_events(stdout, status_for_reader, stopping_for_reader, on_running);
+                let exited = read_events(
+                    stdout,
+                    status_for_reader,
+                    &log_for_reader,
+                    stopping_for_reader,
+                    on_running,
+                );
                 if exited {
                     // Off the reader thread, which a replacement of this handle joins.
                     let _ = thread::Builder::new()
@@ -167,6 +176,7 @@ impl TsnetHandle {
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(stdin),
             status,
+            log,
             stopping,
             reader: Some(reader),
         })
@@ -181,6 +191,13 @@ impl TsnetHandle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn log(&self) -> Vec<StartLine> {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lines()
     }
 
     /// The address it is reached at now, once it serves there.
@@ -250,6 +267,7 @@ impl Drop for TsnetHandle {
 fn read_events(
     stdout: impl std::io::Read,
     status: Arc<Mutex<TsnetStatus>>,
+    log: &Mutex<StartLog>,
     stopping: Arc<AtomicBool>,
     on_running: Arc<dyn Fn() + Send + Sync>,
 ) -> bool {
@@ -261,6 +279,11 @@ fn read_events(
         let Ok(event) = serde_json::from_str::<HelperEvent>(&line) else {
             continue;
         };
+        if let Some(detail) = &event.detail {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .add(detail, event.event != "log");
+        }
         let mut running = false;
         {
             let mut current = status.lock().unwrap_or_else(PoisonError::into_inner);
@@ -354,6 +377,7 @@ pub fn tsnet_state_dir(base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{TsnetPhase, TsnetStatus, device_name, read_events};
+    use crate::StartLog;
     use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
     use std::time::Duration;
 
@@ -361,6 +385,7 @@ mod tests {
     fn parses_helper_lifecycle_events_and_notifies_origin() {
         let input = concat!(
             "{\"event\":\"starting\",\"mode\":\"funnel\"}\n",
+            "{\"event\":\"log\",\"detail\":\"Connecting to Tailscale\"}\n",
             "{\"event\":\"needs_login\",\"mode\":\"funnel\",\"auth_url\":\"https://login.tailscale.com/a/xyz\"}\n",
             "{\"event\":\"funnel_unavailable\",\"mode\":\"funnel\",\"origin\":\"https://droidbridge.tail123.ts.net\",\"enable_url\":\"https://login.tailscale.com/f/funnel?node=n123\",\"detail\":\"Funnel is not enabled\"}\n",
             "{\"event\":\"running\",\"mode\":\"funnel\",\"origin\":\"https://droidbridge.tail123.ts.net/\"}\n",
@@ -369,9 +394,11 @@ mod tests {
         let status = Arc::new(Mutex::new(TsnetStatus::default()));
         let stopping = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
+        let log = Mutex::new(StartLog::default());
         read_events(
             input.as_bytes(),
             Arc::clone(&status),
+            &log,
             stopping,
             Arc::new(move || {
                 let _ = tx.send(());
@@ -385,6 +412,15 @@ mod tests {
             Some("https://droidbridge.tail123.ts.net")
         );
         assert_eq!(final_status.auth_url, None);
+        let told = log.lock().unwrap().lines();
+        let told: Vec<_> = told.iter().map(|it| (&*it.text, it.error)).collect();
+        assert_eq!(
+            told,
+            [
+                ("Connecting to Tailscale", false),
+                ("Funnel is not enabled", true)
+            ]
+        );
     }
 
     #[test]
@@ -404,6 +440,7 @@ mod tests {
         assert!(read_events(
             input.as_bytes(),
             Arc::clone(&status),
+            &Mutex::default(),
             stopping,
             Arc::new(|| {}),
         ));
@@ -411,6 +448,7 @@ mod tests {
         assert!(!read_events(
             input.as_bytes(),
             Arc::default(),
+            &Mutex::default(),
             asked,
             Arc::new(|| {})
         ));

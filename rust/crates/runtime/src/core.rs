@@ -10,7 +10,7 @@ use crate::{
     SynchronousExecutionRecord, SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin,
     TaskRecord,
 };
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use contract::{
     ErrorCode, ErrorDetailValue, MotherTool, PublicError, RequestId, RuntimeReadiness,
     TaskControlCall, TaskId, TaskListResult, TaskSnapshot, TaskState, TaskSummary, UuidV4,
@@ -93,6 +93,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     store_failed: Arc<AtomicBool>,
     /// Changed and read under the mutation lock, so nothing is admitted once it is closed.
     admission_open: Arc<AtomicBool>,
+    pause: Option<crate::Pause>,
     pub(crate) user_stops: Arc<StdMutex<crate::user_stop::UserStops>>,
 }
 
@@ -115,6 +116,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             commits: self.commits.clone(),
             store_failed: Arc::clone(&self.store_failed),
             admission_open: Arc::clone(&self.admission_open),
+            pause: self.pause.clone(),
             user_stops: Arc::clone(&self.user_stops),
         }
     }
@@ -152,6 +154,7 @@ where
             commits: watch::Sender::new(0),
             store_failed: Arc::new(AtomicBool::new(false)),
             admission_open: Arc::new(AtomicBool::new(true)),
+            pause: None,
             user_stops: Arc::default(),
         }
     }
@@ -259,6 +262,34 @@ where
         }
     }
 
+    pub fn with_pause(mut self, pause: crate::Pause) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.pause.as_ref().is_some_and(crate::Pause::keeps_out)
+    }
+
+    pub(crate) fn passes_over(&self, due: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|pause| pause.passes_over(due, now))
+    }
+
+    /// Taken before the pause is stored and given to [`crate::end_all_work`].
+    pub fn hold_for_pause(&self) -> Option<crate::PauseHold> {
+        self.pause.as_ref().map(crate::Pause::hold)
+    }
+
+    /// Asked under the mutation lock, so work admitted before the pause is there for it to end.
+    fn require_unpaused(&self, payload: &ExecutionPayload) -> Result<(), DomainError> {
+        if self.is_paused() && !crate::pause::only_ends(payload) {
+            return Err(crate::pause::paused());
+        }
+        Ok(())
+    }
+
     pub fn with_notification_events(mut self, events: NotificationEvents) -> Self {
         self.notification_events = events;
         self
@@ -346,15 +377,13 @@ where
                         .measure(&state)
                         .map_err(|error| domain_error(&error, &admission.operation))?;
                 }
-                match state
-                    .dedup
-                    .decide_and_reserve(
-                        admission.request_id.clone(),
-                        admission.payload_sha256.clone(),
-                        admission.now_ms,
-                        false,
-                    )
-                    .map_err(|error| domain_error(&error, &admission.operation))?
+                match decide(
+                    &mut state,
+                    &admission.request_id,
+                    admission.payload_sha256.clone(),
+                    admission.now_ms,
+                )
+                .map_err(|error| domain_error(&error, &admission.operation))?
                 {
                     DedupDecision::Replay => {
                         let existing = state
@@ -380,6 +409,7 @@ where
                     }
                     DedupDecision::Admit => {
                         self.require_admission_open()
+                            .and_then(|()| self.require_unpaused(&admission.payload))
                             .map_err(|error| domain_error(&error, &admission.operation))?;
                         let permit = self
                             .leaf_permits
@@ -560,11 +590,11 @@ where
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
         let mut pruned = prune_requests(&mut state, admission.now_ms);
-        match state.dedup.decide_and_reserve(
-            admission.request_id.clone(),
+        match decide(
+            &mut state,
+            &admission.request_id,
             admission.payload_sha256,
             admission.now_ms,
-            false,
         )? {
             DedupDecision::Replay => {
                 let existing = state
@@ -579,7 +609,10 @@ where
                     })?;
                 return Ok(TaskAdmissionResult::Replay(existing.snapshot()));
             }
-            DedupDecision::Admit => self.require_admission_open()?,
+            DedupDecision::Admit => {
+                self.require_admission_open()?;
+                self.require_unpaused(&admission.payload)?;
+            }
             DedupDecision::BypassForTaskCancel => {
                 return Err(DomainError::new(
                     ErrorCode::InternalError,
@@ -676,6 +709,13 @@ where
                 .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"))?;
             if state.tasks[task_index].lifecycle.is_terminal() {
                 return Ok(state.tasks[task_index].snapshot());
+            }
+            if self.is_paused() {
+                drop(_guard);
+                drop(permit);
+                return self
+                    .cancel_task(task_id, settlement_instant()?, terminal_at_ms)
+                    .await;
             }
             let TaskOrigin::Request {
                 executor: admitted_executor,
@@ -799,18 +839,19 @@ where
                     return Err(DomainError::new(ErrorCode::NotFound, "Task not found"));
                 }
             };
-            if state.tasks[task_index].lifecycle.is_terminal()
-                || state.tasks[task_index].lifecycle.cancel_requested()
-            {
+            if state.tasks[task_index].lifecycle.is_terminal() {
                 let snapshot = state.tasks[task_index].snapshot();
                 if pruned {
                     self.commit(state)?;
                 }
                 return Ok(snapshot);
             }
-            state.tasks[task_index]
-                .lifecycle
-                .apply(TaskEvent::RequestCancel)?;
+            // One that was asked before is told again: what it runs may not have heard of it.
+            if !state.tasks[task_index].lifecycle.cancel_requested() {
+                state.tasks[task_index]
+                    .lifecycle
+                    .apply(TaskEvent::RequestCancel)?;
+            }
             if matches!(
                 state.tasks[task_index].origin,
                 TaskOrigin::AutomationExecution { .. }
@@ -917,28 +958,16 @@ where
                 .await
             }
             crate::ExecutionCancelOutcome::CompletionWon => {
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    loop {
-                        let snapshot = self.get_task(task_id, terminal_at_ms).await?;
-                        if matches!(
-                            snapshot.state,
-                            TaskState::Completed
-                                | TaskState::Failed
-                                | TaskState::Cancelled
-                                | TaskState::Interrupted
-                        ) {
-                            return Ok(snapshot);
-                        }
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .map_err(|_| {
-                    DomainError::new(
+                self.await_task_end(task_id, terminal_at_ms, std::time::Duration::from_secs(5))
+                    .await;
+                let snapshot = self.get_task(task_id, terminal_at_ms).await?;
+                if snapshot.ended_at.is_none() {
+                    return Err(DomainError::new(
                         ErrorCode::IoError,
                         "completed execution did not settle its Task",
-                    )
-                })?
+                    ));
+                }
+                Ok(snapshot)
             }
         }
     }
@@ -1644,10 +1673,7 @@ where
         if prune_requests(&mut state, now_ms) {
             state.used_bytes = self.persistence.measure(&state)?;
         }
-        match state
-            .dedup
-            .decide_and_reserve(request_id.clone(), payload_sha256, now_ms, false)?
-        {
+        match decide(&mut state, &request_id, payload_sha256, now_ms)? {
             DedupDecision::Replay => {
                 return state
                     .retained_mutations
@@ -1761,6 +1787,30 @@ impl From<PublicError> for SettlementFailure {
     fn from(error: PublicError) -> Self {
         Self::Answer(error)
     }
+}
+
+/// A Task is kept for longer than its request is for replay, and no second record may bear its id.
+fn decide(
+    state: &mut RuntimeState,
+    request_id: &RequestId,
+    payload_sha256: String,
+    now_ms: u64,
+) -> Result<DedupDecision, DomainError> {
+    let decision =
+        state
+            .dedup
+            .decide_and_reserve(request_id.clone(), payload_sha256, now_ms, false)?;
+    if decision == DedupDecision::Admit
+        && state
+            .tasks
+            .iter()
+            .any(|task| task.request_id() == Some(request_id))
+    {
+        return Err(DomainError::invalid(
+            "request_id belongs to an earlier Task; use a new one",
+        ));
+    }
+    Ok(decision)
 }
 
 fn require_ready(readiness: RuntimeReadiness) -> Result<(), DomainError> {

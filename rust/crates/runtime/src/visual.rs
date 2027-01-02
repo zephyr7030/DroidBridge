@@ -1215,10 +1215,14 @@ where
                 &wanted,
             )
         };
-        // The step happened whatever became of the look at it, so it is never reported as failed.
+        // The step happened whatever became of the look at it, so it is never reported as failed, except
+        // for a stop, which the second screen tells only once.
         match seen {
             Ok(observation) => result["observation"] = observation,
-            Err(failure) if failure.cleanup_verified => {
+            Err(failure)
+                if failure.cleanup_verified
+                    && failure.error.reason != crate::user_stop::STOPPED =>
+            {
                 result["observation_unavailable_reason"] =
                     error_code_token(failure.error.code).into();
             }

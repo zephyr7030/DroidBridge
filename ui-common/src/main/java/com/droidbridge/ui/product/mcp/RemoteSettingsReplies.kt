@@ -45,6 +45,9 @@ data class RemoteSettings(
     val serving: Boolean get() = state == "running" || state == REMOTE_ROUTE_MISMATCH
 }
 
+/** One line of what the program that carries the connection tells while it starts. */
+data class RemoteLogLine(val atMillis: Long, val text: String, val error: Boolean)
+
 /** The last authorization that was refused; [code] names the reason. */
 data class RemoteAuthFailure(val code: String, val atMillis: Long)
 
@@ -97,6 +100,14 @@ object RemoteReplies {
         }.getOrNull()
         return if (settings == null) null to REMOTE_TRANSPORT_FAILED else settings to null
     }
+
+    /** Null when the reply is not a log. */
+    fun log(reply: String): List<RemoteLogLine>? = runCatching {
+        (Json.parseToJsonElement(reply).jsonObject["lines"] as JsonArray).map { element ->
+            val line = element.jsonObject
+            RemoteLogLine(line.number("at_ms")!!, line.text("text")!!, line.flag("error")!!)
+        }
+    }.getOrNull()
 
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.flag(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull

@@ -266,6 +266,7 @@ fn activate_app_host(
         host_control,
     )
     .with_network_default_event_source(network_event_source)
+    .with_pause(runtime::Pause::new(&base))
     .with_notification_events(runtime::NotificationEvents::new(&own_package));
     let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

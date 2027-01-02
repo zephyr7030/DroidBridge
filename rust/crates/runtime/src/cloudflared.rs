@@ -2,6 +2,7 @@
 //! Used of it: the token, the text of its errors, and its local endpoints for readiness and for the
 //! routes that Cloudflare gave it.
 
+use crate::{StartLine, StartLog};
 use base64::Engine;
 use serde::Deserialize;
 use std::{
@@ -64,6 +65,7 @@ struct Shared {
     /// How long it ran, once it has ended.
     ended: Option<Duration>,
     error: Option<String>,
+    log: StartLog,
     /// What it told last of where Cloudflare sends each address.
     routes: Option<Vec<Route>>,
 }
@@ -104,7 +106,9 @@ impl CloudflaredHandle {
                     });
                 });
                 if let Err(error) = run(&host.command, &own_token, metrics, &watched) {
-                    lock(&watched).error = Some(error.to_string());
+                    let mut shared = lock(&watched);
+                    shared.log.add(&error.to_string(), true);
+                    shared.error = Some(error.to_string());
                 }
                 let ran = started.elapsed();
                 let unasked = {
@@ -155,6 +159,10 @@ impl CloudflaredHandle {
             }
             None => CloudflaredState::Connecting,
         }
+    }
+
+    pub fn log(&self) -> Vec<StartLine> {
+        lock(&self.shared).log.lines()
     }
 
     /// Whether Cloudflare sends `host` to `port` of this phone, as the program told last; None until
@@ -221,8 +229,15 @@ fn run(
     };
     if let Some(output) = output {
         for line in BufReader::new(output).split(b'\n') {
-            if let Some(error) = reported_error(&String::from_utf8_lossy(&line?)) {
-                lock(shared).error = Some(error);
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            let Some((text, error)) = told(&line) else {
+                continue;
+            };
+            let mut shared = lock(shared);
+            shared.log.add(text, error);
+            if error {
+                shared.error = Some(reason(text));
             }
         }
     }
@@ -300,18 +315,44 @@ fn edge_addresses() -> io::Result<Vec<SocketAddr>> {
     Ok(found)
 }
 
-/// The reason in one line of its log, when the line reports an error.
-fn reported_error(line: &str) -> Option<String> {
-    let (_, message) = line.split_once(" ERR ")?;
-    let reason = message
-        .split_once("error=\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map_or(message, |(reason, _)| reason);
-    // Optional extras it looks up by name, which it cannot do here; the tunnel works without them.
-    if reason.contains("[::1]:53") || reason.contains("127.0.0.1:53") {
+/// What one line of its log tells the user, and whether that is an error.
+fn told(line: &str) -> Option<(&str, bool)> {
+    let (_, rest) = line.split_once("Z ")?;
+    let (level, message) = rest.split_once(' ')?;
+    // Optional extras it looks up by name, which it cannot do here, and its advice on that; what it
+    // then checks by name fails as well. The tunnel works without them.
+    const NEEDLESS: [&str; 13] = [
+        "[::1]:53",
+        "127.0.0.1:53",
+        "Please try the following things",
+        "component=\"Cloudflare API\"",
+        "ICMP",
+        "ping_group_range",
+        // What it runs with, and the checks that passed.
+        "Settings: ",
+        "Environmental variables ",
+        "GOOS: ",
+        "Generated Connector ID: ",
+        "curve preferences",
+        "status=pass",
+        "precheck complete",
+    ];
+    // A table for a terminal, whose rows it logs one by one as well, and the rest of the advice.
+    if message.starts_with(['|', '+', ' ']) || NEEDLESS.iter().any(|it| message.contains(it)) {
         return None;
     }
-    Some(reason.trim().chars().take(MAX_DETAIL_CHARS).collect())
+    matches!(level, "INF" | "WRN" | "ERR").then_some((message, level == "ERR"))
+}
+
+/// The reason within the text of an error.
+fn reason(text: &str) -> String {
+    text.split_once("error=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or(text, |(reason, _)| reason)
+        .trim()
+        .chars()
+        .take(MAX_DETAIL_CHARS)
+        .collect()
 }
 
 /// Whether at least one connection to Cloudflare is up, as its readiness endpoint reports it.
@@ -465,7 +506,7 @@ pub fn tunnel_token(text: &str) -> Option<String> {
 mod tests {
     use super::{
         QUIET, Routes, STEADY_POLLS, Shared, UNSTEADY_QUIET, end_on_outage, is_heard, is_ready,
-        lock, reported_error, serves, tunnel_token,
+        lock, serves, tunnel_token,
     };
     use base64::Engine;
     use std::{
@@ -495,22 +536,45 @@ mod tests {
     }
 
     #[test]
-    fn names_the_reason_it_reports_and_not_the_lookups_it_can_do_without() {
-        let refused = r#"2026-12-20T04:27:59Z ERR Register tunnel error from server side error="Failed to get tunnel" connIndex=0"#;
-        assert_eq!(
-            reported_error(refused).as_deref(),
-            Some("Failed to get tunnel")
-        );
-        assert_eq!(
-            reported_error("2026-12-20T04:27:59Z ERR no more connections active and exiting")
-                .as_deref(),
-            Some("no more connections active and exiting")
-        );
-        for line in [
-            "2026-12-20T04:27:57Z INF Initial protocol http2",
-            r#"2026-12-20T04:27:57Z ERR Failed to fetch features, default to disable error="lookup cfd-features.argotunnel.com on [::1]:53: read: connection refused""#,
+    fn tells_how_it_starts_and_not_the_lookups_it_can_do_without() {
+        let tells = |line: &str| {
+            let line = format!("2026-12-20T04:27:59Z {line}");
+            super::told(&line).map(|(text, error)| (text.to_owned(), error))
+        };
+        for (line, error, reason) in [
+            (
+                r#"ERR Register tunnel error from server side error="Failed to get tunnel" connIndex=0"#,
+                true,
+                "Failed to get tunnel",
+            ),
+            (
+                "ERR no more connections active and exiting",
+                true,
+                "no more connections active and exiting",
+            ),
+            (
+                "INF Registered tunnel connection connIndex=0 location=sin08",
+                false,
+                "Registered tunnel connection connIndex=0 location=sin08",
+            ),
         ] {
-            assert_eq!(reported_error(line), None);
+            let (text, is_error) = tells(line).unwrap();
+            assert_eq!((&*text, is_error), (&line[4..], error));
+            assert_eq!(super::reason(&text), reason);
+        }
+        for line in [
+            r#"ERR Failed to fetch features, default to disable error="lookup cfd-features.argotunnel.com on [::1]:53: read: connection refused""#,
+            r#"ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed error="lookup _v2-origintunneld._tcp.argotunnel.com on 127.0.0.1:53: connection refused" event=0"#,
+            "ERR Please try the following things to diagnose this issue: event=0",
+            r#"ERR   1. ensure that argotunnel.com is returning "origintunneld" service records. event=0"#,
+            "INF |  COMPONENT         TARGET                  STATUS  DETAILS |",
+            r#"INF precheck component="Cloudflare API" details="API Connection failed" status=fail"#,
+            "INF Settings: map[no-autoupdate:true protocol:http2]",
+            "INF Environmental variables map[TUNNEL_TOKEN:*****]",
+            r#"INF precheck component="TCP Connectivity" details="HTTP/2 connection successful" status=pass target=198.18.0.129:7844"#,
+            "DBG Connecting via http2 connIndex=0",
+        ] {
+            assert_eq!(tells(line), None);
         }
     }
 

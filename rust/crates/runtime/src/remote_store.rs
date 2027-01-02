@@ -7,7 +7,7 @@
 
 use crate::{
     CloudflaredHandle, CloudflaredHost, CloudflaredState, OAuthPersistence, OAuthRecords,
-    OAuthServer, PairingSession, RemoteAccessConfig, TsnetHandle, TsnetMode, TsnetPhase,
+    OAuthServer, PairingSession, RemoteAccessConfig, StartLine, TsnetHandle, TsnetMode, TsnetPhase,
     TsnetRoute, clear_tsnet_state, tsnet_state_dir,
 };
 use contract::ErrorCode;
@@ -713,7 +713,15 @@ impl RemoteAccessManager {
         clear_tsnet_state(self.store.base()).map_err(|_| "IO_ERROR")
     }
 
-    pub fn settings_json(&self, listener_running: bool, port: u16) -> Value {
+    /// What the program that carries the connection told last; empty when none runs.
+    pub fn start_log(&self) -> Vec<StartLine> {
+        let tailscale = self.tsnet.as_ref().map(TsnetHandle::log);
+        tailscale
+            .or_else(|| self.cloudflared.as_ref().map(CloudflaredHandle::log))
+            .unwrap_or_default()
+    }
+
+    pub fn settings_json(&self, listener_running: bool, port: Option<u16>) -> Value {
         match self.store.read() {
             Ok(settings) => self.status_json(settings, listener_running, port),
             Err(_) => json!({"schema_version": SCHEMA_VERSION, "error": "IO_ERROR"}),
@@ -724,8 +732,9 @@ impl RemoteAccessManager {
         &self,
         settings: Option<RemoteSettings>,
         listener_running: bool,
-        port: u16,
+        port: Option<u16>,
     ) -> Value {
+        let tunnel_target = port.map(|port| format!("http://127.0.0.1:{port}"));
         let tsnet_available = self
             .tsnet_binary
             .as_ref()
@@ -739,7 +748,7 @@ impl RemoteAccessManager {
                 "tsnet_available": tsnet_available,
                 "cloudflared_available": self.cloudflared_host.is_some(),
                 "state": "off",
-                "tunnel_target": format!("http://127.0.0.1:{port}"),
+                "tunnel_target": tunnel_target,
                 "clients": [],
             });
         };
@@ -757,7 +766,7 @@ impl RemoteAccessManager {
                 Some(CloudflaredState::Connected) if served => {
                     let host = settings.public_origin.trim_start_matches("https://");
                     let tunnel = self.cloudflared.as_ref();
-                    match tunnel.and_then(|tunnel| tunnel.leads_to(host, port)) {
+                    match tunnel.and_then(|tunnel| tunnel.leads_to(host, port?)) {
                         Some(true) => "running",
                         Some(false) => "route_mismatch",
                         None => "starting",
@@ -804,7 +813,7 @@ impl RemoteAccessManager {
             "tsnet_available": tsnet_available,
             "cloudflared_available": self.cloudflared_host.is_some(),
             "state": state,
-            "tunnel_target": format!("http://127.0.0.1:{port}"),
+            "tunnel_target": tunnel_target,
             "clients": clients,
         });
         if !settings.device_name.is_empty() {
@@ -847,7 +856,7 @@ impl RemoteAccessManager {
         &self,
         settings: RemoteSettings,
         listener_running: bool,
-        port: u16,
+        port: Option<u16>,
         session: &PairingSession,
     ) -> Value {
         let mut reply = self.status_json(Some(settings), listener_running, port);
@@ -1152,7 +1161,7 @@ mod tests {
         assert_eq!(external.transport, RemoteTransport::External);
         assert_eq!(external.public_origin, "https://phone.example.com");
         assert_eq!(
-            manager.status_json(Some(external), true, 8765)["state"],
+            manager.status_json(Some(external), true, Some(8765))["state"],
             "running"
         );
 
@@ -1198,7 +1207,7 @@ mod tests {
                 }
             });
             manager.cloudflared = Some(CloudflaredHandle::reporting_at(address));
-            assert_eq!(manager.settings_json(true, 8766)["state"], state);
+            assert_eq!(manager.settings_json(true, Some(8766))["state"], state);
             cloudflared.join().unwrap();
         }
         fs::remove_dir_all(base).unwrap();
@@ -1224,12 +1233,12 @@ mod tests {
         // Changing only the address keeps the saved token.
         let saved = configure("https://phone.example.com", "").unwrap();
         assert_eq!(saved.tunnel_token, TOKEN);
-        let shown = manager.status_json(Some(saved), true, 8766);
+        let shown = manager.status_json(Some(saved), true, Some(8766));
         assert!(!shown.to_string().contains(TOKEN));
         assert_eq!(shown["cloudflared_available"], false);
         // Without the program nothing is served, and the user is told why.
         manager.reconcile_transport(8766, std::sync::Arc::new(|| {}));
-        let shown = manager.settings_json(true, 8766);
+        let shown = manager.settings_json(true, Some(8766));
         assert_eq!(shown["state"], "failed");
         assert_eq!(shown["tsnet_detail"], "cloudflared is not installed");
 

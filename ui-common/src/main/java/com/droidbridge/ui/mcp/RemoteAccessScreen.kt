@@ -24,7 +24,22 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
+import com.droidbridge.ui.product.mcp.RemoteLogLine
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,7 +79,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -106,6 +120,8 @@ data class RemoteUiState(
     /** The last read got no answer, so [settings] only says what was true before. */
     val unread: Boolean = false,
     val loading: Boolean = false,
+    /** What the program that carries the connection told of its start. */
+    val log: List<RemoteLogLine> = emptyList(),
     /** Why what the user last asked for did not happen; [REMOTE_TRANSPORT_FAILED] when no reply arrived. */
     val error: String? = null,
 )
@@ -123,32 +139,48 @@ class RemoteAccessViewModel(private val connection: RuntimeConnection) : ViewMod
 
     private suspend fun read() {
         val settings = answer { connection.remoteSettings() }?.let(RemoteReplies::parse)?.first
-        mutableState.update { it.copy(settings = settings ?: it.settings, unread = settings == null) }
+        val log = if (settings?.enabled != true || settings.transport == REMOTE_TRANSPORT_EXTERNAL) emptyList() else {
+            answer { connection.remoteLog() }?.let(RemoteReplies::log)
+        }
+        mutableState.update {
+            it.copy(settings = settings ?: it.settings, unread = settings == null, log = log ?: it.log)
+        }
     }
 
     fun configure(transport: String, publicUrl: String, token: String, deviceName: String, complete: (Boolean) -> Unit) =
-        mutate({ complete(it != null) }) { connection.configureRemote(publicUrl, transport, token, deviceName) }
+        mutate({ complete(it != null) }, restarts = true) { connection.configureRemote(publicUrl, transport, token, deviceName) }
 
     fun pair(complete: (RemoteSettings?) -> Unit = {}) = mutate(complete) { connection.pairRemote() }
 
-    fun setEnabled(enabled: Boolean) = mutate { connection.setRemoteEnabled(enabled) }
+    fun setEnabled(enabled: Boolean) = mutate(restarts = true) { connection.setRemoteEnabled(enabled) }
 
     fun revoke(clientId: String) = mutate { connection.revokeRemoteClient(clientId) }
 
     fun rename(clientId: String, name: String) = mutate { connection.renameRemoteClient(clientId, name) }
 
-    fun clear() = mutate { connection.clearRemote() }
+    fun clear() = mutate(restarts = true) { connection.clearRemote() }
 
     fun notificationsDecided() = connection.recheck()
 
-    private fun mutate(complete: (RemoteSettings?) -> Unit = {}, call: suspend () -> String) {
+    /** One that [restarts] the connection leaves nothing to tell of the run before. */
+    private fun mutate(
+        complete: (RemoteSettings?) -> Unit = {},
+        restarts: Boolean = false,
+        call: suspend () -> String,
+    ) {
         mutableState.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             requests.withLock {
                 val reply = answer(call)
                 val (settings, error) = reply?.let(RemoteReplies::parse) ?: (null to REMOTE_TRANSPORT_FAILED)
                 mutableState.update { current ->
-                    RemoteUiState(settings = settings ?: current.settings, unread = reply == null, loading = false, error = error)
+                    current.copy(
+                        settings = settings ?: current.settings,
+                        unread = reply == null,
+                        loading = false,
+                        error = error,
+                        log = if (restarts && settings != null) emptyList() else current.log,
+                    )
                 }
                 complete(settings)
             }
@@ -274,7 +306,24 @@ fun RemoteAccessRoute(
     val routeMismatch = settings?.state == REMOTE_ROUTE_MISMATCH
     var routeExpanded by rememberSaveable(agentApproved, routeMismatch) { mutableStateOf(!agentApproved || routeMismatch) }
 
-    KeepCurrent { viewModel.poll() }
+    val starting = settings?.state == "starting"
+    KeepCurrent(everyMillis = if (starting) 400 else 2_000) { viewModel.poll() }
+    var logExpanded by rememberSaveable { mutableStateOf(false) }
+    // Once the user opens or closes it, it stays as they left it until the next start.
+    var logChosen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(settings?.state) {
+        when (settings?.state) {
+            null -> Unit
+            "starting", "failed" -> {
+                logExpanded = true
+                logChosen = false
+            }
+            else -> if (logExpanded && !logChosen) {
+                delay(LOG_LINGERS_MILLIS)
+                if (!logChosen) logExpanded = false
+            }
+        }
+    }
     val lastCall = settings?.clients?.mapNotNull(RemoteClient::lastUsedMillis)?.maxOrNull()
 
     Scaffold(
@@ -335,6 +384,12 @@ fun RemoteAccessRoute(
                             )
                         },
                     )
+                    if (state.log.isNotEmpty() && !state.unread) {
+                        StartLog(state.log, logExpanded) {
+                            logExpanded = !logExpanded
+                            logChosen = true
+                        }
+                    }
                     if (settings.enabled && notificationsUnavailable) {
                         GroupItem(
                             headlineContent = { Text(stringResource(R.string.warning_notification_visibility_limited)) },
@@ -1024,6 +1079,47 @@ private fun RouteStepTitle(expanded: Boolean, toggle: () -> Unit) {
     }
 }
 
+/** What the connection's program tells while it starts, open for as long as that takes. */
+@Composable
+private fun StartLog(lines: List<RemoteLogLine>, expanded: Boolean, toggle: () -> Unit) {
+    GroupItem(
+        headlineContent = { Text(stringResource(R.string.remote_start_log)) },
+        trailingContent = {
+            Icon(
+                painterResource(if (expanded) R.drawable.ic_arrow_upward else R.drawable.ic_arrow_downward),
+                contentDescription = null,
+            )
+        },
+        modifier = Modifier.clickable(role = Role.Button, onClick = toggle).testTag("remote:start_log"),
+    )
+    AnimatedVisibility(expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        val scroll = rememberScrollState()
+        // The newest line stays in view.
+        LaunchedEffect(scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue) }
+        val time = remember { SimpleDateFormat("HH:mm:ss", Locale.ROOT) }
+        SelectionContainer {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.extraSmall)
+                    .verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp).testTag("remote:start_log_lines"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                lines.forEach { line ->
+                    Text(
+                        "${time.format(Date(line.atMillis))} ${line.text}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (line.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Long enough to see that it is connected before the log folds. */
+private const val LOG_LINGERS_MILLIS = 3_000L
+
 /** What to enter in Cloudflare's dashboard, so that the public address leads to this phone. */
 @Composable
 private fun CloudflareRoute(settings: RemoteSettings, open: (String) -> Unit, copy: (String) -> Unit) {
@@ -1130,6 +1226,7 @@ internal fun remoteStateLabel(settings: RemoteSettings?): Int = when (settings?.
     "needs_login" -> R.string.remote_state_needs_login
     "funnel_unavailable" -> R.string.remote_state_funnel_unavailable
     "failed" -> R.string.remote_state_failed
+    "paused" -> R.string.home_state_paused
     else -> R.string.remote_state_off
 }
 

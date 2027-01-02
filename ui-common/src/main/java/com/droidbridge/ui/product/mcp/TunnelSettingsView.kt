@@ -7,7 +7,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 
-enum class TunnelRuntimeState { Stopped, Connecting, Running, Failed }
+enum class TunnelRuntimeState { Stopped, Connecting, Running, Failed, Paused }
 
 enum class TunnelSettingsError { TunnelNotFound, ApiKeyInvalid, OpenAiUnavailable, InvalidConfig, IoError, NotConfigured }
 
@@ -48,6 +48,7 @@ object TunnelSettingsReplies {
             "connecting" -> TunnelRuntimeState.Connecting
             "running" -> TunnelRuntimeState.Running
             "failed" -> TunnelRuntimeState.Failed
+            "paused" -> TunnelRuntimeState.Paused
             else -> kotlin.error("state")
         }
         val configured = value.boolean("configured")

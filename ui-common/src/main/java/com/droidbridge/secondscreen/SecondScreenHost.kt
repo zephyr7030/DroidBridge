@@ -121,6 +121,8 @@ class SecondScreenHost(base: Context) {
         val packageNames: Set<String>,
         val message: String?,
         val closes: Boolean,
+        /** Which hand-over this is, so that a Done meant for the one before is known; 0 for an app the user took. */
+        val number: Long = 0,
     )
 
     private class Session(
@@ -225,6 +227,7 @@ class SecondScreenHost(base: Context) {
 
     /** Orders the answers, which can reach the window in another order than they were given. */
     private var answers = 0L
+    private var handOvers = 0L
     private var lastUseAt = SystemClock.elapsedRealtime()
     private var idleSince = lastUseAt
 
@@ -288,11 +291,15 @@ class SecondScreenHost(base: Context) {
         }
         "done" -> {
             val current = requireSession()
-            val closes = current.lent?.closes == true
-            takeBack(current)
-            if (closes) {
-                close()
-                finishedByUser = true
+            val seen = request["hand_over"]?.jsonPrimitive?.longOrNull
+            // The user answered a request that another one has replaced; the window shows that one now.
+            if (seen == (current.lent?.number ?: 0L)) {
+                val closes = current.lent?.closes == true
+                takeBack(current)
+                if (closes) {
+                    close()
+                    finishedByUser = true
+                }
             }
             facts {}
         }
@@ -483,13 +490,13 @@ class SecondScreenHost(base: Context) {
     /** Puts the app in front of the user; one they already have is only given the new [message]. */
     private fun lend(current: Session, message: String?, closes: Boolean, taskId: Long? = null): Lent {
         userTurn(current)?.let { taken ->
-            return Lent(taken.taskId, taken.app, taken.packageNames, message ?: taken.message, closes)
+            return Lent(taken.taskId, taken.app, taken.packageNames, message ?: taken.message, closes, ++handOvers)
                 .also { current.lent = it }
         }
         val task = top(current, taskId) ?: throw ScreenRefusal("NO_APP")
         transfer(task.id, Display.DEFAULT_DISPLAY)
         current.borrowed -= task.id
-        return Lent(task.id, task.app, task.packageNames, message, closes).also { current.lent = it }
+        return Lent(task.id, task.app, task.packageNames, message, closes, ++handOvers).also { current.lent = it }
     }
 
     private fun takeBack(current: Session) {
@@ -802,6 +809,7 @@ class SecondScreenHost(base: Context) {
         if (lent != null) {
             put("waiting", true)
             put("closes", lent.closes)
+            put("hand_over", lent.number)
             put("borrowed", lent.taskId !in current.opened)
             put("main_screen_app", lent.app)
             lent.message?.let { put("message", it) }

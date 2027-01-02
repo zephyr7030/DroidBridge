@@ -56,12 +56,13 @@ impl StagedModule {
     pub fn prove(state_base: &Path) {
         let replaced = Self::replaced(state_base);
         if replaced.is_dir() {
-            let _ = fs::write(replaced.join(PROVED), "");
+            let _ = fs::write(replaced.join(PROVED), std::process::id().to_string());
         }
     }
 
-    pub fn proved(replaced: &Path) -> bool {
-        replaced.join(PROVED).exists()
+    /// Whether the Runtime of [daemon] works; that one before it did says nothing of this one.
+    pub fn proved(replaced: &Path, daemon: u32) -> bool {
+        fs::read_to_string(replaced.join(PROVED)).is_ok_and(|proved| proved == daemon.to_string())
     }
 
     /// Whether the manager announced a new version, which also replaced the live `module.prop`.
@@ -188,7 +189,7 @@ mod tests {
         );
         assert!(!StagedModule::announced(&live) && staged.identity().is_none());
         assert!(replaced.join("module.prop").exists());
-        assert!(!StagedModule::proved(&replaced));
+        assert!(!StagedModule::proved(&replaced, std::process::id()));
 
         // One that does not start gives its place back and waits for the next boot.
         staged.undo(&replaced).unwrap();
@@ -203,7 +204,8 @@ mod tests {
         assert!(!replaced.exists());
         staged.apply(&replaced).unwrap();
         StagedModule::prove(&root);
-        assert!(StagedModule::proved(&replaced));
+        assert!(StagedModule::proved(&replaced, std::process::id()));
+        assert!(!StagedModule::proved(&replaced, std::process::id() + 1));
         StagedModule::keep(&replaced);
         assert!(!replaced.exists() && staged.identity().is_none());
         fs::remove_dir_all(root).unwrap();

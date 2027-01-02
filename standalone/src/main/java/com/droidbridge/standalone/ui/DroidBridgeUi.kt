@@ -347,7 +347,7 @@ private fun PrimaryPage(
     navigation: ProductNavigation,
     setup: DeviceSetupState,
 ) {
-    val home = viewModel { HomeViewModel(graph.client, graph.feed) }
+    val home = viewModel { HomeViewModel(graph.client, graph.feed, graph.automations) }
     val homeState by home.state.collectAsStateWithLifecycle()
     val updateState by graph.updates.state.collectAsStateWithLifecycle()
     val available = state.clientState is ClientState.Available

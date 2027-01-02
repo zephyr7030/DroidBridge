@@ -73,7 +73,8 @@ where
     H: HostControlPort + 'static,
 {
     /// Admits the persisted due occurrence of one time-triggered Automation at `timestamp` and
-    /// advances its due in the same commit (S-LIFE-003). A busy Automation keeps its due.
+    /// advances its due in the same commit (S-LIFE-003). A busy Automation keeps its due. While the
+    /// user has paused, the due passes without an execution, so nothing is made up for afterwards.
     pub async fn admit_due_automation(
         &self,
         automation_id: &AutomationId,
@@ -82,7 +83,14 @@ where
         let wall_now = timestamp_instant(&timestamp)?;
         self.state_transition(|state, capability| {
             self.require_admission_open()?;
-            admit_due(state, capability, automation_id, &timestamp, wall_now)
+            admit_due(
+                state,
+                capability,
+                automation_id,
+                &timestamp,
+                wall_now,
+                &|due| self.passes_over(due, wall_now),
+            )
         })
         .await
     }
@@ -107,9 +115,12 @@ where
         automation_id: &AutomationId,
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
+        let wall_now = timestamp_instant(&timestamp)?;
         self.state_transition(|state, capability| {
             self.require_admission_open()?;
-            admit_requested(state, capability, automation_id, &timestamp)
+            admit_requested(state, capability, automation_id, &timestamp, &|asked| {
+                self.passes_over(asked, wall_now)
+            })
         })
         .await
     }
@@ -239,6 +250,9 @@ where
     ) -> Result<AutomationAdmission, DomainError> {
         self.state_transition(|state, capability| {
             self.require_admission_open()?;
+            if self.is_paused() {
+                return Ok((AutomationAdmission::NotDue, false));
+            }
             admit_event(state, capability, automation_id, event, facts, &timestamp)
         })
         .await
@@ -251,6 +265,7 @@ fn admit_due(
     automation_id: &AutomationId,
     timestamp: &str,
     wall_now: DateTime<Utc>,
+    passes_over: &dyn Fn(DateTime<Utc>) -> bool,
 ) -> Result<(AutomationAdmission, bool), DomainError> {
     let Some(index) = state.automations.iter().position(|record| {
         record.deleted_at.is_none() && &record.automation.automation_id == automation_id
@@ -270,7 +285,8 @@ fn admit_due(
     if due > wall_now {
         return Ok((AutomationAdmission::NotDue, false));
     }
-    if record.active_execution_id.is_some() {
+    let passed_over = passes_over(due);
+    if record.active_execution_id.is_some() && !passed_over {
         return Ok((AutomationAdmission::BusyDropped, false));
     }
     // A due the bounded search cannot advance is removed rather than re-admitted (S-LIFE-005).
@@ -278,6 +294,10 @@ fn admit_due(
         .ok()
         .flatten()
         .map(format_instant);
+    if passed_over {
+        state.automations[index].next_due_at = next_due_at;
+        return Ok((AutomationAdmission::NotDue, true));
+    }
     let execution = match create_execution(
         state,
         capability,
@@ -301,6 +321,7 @@ fn admit_requested(
     capability: &CapabilitySnapshot,
     automation_id: &AutomationId,
     timestamp: &str,
+    passes_over: &dyn Fn(DateTime<Utc>) -> bool,
 ) -> Result<(AutomationAdmission, bool), DomainError> {
     let requested = state
         .automations
@@ -311,7 +332,8 @@ fn admit_requested(
     let Some((index, requested_at)) = requested else {
         return Ok((AutomationAdmission::NotDue, false));
     };
-    if state.automations[index].deleted_at.is_some() {
+    if state.automations[index].deleted_at.is_some() || passes_over(stored_instant(&requested_at)?)
+    {
         return Ok((AutomationAdmission::NotDue, true));
     }
     if state.automations[index].active_execution_id.is_some() {

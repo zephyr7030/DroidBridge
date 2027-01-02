@@ -35,8 +35,8 @@ use runtime::{
     ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
     CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
     NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
-    NativeVisualExecutionSurface, NotificationEvents, ProviderToken, RecoveryProof, RuntimeCore,
-    StopControls, VerticalEnvironment,
+    NativeVisualExecutionSurface, NotificationEvents, PauseHold, ProviderToken, RecoveryProof,
+    RuntimeCore, StopControls, VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -129,6 +129,23 @@ impl HostSubmitter {
         let now_ms = u64::try_from(Utc::now().timestamp_millis())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
         runtime::stop_main_screen_agent(&self.core, now_ms)
+    }
+
+    pub(crate) fn hold_for_pause(&self) -> Option<PauseHold> {
+        self.core.hold_for_pause()
+    }
+
+    /// Goes on by itself: a step that cannot be broken off may take a while to end.
+    pub(crate) fn end_all_work(&self, hold: PauseHold) {
+        let core = self.core.clone();
+        self.handle.spawn(async move {
+            if let Err(error) = runtime::end_all_work(core, hold).await {
+                eprintln!(
+                    "droidbridged: the pause did not end everything: {:?} {}",
+                    error.code, error.reason
+                );
+            }
+        });
     }
 
     pub(crate) fn stop_choice_changed(&self) -> Result<(), DomainError> {
@@ -476,6 +493,7 @@ impl MagiskHost {
             host_control,
         )
         .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()))
+        .with_pause(runtime::Pause::new(canonical_base))
         .with_notification_events(notification_events);
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

@@ -57,6 +57,9 @@ data class ConnectionPortUiState(
 /** The port on this phone that Local MCP and remote access share. */
 class ConnectionPortViewModel(private val connection: RuntimeConnection) : ViewModel() {
     private val requests = Mutex()
+
+    /** Counts what the user did in the dialog, so that an answer is told only to the port it is for. */
+    private var edits = 0
     private val mutableState = MutableStateFlow(ConnectionPortUiState())
     val state: StateFlow<ConnectionPortUiState> = mutableState.asStateFlow()
 
@@ -79,24 +82,32 @@ class ConnectionPortViewModel(private val connection: RuntimeConnection) : ViewM
         else -> R.string.remote_external_target
     }
 
-    fun choose() = mutableState.update { it.copy(choosing = true, refusal = null) }
+    fun choose() = edit { it.copy(choosing = true, refusal = null) }
 
-    fun dismiss() = mutableState.update { it.copy(choosing = false) }
+    fun dismiss() = edit { it.copy(choosing = false) }
 
-    fun edited() = mutableState.update { it.copy(refusal = null) }
+    fun edited() = edit { it.copy(refusal = null) }
+
+    private fun edit(change: (ConnectionPortUiState) -> ConnectionPortUiState) {
+        edits++
+        mutableState.update(change)
+    }
 
     /** Moves the port, which restarts every connection; the dialog stays open when it is refused. */
     fun save(port: Int) {
         mutableState.update { it.copy(saving = true, refusal = null) }
+        val saved = edits
         viewModelScope.launch {
             requests.withLock {
                 val reply = answer { connection.setMcpPort(port) }
                 val moved = reply?.let(McpSettingsReplies::settings)?.let { endpointPort(it.endpoint) }
                 mutableState.update {
+                    val current = edits == saved
                     if (moved != null) {
-                        it.copy(port = moved, unread = false, choosing = false, saving = false)
+                        it.copy(port = moved, unread = false, choosing = it.choosing && !current, saving = false)
                     } else {
-                        it.copy(saving = false, refusal = reply?.let(McpSettingsReplies::errorCode).orEmpty())
+                        val refusal = reply?.let(McpSettingsReplies::errorCode).orEmpty()
+                        it.copy(saving = false, refusal = if (current) refusal else it.refusal)
                     }
                 }
             }
@@ -134,8 +145,11 @@ private fun PortDialog(state: ConnectionPortUiState, viewModel: ConnectionPortVi
                 OutlinedTextField(
                     value = typed,
                     onValueChange = {
-                        typed = it.filter(Char::isDigit).take(5)
-                        viewModel.edited()
+                        // One that is no port is not turned into another one.
+                        if (it.length <= 5 && it.all(Char::isDigit)) {
+                            typed = it
+                            viewModel.edited()
+                        }
                     },
                     supportingText = {
                         Text(

@@ -40,17 +40,24 @@ internal class ScreenReader(private val displayId: Int, private val stopped: () 
                 root != null
             }
             val front = root ?: throw ScreenRefusal("NO_APP")
-            return use(collectHierarchy(front, SystemClock.elapsedRealtime() + NODES_TIMEOUT_MS))
+            val read = collectHierarchy(front, SystemClock.elapsedRealtime() + NODES_TIMEOUT_MS)
+            // Reading takes a while, and what follows may change the app.
+            requireWanted()
+            return use(read)
         } finally {
             connected?.let { runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(it) } }
             thread.quitSafely()
         }
     }
 
+    private fun requireWanted() {
+        if (stopped()) throw ScreenRefusal(ScreenInput.STOPPED_BY_USER)
+    }
+
     private fun await(timeoutMs: Long, pollMs: Long, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (true) {
-            if (stopped()) throw ScreenRefusal(ScreenInput.STOPPED_BY_USER)
+            requireWanted()
             if (condition() || SystemClock.uptimeMillis() >= deadline) return
             SystemClock.sleep(pollMs)
         }

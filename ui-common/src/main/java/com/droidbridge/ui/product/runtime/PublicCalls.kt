@@ -15,7 +15,11 @@ data class PublicError(
     val code: String,
     val message: String? = null,
     val details: JsonObject? = null,
-)
+) {
+    /** Refused because the user has paused DroidBridge (`pause.rs`). */
+    val isPause: Boolean
+        get() = (details?.get("reason") as? JsonPrimitive)?.contentOrNull == "DroidBridge is paused by the user on the phone"
+}
 
 sealed interface PublicResult<out T> {
     data class Success<T>(val value: T) : PublicResult<T>

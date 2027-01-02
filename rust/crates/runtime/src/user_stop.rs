@@ -418,10 +418,27 @@ pub(crate) fn still_wanted<P, A, E, C, H>(
     caller: Option<&str>,
 ) -> Result<(), ToolFailure> {
     let stops = stops(core)?;
-    // Admission forgets an older stop, so one that is here came later.
-    match caller.and_then(|caller| stops.stopped.get(caller)) {
-        Some(Stop::Pressed { .. }) => Err(refused()),
-        _ => Ok(()),
+    // Admission forgets an older stop, so one that is here came later, whichever call was told of it.
+    if caller.is_some_and(|caller| stops.stopped.contains_key(caller)) {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// Where agents were at work.
+pub(crate) struct LeftScreens {
+    pub second_screen: bool,
+    pub main_screen: bool,
+}
+
+impl<P, A, E, C, H> RuntimeCore<P, A, E, C, H> {
+    /// Forgets who works on the screens, because nobody does any more.
+    pub(crate) fn leave_screens(&self) -> Result<LeftScreens, DomainError> {
+        let mut stops = stops(self)?;
+        Ok(LeftScreens {
+            second_screen: stops.worker.take().is_some(),
+            main_screen: stops.on_main.take().is_some(),
+        })
     }
 }
 

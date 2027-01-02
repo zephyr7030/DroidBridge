@@ -52,6 +52,9 @@ interface RuntimeConnection {
     /** The remote access settings reply `{schema_version,configured,enabled,state,...}` or `{error}`. */
     suspend fun remoteSettings(): String = connections("remote_settings")
 
+    /** What the program that carries the connection told last: `{schema_version,lines:[{at_ms,text,error}]}`. */
+    suspend fun remoteLog(): String = connections("remote_log")
+
     /**
      * Saves the transport and what it needs: the public address, Cloudflare's [token] with it, or for
      * Tailscale, which names the address itself, the [deviceName], blank for the default one.
@@ -80,13 +83,18 @@ interface RuntimeConnection {
 
     suspend fun clearRemote(): String = connections("remote_clear")
 
-    /** What agents did, newest first: `{schema_version,entries}` or `{error}`. */
-    suspend fun activity(): String = connections("activity")
+    /** One [page] of what agents did, newest first: `{schema_version,entries,older}` or `{error}`. */
+    suspend fun activity(page: JsonObject = JsonObject(emptyMap())): String = connections("activity", page)
 
     /** One call with its whole subject: `{schema_version,entry}` or `{error}`. */
     suspend fun activityEntry(id: String): String = connections("activity_entry", fields("id" to id))
 
     suspend fun clearActivity(): String = connections("activity_clear")
+
+    /** Whether the user has paused agents and Automations: `{schema_version,paused}` or `{error}`. */
+    suspend fun pause(): String = connections("pause")
+
+    suspend fun setPause(paused: Boolean): String = connections("pause_set", fields("paused" to paused))
 
     /** What stops an agent on the main screen: `{schema_version,button,volume_keys}` or `{error}`. */
     suspend fun stopControls(): String = connections("stop_controls")

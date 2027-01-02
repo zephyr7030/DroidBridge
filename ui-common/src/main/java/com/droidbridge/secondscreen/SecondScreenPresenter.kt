@@ -85,15 +85,15 @@ class SecondScreenPresenter(
                 override fun frame(afterFrame: Long) = link.frame(afterFrame)
 
                 override fun act(operation: String) {
-                    scope.launch { perform(operation, facts["task_id"]) }
+                    scope.launch { perform(operation, facts.filterKeys(SEEN::contains)) }
                 }
 
-                override suspend fun refresh() = perform("status", task = null)
+                override suspend fun refresh() = perform("status", seen = emptyMap())
 
-                /** [task] is the one the user saw when they pressed. */
-                private suspend fun perform(operation: String, task: JsonElement?) {
+                /** [seen] names the app and the request the user saw when they pressed. */
+                private suspend fun perform(operation: String, seen: Map<String, JsonElement>) {
                     try {
-                        val answered = link.call(step(operation, task)).facts
+                        val answered = link.call(step(operation, seen)).facts
                         try {
                             present(link, answered)
                         } catch (error: RuntimeException) {
@@ -109,14 +109,13 @@ class SecondScreenPresenter(
         )
     }
 
-    private fun step(name: String, task: JsonElement? = null) = buildJsonObject {
-        put("operation", name)
-        task?.let { put("task_id", it) }
-    }
+    private fun step(name: String, seen: Map<String, JsonElement> = emptyMap()) =
+        JsonObject(seen + ("operation" to JsonPrimitive(name)))
 
     companion object {
         private const val LOG_TAG = "DroidBridgeSecondScreen"
         private val OPEN = JsonPrimitive("open")
+        private val SEEN = setOf("task_id", "hand_over")
 
         /** The host's process ended, and its display with it. */
         val LOST = SecondScreenReply(

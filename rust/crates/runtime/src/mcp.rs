@@ -1012,13 +1012,7 @@ impl<H: McpHost> McpFacade<H> {
                 CallStage::NotSent,
             );
         };
-        let mut activity = activity_log::begin(
-            self.activity.as_deref(),
-            caller,
-            &operation,
-            &call,
-            request_id.as_str(),
-        );
+        let mut activity = activity_log::begin(self.activity.as_deref(), caller, &operation, &call);
         let response = match self.host.submit(encoded).await {
             Ok(response) => response,
             // A request this facade could not hand over may still have been served, so the answer

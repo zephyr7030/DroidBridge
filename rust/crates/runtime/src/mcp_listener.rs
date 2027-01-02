@@ -48,6 +48,7 @@ pub struct McpListener {
     token: TokenSlot,
     remote: RemoteSlot,
     last_local_call: LastCall,
+    port: u16,
 }
 
 impl McpListener {
@@ -70,6 +71,7 @@ impl McpListener {
         listener
             .set_nonblocking(true)
             .map_err(|_| listener_failed())?;
+        let port = listener.local_addr().map_err(|_| listener_failed())?.port();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("droidbridge-mcp")
@@ -95,7 +97,12 @@ impl McpListener {
             token,
             remote,
             last_local_call,
+            port,
         })
+    }
+
+    pub const fn port(&self) -> u16 {
+        self.port
     }
 
     pub fn set_remote(&self, remote: Option<Arc<OAuthServer>>) -> Result<(), DomainError> {

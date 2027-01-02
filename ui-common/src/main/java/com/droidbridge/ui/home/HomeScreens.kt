@@ -20,6 +20,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
@@ -32,21 +33,33 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.annotation.StringRes
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +78,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,9 +90,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.Lifecycle
@@ -92,6 +112,7 @@ import com.droidbridge.ui.client.CapabilityRow
 import com.droidbridge.ui.client.ClientState
 import com.droidbridge.ui.client.RuntimeConnection
 import com.droidbridge.ui.client.RuntimeReadiness
+import com.droidbridge.ui.product.automation.AutomationRepository
 import com.droidbridge.ui.product.home.HomeProjection
 import com.droidbridge.ui.product.home.HomeStatus
 import com.droidbridge.ui.product.mcp.McpSettingsReplies
@@ -100,6 +121,7 @@ import com.droidbridge.ui.product.mcp.RemoteReplies
 import com.droidbridge.ui.product.mcp.RemoteSettings
 import com.droidbridge.ui.product.mcp.TunnelSettingsReplies
 import com.droidbridge.ui.product.mcp.TunnelSettingsView
+import com.droidbridge.ui.product.runtime.PublicResult
 import com.droidbridge.ui.common.CapabilityListItem
 import com.droidbridge.ui.common.ReasonText
 import com.droidbridge.ui.common.RefreshIndicator
@@ -129,7 +151,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * The Home facts, each read from its own owner; the Runtime status comes from the client snapshot.
@@ -151,7 +175,14 @@ data class HomeUiState(
     val clearingStranded: Boolean = false,
     /** The error token of the last clear that did not succeed. */
     val strandedClearError: String? = null,
+    /** What the user last chose, or what was last read. */
+    val paused: Boolean = false,
+    val pauseFailed: Boolean = false,
+    /** Read only while no connection is on, when it decides with what runs whether there is anything to pause. */
+    val automationEnabled: Boolean = false,
 ) {
+    val pausable: Boolean get() = paused || connectionEnabled || automationEnabled || (feed?.activeCount ?: 0) > 0
+
     /** Home has something to show once any connection or the feed has been read. */
     val loaded: Boolean get() = mcp != null || tunnel != null || remote != null || feed != null
     val loadFailed: Boolean get() = !loaded && mcpFailed && feedFailed
@@ -163,20 +194,32 @@ data class HomeUiState(
 
 /**
  * How far each connection got, once Home has read anything; Home and Settings both show it. Only a
- * remote connection knows its agents; the other two know one by its call since they started.
+ * remote connection knows its agents; the other two know one by its call since they started. One read
+ * before the user paused or went on is told as what it becomes.
  */
 fun HomeUiState.agentConnections(): AgentConnections? = if (!loaded) null else AgentConnections(
-    remote = remote?.takeUnless { remoteFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
-    tunnel = tunnel?.takeUnless { tunnelFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
-    mcp = mcp?.takeUnless { mcpFailed }?.let(HomeProjection::use) ?: ConnectionUse.Unread,
+    remote = now(remote?.takeUnless { remoteFailed }?.let(HomeProjection::use)),
+    tunnel = now(tunnel?.takeUnless { tunnelFailed }?.let(HomeProjection::use)),
+    mcp = now(mcp?.takeUnless { mcpFailed }?.let(HomeProjection::use)),
 )
+
+private fun HomeUiState.now(read: ConnectionUse?): ConnectionUse = when {
+    read == null -> ConnectionUse.Unread
+    read == ConnectionUse.Off -> read
+    paused -> ConnectionUse.Paused
+    read == ConnectionUse.Paused -> ConnectionUse.Starting
+    else -> read
+}
 
 class HomeViewModel(
     private val client: RuntimeConnection,
     private val feedReader: ActivityFeedReader,
+    private val automations: AutomationRepository,
 ) : ViewModel() {
     private val requests = Mutex()
     private val feedRequests = Mutex()
+    private val pauseRequests = Mutex()
+    private var pauseTaps = 0
     private val mutableState = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = mutableState.asStateFlow()
 
@@ -198,7 +241,29 @@ class HomeViewModel(
         mutableState.update { it.copy(feed = read.feed, feedFailed = read.failed) }
     }
 
+    /** Shown at once: the page must not wait for the connections to stop or start. */
+    fun setPaused(paused: Boolean) {
+        pauseTaps++
+        mutableState.update { it.copy(paused = paused, pauseFailed = false) }
+        viewModelScope.launch {
+            // Not behind the reads, which wait for every connection.
+            val committed = pauseRequests.withLock {
+                // Tapped again before this one had its turn.
+                if (mutableState.value.paused != paused) return@launch
+                answer { client.setPause(paused) }?.let(::pausedIn)
+            }
+            if (committed != paused) {
+                mutableState.update { if (it.paused == paused) it.copy(paused = !paused) else it }
+            }
+            requests.withLock { read() }
+            // An answer that did not come may still have been carried out.
+            if (committed != paused) mutableState.update { it.copy(pauseFailed = it.paused != paused) }
+        }
+    }
+
     private suspend fun read() = coroutineScope {
+        val taps = pauseTaps.takeUnless { pauseRequests.isLocked }
+        val pause = async { answer { client.pause() }?.let(::pausedIn) }
         val mcp = async { answer { client.mcpSettings() }?.let(McpSettingsReplies::settings) }
         val tunnel = async { answer { client.tunnelSettings() }?.let(TunnelSettingsReplies::settings) }
         val remote = async { answer { client.remoteSettings() }?.let(RemoteReplies::parse)?.first }
@@ -208,6 +273,18 @@ class HomeViewModel(
         val tunnelSettings = tunnel.await()
         val remoteSettings = remote.await()
         val strandedExecutions = stranded.await()
+        // Each connection tells of the pause as well.
+        val paused = pause.await() ?: true.takeIf {
+            listOfNotNull(
+                mcpSettings?.let(HomeProjection::use),
+                tunnelSettings?.let(HomeProjection::use),
+                remoteSettings?.let(HomeProjection::use),
+            ).any { it == ConnectionUse.Paused }
+        }
+        val connected = listOf(mcpSettings?.enabled, tunnelSettings?.enabled, remoteSettings?.enabled).any { it == true }
+        val automationEnabled = if (connected || paused == true) null else {
+            (answer { automations.list() } as? PublicResult.Success)?.value?.any { it.enabled }
+        }
         mutableState.update { current ->
             current.copy(
                 mcp = mcpSettings ?: current.mcp,
@@ -218,6 +295,9 @@ class HomeViewModel(
                 remoteFailed = remoteSettings == null,
                 strandedExecutions = strandedExecutions ?: current.strandedExecutions,
                 strandedReadFailed = strandedExecutions == null,
+                // The user may have tapped while this was read.
+                paused = paused?.takeIf { pauseTaps == taps } ?: current.paused,
+                automationEnabled = automationEnabled ?: current.automationEnabled,
             )
         }
     }
@@ -235,6 +315,11 @@ class HomeViewModel(
         }
     }
 }
+
+/** Null for `{error}` and any other reply that does not say it. */
+internal fun pausedIn(reply: String): Boolean? = runCatching {
+    (Json.parseToJsonElement(reply) as? JsonObject)?.get("paused")?.jsonPrimitive?.booleanOrNull
+}.getOrNull()
 
 /** Null only for a reply that says what was cleared; [reply] is null when none arrived. */
 internal fun strandedClearError(reply: String?): String? {
@@ -340,7 +425,7 @@ fun HomeRoute(
                     HomeContent(
                         state, clientState, attention, remaining, checking, onCapabilityAction,
                         newerVersionAvailable, open, viewModel::clearStrandedExecutions,
-                        { viewModel.refresh() }, openRow,
+                        { viewModel.refresh() }, viewModel::setPaused, openRow,
                     )
             }
         }
@@ -359,18 +444,31 @@ private fun HomeContent(
     open: (HomeDestination) -> Unit,
     clearStranded: () -> Unit,
     refreshStranded: () -> Unit,
+    setPaused: (Boolean) -> Unit,
     openRow: (NavKey) -> Unit,
 ) {
     val snapshot = (clientState as? ClientState.Available)?.snapshot
     val slot = newerVersionAvailable?.let { HomeProjection.updateSlot(snapshot?.compatibility.orEmpty(), it) }
     val agents = requireNotNull(state.agentConnections())
+    var folded by remember { mutableStateOf(state.paused) }
+    LaunchedEffect(state.paused) {
+        delay(FOLD_MILLIS)
+        folded = state.paused
+    }
+    val folding = folded != state.paused
     LazyColumn(
         state = rememberPageListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
     ) {
         item(key = "status") {
-            StatusCard(clientState, HomeProjection.status(clientState, agents, attention.size, checking), open) {
+            StatusCard(
+                clientState,
+                HomeProjection.status(clientState, agents, attention.size, checking, state.paused),
+                setPaused.takeIf { state.pausable && snapshot?.readiness == RuntimeReadiness.Ready },
+                state.pauseFailed,
+                open,
+            ) {
                 attention.forEach { row ->
                     CapabilityListItem(row, refreshing = false, inStatusCard = true) { onCapabilityAction(row) }
                 }
@@ -433,25 +531,32 @@ private fun HomeContent(
                 }
             }
         }
-        feedRows(feed?.rows.orEmpty(), openRow)
+        feedRows(feed?.rows.orEmpty(), openRow, attached = folding)
     }
 }
 
-/** Every state of this phone in one card: what they come to at the top, then each one as a row. */
+/**
+ * Every state of this phone in one card: what they come to at the top, then each one as a row. A tap
+ * on the top pauses agents and Automations; then only the top is left, with a switch to go on with.
+ */
 @Composable
 private fun StatusCard(
     clientState: ClientState,
     homeStatus: HomeStatus,
+    /** Null while there is nothing to pause. */
+    setPaused: ((Boolean) -> Unit)?,
+    pauseFailed: Boolean,
     open: (HomeDestination) -> Unit,
     rows: @Composable ColumnScope.() -> Unit,
 ) {
     val status = statusLook(homeStatus)
     val colors = MaterialTheme.colorScheme
-    val container by animateColorAsState(
+    val container = animateColorAsState(
         when (status.tone) {
             StatusTone.Ready -> colors.primary
             StatusTone.Pending -> colors.secondaryContainer
             StatusTone.Failed -> colors.errorContainer
+            StatusTone.Paused -> colors.surfaceContainerHighest
         },
         tween(STATUS_COLOR_MILLIS),
         label = "status container",
@@ -461,6 +566,7 @@ private fun StatusCard(
             StatusTone.Ready -> colors.onPrimary
             StatusTone.Pending -> colors.onSecondaryContainer
             StatusTone.Failed -> colors.onErrorContainer
+            StatusTone.Paused -> colors.onSurface
         },
         // Quick and in the middle: a slow change would pass through the container's own shade.
         tween(STATUS_COLOR_MILLIS / 5, delayMillis = STATUS_COLOR_MILLIS / 4),
@@ -468,14 +574,47 @@ private fun StatusCard(
     )
     // The rows lead to what they state; only a Runtime that does not run has no row of its own.
     val failed = status.tone == StatusTone.Failed
+    val paused = homeStatus == HomeStatus.Paused
+    val presses = remember { MutableInteractionSource() }
+    val pressed by presses.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (pressed && setPaused != null) 0.98f else 1f,
+        spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow),
+        label = "status press",
+    )
+    val haptics = LocalHapticFeedback.current
+    val tapLabel = stringResource(if (paused) R.string.home_resume else R.string.home_pause)
     Card(
         shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
-        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent, contentColor = content),
+        // The color and the press are only drawn, so their frames lay out nothing.
+        modifier = Modifier.fillMaxWidth()
+            .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+            .clip(MaterialTheme.shapes.extraLarge)
+            .drawBehind { drawRect(container.value) }
+            // The whole card answers the press, and not only the part that takes it.
+            .indication(presses, LocalIndication.current),
     ) {
         Row(
             Modifier.fillMaxWidth()
-                .clickable(enabled = failed) { open(HomeDestination.Diagnostics) }
+                .then(
+                    if (setPaused != null) {
+                        Modifier.semantics { onClick(tapLabel, null) }
+                            .toggleable(
+                                value = !paused,
+                                interactionSource = presses,
+                                indication = null,
+                                role = Role.Switch,
+                            ) { working ->
+                                haptics.performHapticFeedback(
+                                    if (working) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
+                                )
+                                setPaused(!working)
+                            }
+                    } else {
+                        Modifier.clickable(enabled = failed) { open(HomeDestination.Diagnostics) }
+                    },
+                )
                 .testTag("home:status")
                 .heightIn(min = 112.dp).padding(horizontal = 16.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -488,11 +627,32 @@ private fun StatusCard(
                 (clientState as? ClientState.Unavailable)?.reason?.let { reason ->
                     Text(stringResource(ReasonText.resource(reason)), style = MaterialTheme.typography.bodyMedium)
                 }
+                if (pauseFailed) {
+                    Text(
+                        stringResource(R.string.home_pause_failed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.testTag("home:pause_failed"),
+                    )
+                }
             }
             if (failed) RowChevron()
+            AnimatedVisibility(
+                visible = paused && setPaused != null,
+                enter = SwitchEnters,
+                // It is seen to turn on before it goes.
+                exit = SwitchLeaves,
+                label = "status switch",
+            ) {
+                StatusSwitch(on = !paused, ground = colors.surfaceContainerHighest, accent = content)
+            }
         }
-        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = content.copy(alpha = 0.16f))
-        Column(Modifier.animateContentSize().padding(vertical = 8.dp), content = rows)
+        // While everything rests, what each part needs does not matter.
+        AnimatedVisibility(visible = !paused, enter = RowsUnfold, exit = RowsFold, label = "status rows") {
+            Column {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = content.copy(alpha = 0.16f))
+                Column(Modifier.animateContentSize().padding(vertical = 8.dp), content = rows)
+            }
+        }
     }
 }
 
@@ -508,6 +668,28 @@ private fun StatusRow(@StringRes title: Int, state: String?, @DrawableRes icon: 
         leadingContent = { Icon(painterResource(icon), contentDescription = null) },
         trailingContent = { RowChevron() },
         modifier = Modifier.clickable(onClick = open).testTag(tag),
+    )
+}
+
+/** Only shows the state; the block it stands in takes the tap. Material's own colors would jump. */
+@Composable
+private fun StatusSwitch(on: Boolean, ground: Color, accent: Color) {
+    val outline = MaterialTheme.colorScheme.outline
+    val track by animateColorAsState(if (on) accent else ground, tween(STATUS_COLOR_MILLIS / 2), label = "switch track")
+    val edge by animateColorAsState(if (on) accent else outline, tween(STATUS_COLOR_MILLIS / 2), label = "switch edge")
+    val thumb by animateColorAsState(if (on) ground else outline, tween(STATUS_COLOR_MILLIS / 2), label = "switch thumb")
+    Switch(
+        checked = on,
+        onCheckedChange = null,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = thumb,
+            checkedTrackColor = track,
+            checkedBorderColor = edge,
+            uncheckedThumbColor = thumb,
+            uncheckedTrackColor = track,
+            uncheckedBorderColor = edge,
+        ),
+        modifier = Modifier.testTag("home:switch"),
     )
 }
 
@@ -559,6 +741,17 @@ private fun scallop(size: Size, depth: Float): Path = Path().apply {
     }
     close()
 }
+
+private val SwitchEnters = fadeIn(tween(200, delayMillis = 80)) +
+    slideInHorizontally(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) { it / 2 } +
+    scaleIn(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow), initialScale = 0.7f)
+private val SwitchLeaves = fadeOut(tween(180, delayMillis = 180)) +
+    slideOutHorizontally(tween(180, delayMillis = 180)) { it / 2 }
+
+private val RowsUnfold = fadeIn(tween(220, delayMillis = 90)) +
+    expandVertically(spring(stiffness = Spring.StiffnessMediumLow), expandFrom = Alignment.Top)
+private val RowsFold = fadeOut(tween(140)) +
+    shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow), shrinkTowards = Alignment.Top)
 
 private val StatusTextTransition = ContentTransform(
     targetContentEnter = fadeIn(tween(220, delayMillis = 90)) + slideInVertically { it / 3 },
@@ -625,6 +818,8 @@ private fun StrandedReadErrorCard(retry: () -> Unit) {
 }
 
 private const val STATUS_COLOR_MILLIS = 400
+/** Longer than the spring that folds the rows of the status card takes to rest. */
+private const val FOLD_MILLIS = 800L
 private const val STATUS_TURN_MILLIS = 8_000
 private const val SCALLOP_WAVES = 9
 private const val SCALLOP_POINTS = 180
@@ -634,7 +829,7 @@ private const val HOME_STARTUP_POLL_MILLIS = 1_000L
 private const val HOME_STARTUP_GRACE_MILLIS = 30_000L
 
 
-private enum class StatusTone { Ready, Pending, Failed }
+private enum class StatusTone { Ready, Pending, Failed, Paused }
 
 private data class StatusLook(
     @StringRes val label: Int,
@@ -647,6 +842,7 @@ private data class StatusLook(
 private fun statusLook(status: HomeStatus): StatusLook = when (status) {
     HomeStatus.Unavailable -> StatusLook(R.string.state_unavailable, R.drawable.ic_status_error, StatusTone.Failed)
     HomeStatus.Starting -> working(R.string.state_starting)
+    HomeStatus.Paused -> StatusLook(R.string.home_state_paused, R.drawable.ic_pause, StatusTone.Paused)
     HomeStatus.NeedsAttention -> StatusLook(R.string.home_attention, R.drawable.ic_status_error, StatusTone.Pending)
     HomeStatus.Checking -> working(R.string.capabilities_checking)
     HomeStatus.Usable -> StatusLook(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)

@@ -483,7 +483,12 @@ fn ask<P: VisualPrimitivePort>(
     };
     let reply = send(request)?;
     let facts: Facts = serde_json::from_slice(&reply.facts).map_err(|_| invalid_reply())?;
-    if facts.stopped_by_user || facts.refused.as_deref() == Some(STOPPED_BY_USER) {
+    let told = [&facts.refused, &facts.nodes_refused];
+    if facts.stopped_by_user
+        || told
+            .iter()
+            .any(|token| token.as_deref() == Some(STOPPED_BY_USER))
+    {
         // Kept there, it would stop whoever comes next as well. When it cannot be taken, the
         // next call is told once more.
         let _ = send(&SecondScreenRequest::TakeStop);

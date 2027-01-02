@@ -11,6 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * What happened on this phone, as Home and the activity page both list it: running work first, then
@@ -62,8 +65,29 @@ sealed interface FeedRow {
     data class Call(val entry: ActivityEntry, override val key: String) : FeedRow
 }
 
-/** The feed as last read, null before its first answer; [failed] when a part could not be read again. */
-data class FeedReading(val feed: ActivityFeed?, val failed: Boolean)
+/** What the user looks for: words that all have to be in what the list shows of a row. */
+data class ActivitySearch(
+    val query: String,
+    /** What the list calls an operation, by `tool.action` or `tool.action.step`. */
+    val names: Map<String, String>,
+    /** What the list calls the agent that has no name. */
+    val unnamedAgent: String,
+) {
+    private val words = query.lowercase().split(Regex("\\s+")).filter(String::isNotEmpty)
+
+    /** Calls are searched by the Runtime, which has their whole text; Tasks are only listed here. */
+    fun shows(task: TaskSummary): Boolean {
+        val operation = "${task.tool}.${task.action}"
+        val text = listOfNotNull(names[operation] ?: operation, task.agent, task.subject).joinToString("\n").lowercase()
+        return words.all(text::contains)
+    }
+}
+
+/**
+ * The feed as last read from [log], null before its first answer; [failed] when a part could not be
+ * read again.
+ */
+data class FeedReading(val feed: ActivityFeed?, val failed: Boolean, val log: ActivityLog?)
 
 /** The one way to the feed, shared by every page that lists it, so that they all know what was cleared. */
 class ActivityFeedReader(private val connection: RuntimeConnection, private val tasks: TaskRepository) {
@@ -71,19 +95,49 @@ class ActivityFeedReader(private val connection: RuntimeConnection, private val 
     private var lastLog: ActivityLog? = null
     private var lastEnded = emptyList<TaskSummary>()
 
-    suspend fun read(): FeedReading = read { connection.activity() }
-
-    suspend fun clear(): FeedReading = read { connection.clearActivity() }
-
-    private suspend fun read(log: suspend () -> String): FeedReading = reading.withLock {
-        val calls = answer(log)?.let(ActivityReplies::log)?.also { lastLog = it }
-        val active = tasks.list(TaskFilter.Active, ActivityFeed.TASK_PAGE_LIMIT) as? PublicResult.Success
-        val ended = tasks.list(TaskFilter.Completed, ActivityFeed.ENDED_TASK_LIMIT) as? PublicResult.Success
-        ended?.let { lastEnded = it.value }
-        // What is over stays as it was last read; what was running then may be over by now.
-        val feed = lastLog?.let {
-            withContext(Dispatchers.Default) { ActivityFeed.of(it, active?.value.orEmpty(), lastEnded) }
+    /** The newest rows, and after them what the page has [known] of the same [search]. */
+    suspend fun read(search: ActivitySearch? = null, known: ActivityLog? = null): FeedReading =
+        read(search, known, { connection.activity(page(search)) }) { newest ->
+            if (search == null) lastLog = newest
+            newest.before(known)
         }
-        FeedReading(feed, failed = calls == null || active == null || ended == null)
+
+    /** What the page has [known] and the rows after it. */
+    suspend fun older(search: ActivitySearch?, known: ActivityLog): FeedReading =
+        read(search, known, { connection.activity(page(search, known.entries.last().atEpochMs)) }, known::andThen)
+
+    suspend fun clear(): FeedReading = read(null, null, connection::clearActivity) { it.also { lastLog = it } }
+
+    private suspend fun read(
+        search: ActivitySearch?,
+        known: ActivityLog?,
+        request: suspend () -> String,
+        join: (ActivityLog) -> ActivityLog,
+    ): FeedReading = reading.withLock {
+        // Off the main thread, where reading a long log would hold up the frames.
+        withContext(Dispatchers.Default) {
+            val calls = answer(request)?.let(ActivityReplies::log)?.let(join)
+            val active = tasks.list(TaskFilter.Active, ActivityFeed.TASK_PAGE_LIMIT) as? PublicResult.Success
+            val ended = tasks.list(TaskFilter.Completed, ActivityFeed.ENDED_TASK_LIMIT) as? PublicResult.Success
+            ended?.let { lastEnded = it.value }
+            // What is over stays as it was last read; what was running then may be over by now.
+            val log = calls ?: known ?: lastLog.takeIf { search == null }
+            val feed = log?.let {
+                val started = it.entries.mapNotNullTo(HashSet(), ActivityEntry::taskId)
+                fun found(tasks: List<TaskSummary>) =
+                    if (search == null) tasks else tasks.filter { task -> task.taskId in started || search.shows(task) }
+                ActivityFeed.of(it, found(active?.value.orEmpty()), found(lastEnded))
+            }
+            FeedReading(feed, failed = calls == null || active == null || ended == null, log)
+        }
+    }
+
+    private fun page(search: ActivitySearch?, before: Long? = null) = buildJsonObject {
+        before?.let { put("before_epoch_ms", it) }
+        search?.let {
+            put("query", it.query)
+            put("unnamed_agent", it.unnamedAgent)
+            putJsonObject("names") { it.names.forEach { (operation, name) -> put(operation, name) } }
+        }
     }
 }

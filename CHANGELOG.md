@@ -1,5 +1,23 @@
 # Changelog / 更新日志
 
+## 0.9.12
+
+New
+- Pause everything from Home: tap the status card and no agent can reach the phone, running work ends and no automation starts until you go on. Your connections and automations keep their own switches, and the pause outlasts a restart.
+- The activity log can be searched, and keeps the last 5000 calls instead of 500.
+- While a remote connection starts, its page shows what is happening, live.
+
+Changed
+- Root edition: a Cloudflare connection starts within a few seconds instead of about 15.
+
+Fixed
+- Cancelling a task that had just ended no longer keeps the phone busy.
+- "End" in the small window could go unnoticed while the agent was reading the screen, so it went on.
+- "End" now also stops a call that waits for the screen, and text before it is typed.
+- A log entry whose task has expired opens the command that was run.
+- Entries of a repeated call open their own details.
+- Root edition: after an update, the old version is removed only once the new one works.
+
 ## 0.9.11
 
 Changed
