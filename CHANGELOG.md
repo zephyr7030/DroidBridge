@@ -1,5 +1,17 @@
 # Changelog / 更新日志
 
+## 0.9.10
+
+New
+- App edition: agents can type Chinese, emoji and any other text on the main screen with Shizuku alone, without the Accessibility service. Password fields still take only English letters, digits and symbols.
+
+Changed
+- When ChatGPT does not show its model a screenshot, the agent is told to read the controls or to ask you. Gemini may ask you to allow the tools again.
+
+Fixed
+- After much use, every call failed with RESOURCE_LIMIT until Runtime data was reset. Old calls now make way for new ones.
+- Calls no longer get slower the more DroidBridge is used.
+
 ## 0.9.9
 
 New

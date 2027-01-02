@@ -511,6 +511,10 @@ fn create_execution(
     })
 }
 
+/// What [`reserve_admission_capacity`] asks of the store.
+pub(crate) const AUTOMATION_ADMISSION_BYTES: u64 =
+    TASK_RECORD_BYTES + AUTOMATION_EXECUTION_RECORD_BYTES + RESERVE_FLOOR_BYTES;
+
 /// Reserves one queued container Task, one execution summary and its settlement bytes
 /// (S-PERSIST-006/007); a full store or queue rejects only this admission.
 fn reserve_admission_capacity(state: &mut RuntimeState) -> Result<(), DomainError> {

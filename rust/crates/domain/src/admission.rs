@@ -357,7 +357,6 @@ pub fn resolve_executor(
             (facts.accessibility, Provider::Accessibility),
             (facts.shizuku, Provider::Shizuku),
         ],
-        // Shizuku types printable ASCII only; accessibility enters any text.
         (RuntimeHost::ApkRuntime, ExecutorRequest::Visual(VisualRoute::FocusedText)) => vec![
             (facts.accessibility, Provider::Accessibility),
             (facts.shizuku, Provider::Shizuku),

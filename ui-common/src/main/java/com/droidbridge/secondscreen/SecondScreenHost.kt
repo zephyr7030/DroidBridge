@@ -2,10 +2,8 @@
 
 package com.droidbridge.secondscreen
 
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.ActivityManager
-import android.app.UiAutomation
 import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
@@ -22,17 +20,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
-import android.view.accessibility.AccessibilityNodeInfo
 import com.droidbridge.secondscreen.ScreenInput.Companion.STOPPED_BY_USER
 import java.io.ByteArrayOutputStream
-import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -654,82 +649,19 @@ class SecondScreenHost(base: Context) {
 
     /** Replaces the content of the named editor, or of the one that has input focus. */
     private fun text(current: Session, text: String, target: JsonObject?) {
-        val arguments = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
         readNodes(current) { hierarchy ->
             val editor = if (target != null) {
                 hierarchy.nodes.firstOrNull { it.facts.identity() == target }?.handle
                     ?: throw ScreenRefusal("TARGET_CHANGED")
             } else {
-                hierarchy.nodes.firstOrNull { it.handle.isFocused && it.handle.isEditable }?.handle
-                    ?: throw ScreenRefusal("NO_EDITOR")
+                hierarchy.focusedEditor()
             }
-            if (!editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
-                throw ScreenRefusal("NOT_EDITABLE")
-            }
+            editor.replaceText(text)
         }
     }
 
-    /**
-     * Reads the window in front. Only one such reader may be connected on the phone, and the main
-     * screen's `DroidBridgeHierarchyChild` is one, so it is held just for the read, and one that
-     * another program holds is waited for.
-     */
-    private fun <T> readNodes(current: Session, use: (CollectedHierarchy) -> T): T {
-        val thread = HandlerThread("second-screen-nodes").apply { start() }
-        var connected: UiAutomation? = null
-        try {
-            await(BUSY_TIMEOUT_MS, BUSY_POLL_MS) {
-                connected = connectReader(thread.looper)
-                connected != null
-            }
-            val automation = connected ?: throw ScreenRefusal("READER_BUSY")
-            automation.serviceInfo = automation.serviceInfo.apply {
-                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-            }
-            var root: AccessibilityNodeInfo? = null
-            await(NODES_TIMEOUT_MS) {
-                val windows = automation.windowsOnAllDisplays[current.displayId].orEmpty()
-                root = windows.firstOrNull { it.isFocused }?.root ?: windows.firstOrNull()?.root
-                root != null
-            }
-            val front = root ?: throw ScreenRefusal("NO_APP")
-            return use(collectHierarchy(front, SystemClock.elapsedRealtime() + NODES_TIMEOUT_MS))
-        } finally {
-            connected?.let { runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(it) } }
-            thread.quitSafely()
-        }
-    }
-
-    /** Null while another program is connected; Android tells that only by the message. */
-    @SuppressLint("SoonBlockedPrivateApi") // The block is for apps; this runs as the shell or root.
-    private fun connectReader(looper: Looper): UiAutomation? {
-        val automation = UiAutomation::class.java
-            .getDeclaredConstructor(Looper::class.java, Class.forName("android.app.IUiAutomationConnection"))
-            .apply { isAccessible = true }
-            .newInstance(
-                looper,
-                Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance(),
-            )
-        try {
-            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
-                .invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-        } catch (error: InvocationTargetException) {
-            // A refused one cannot be disconnected and would keep its own thread for good.
-            runCatching {
-                val field = UiAutomation::class.java.getDeclaredField("mRemoteCallbackThread")
-                field.isAccessible = true
-                (field.get(automation) as? HandlerThread)?.quitSafely()
-            }
-            val busy = generateSequence(error as Throwable) { it.cause }
-                .any { it is IllegalStateException && it.message.orEmpty().contains("already registered") }
-            if (busy) return null
-            throw error
-        }
-        return automation
-    }
+    private fun <T> readNodes(current: Session, use: (CollectedHierarchy) -> T): T =
+        ScreenReader(current.displayId) { stopping }.read(use)
 
     private fun requireSession(): Session = session
         ?: throw ScreenRefusal(
@@ -914,9 +846,6 @@ class SecondScreenHost(base: Context) {
         const val LAUNCH_TIMEOUT_MS = 8_000L
         const val MOVE_TIMEOUT_MS = 3_000L
         const val RELEASE_ATTEMPTS = 2
-        const val NODES_TIMEOUT_MS = 3_000L
-        const val BUSY_TIMEOUT_MS = 2_000L
-        const val BUSY_POLL_MS = 200L
         const val COMMAND_TIMEOUT_MS = 10_000L
         const val WAKE_TIMEOUT_MS = 1_000L
     }

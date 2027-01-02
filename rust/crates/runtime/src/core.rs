@@ -1,3 +1,4 @@
+use crate::automation_execution::AUTOMATION_ADMISSION_BYTES;
 use crate::{
     AdmittedExecution, ArtifactPort, AutomationClock, CapabilityPort, CapabilitySnapshot,
     ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, HostControlPort,
@@ -14,8 +15,8 @@ use contract::{
     TaskControlCall, TaskId, TaskListResult, TaskSnapshot, TaskState, TaskSummary, UuidV4,
 };
 use domain::{
-    DedupDecision, DomainError, ExecutorRequest, MAX_QUEUED_TASKS, MAX_RUNNING_TASKS, TaskEvent,
-    TaskLifecycle,
+    DedupDecision, DomainError, ExecutorRequest, MAX_QUEUED_TASKS, MAX_RUNNING_TASKS,
+    REQUEST_RETENTION_MS, TaskEvent, TaskLifecycle,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -338,7 +339,7 @@ where
                     .persistence
                     .load()
                     .map_err(|error| domain_error(&error, &admission.operation))?;
-                if prune_expired_requests(&mut state, admission.now_ms) {
+                if prune_requests(&mut state, admission.now_ms) {
                     state.used_bytes = self
                         .persistence
                         .measure(&state)
@@ -379,9 +380,10 @@ where
                     DedupDecision::Admit => {
                         self.require_admission_open()
                             .map_err(|error| domain_error(&error, &admission.operation))?;
-                        let permit = self.leaf_permits.try_acquire().map_err(|_| {
-                            public_error(ErrorCode::ResourceLimit, &admission.operation, false)
-                        })?;
+                        let permit = self
+                            .leaf_permits
+                            .try_acquire()
+                            .map_err(|_| busy_error(&admission.operation))?;
                         let capability = self
                             .capabilities
                             .current()
@@ -391,19 +393,14 @@ where
                         let executor = crate::resolve_execution(&capability, admission.route)
                             .map_err(|error| domain_error(&error, &admission.operation))?;
                         let reservation = admission.settlement_bound_bytes.max(RESERVE_FLOOR_BYTES);
-                        let total = state
-                            .total_committed_and_reserved()
-                            .and_then(|value| value.checked_add(SYNCHRONOUS_RECORD_BYTES))
-                            .and_then(|value| value.checked_add(reservation))
-                            .ok_or_else(|| {
-                                public_error(ErrorCode::ResourceLimit, &admission.operation, false)
-                            })?;
-                        if total > STORE_LIMIT_BYTES {
-                            return Err(public_error(
-                                ErrorCode::ResourceLimit,
-                                &admission.operation,
-                                false,
-                            ));
+                        let growth = payload_bytes(&admission.payload)
+                            .map_err(|error| domain_error(&error, &admission.operation))?
+                            .saturating_add(SYNCHRONOUS_RECORD_BYTES);
+                        if !self
+                            .make_room(&mut state, growth.saturating_add(reservation))
+                            .map_err(|error| domain_error(&error, &admission.operation))?
+                        {
+                            return Err(busy_error(&admission.operation));
                         }
                         let execution = AdmittedExecution {
                             execution_id: admission.execution_id.clone(),
@@ -411,12 +408,10 @@ where
                             executor: ExecutorRecord::from(&executor),
                             payload: admission.payload.clone(),
                         };
-                        state.used_bytes = state
-                            .used_bytes
-                            .checked_add(SYNCHRONOUS_RECORD_BYTES)
-                            .ok_or_else(|| {
-                            public_error(ErrorCode::ResourceLimit, &admission.operation, false)
-                        })?;
+                        state.used_bytes =
+                            state.used_bytes.checked_add(growth).ok_or_else(|| {
+                                public_error(ErrorCode::ResourceLimit, &admission.operation, false)
+                            })?;
                         state.reserved_bytes = state
                             .reserved_bytes
                             .checked_add(reservation)
@@ -563,7 +558,7 @@ where
     ) -> Result<TaskAdmissionResult, DomainError> {
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
-        let mut pruned = prune_expired_requests(&mut state, admission.now_ms);
+        let mut pruned = prune_requests(&mut state, admission.now_ms);
         match state.dedup.decide_and_reserve(
             admission.request_id.clone(),
             admission.payload_sha256,
@@ -621,12 +616,8 @@ where
             ));
         }
         let reservation = admission.settlement_bound_bytes.max(RESERVE_FLOOR_BYTES);
-        let total = state
-            .total_committed_and_reserved()
-            .and_then(|value| value.checked_add(TASK_RECORD_BYTES))
-            .and_then(|value| value.checked_add(reservation))
-            .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "store capacity overflow"))?;
-        if total > STORE_LIMIT_BYTES {
+        let growth = payload_bytes(&admission.payload)?.saturating_add(TASK_RECORD_BYTES);
+        if !self.make_room(&mut state, growth.saturating_add(reservation))? {
             return Err(DomainError::new(
                 ErrorCode::ResourceLimit,
                 "store settlement capacity is full",
@@ -634,7 +625,7 @@ where
         }
         let mut lifecycle = TaskLifecycle::new();
         lifecycle.apply(TaskEvent::Queue)?;
-        state.used_bytes += TASK_RECORD_BYTES;
+        state.used_bytes += growth;
         state.reserved_bytes += reservation;
         state.tasks.push(TaskRecord {
             task_id: admission.task_id,
@@ -1012,6 +1003,7 @@ where
                     false,
                 ));
                 execution.terminal_bytes = RESERVE_FLOOR_BYTES.min(execution.reserved_bytes);
+                execution.payload = Arc::new(answered_payload(&execution.operation));
                 state.reserved_bytes = state
                     .reserved_bytes
                     .checked_sub(execution.reserved_bytes)
@@ -1574,6 +1566,7 @@ where
             record.result = result.map(Arc::new);
             record.error = error;
             record.terminal_bytes = retained_bytes;
+            record.payload = Arc::new(answered_payload(&operation));
         }
         state.used_bytes = state
             .used_bytes
@@ -1616,6 +1609,8 @@ where
         let _guard = self.mutation.lock().await;
         let mut state = self.load_state()?;
         let capability = self.capabilities.current()?;
+        // A transition that needs more than could be freed refuses that itself.
+        self.make_room(&mut state, AUTOMATION_ADMISSION_BYTES)?;
         let (result, changed) = transition(&mut state, &capability)?;
         if changed {
             self.commit(state)?;
@@ -1645,7 +1640,7 @@ where
     ) -> Result<serde_json::Value, DomainError> {
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
-        if prune_expired_requests(&mut state, now_ms) {
+        if prune_requests(&mut state, now_ms) {
             state.used_bytes = self.persistence.measure(&state)?;
         }
         match state
@@ -1676,11 +1671,7 @@ where
         require_ready(self.capabilities.current()?.context.readiness)?;
         let result = mutate(&mut state)?;
         let growth = retained_mutation_bytes(&result)?;
-        let total = state
-            .total_committed_and_reserved()
-            .and_then(|value| value.checked_add(growth))
-            .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "store capacity overflow"))?;
-        if total > STORE_LIMIT_BYTES {
+        if !self.make_room(&mut state, growth)? {
             return Err(DomainError::new(
                 ErrorCode::ResourceLimit,
                 "store capacity is full",
@@ -1697,6 +1688,25 @@ where
         });
         self.commit(state)?;
         Ok(result)
+    }
+
+    /// Frees `needed` bytes of the store where they are missing, by dropping what ended longest ago:
+    /// answered requests and ended Tasks. What is kept of the past must not refuse a new call.
+    /// Returns whether they fit now.
+    fn make_room(&self, state: &mut RuntimeState, needed: u64) -> Result<bool, DomainError> {
+        loop {
+            if state
+                .total_committed_and_reserved()
+                .and_then(|value| value.checked_add(needed))
+                .is_some_and(|total| total <= STORE_LIMIT_BYTES)
+            {
+                return Ok(true);
+            }
+            if !drop_oldest_ended(state)? {
+                return Ok(false);
+            }
+            state.used_bytes = self.persistence.measure(state)?;
+        }
     }
 
     fn commit(&self, mut state: RuntimeState) -> Result<(), DomainError> {
@@ -1838,11 +1848,12 @@ fn task_is_pinned(state: &RuntimeState, task: &TaskRecord, now_ms: u64) -> bool 
     })
 }
 
-/// Removes every record an expired request owns. Reserving a request drops expired entries from
-/// the dedup table, and a synchronous result or retained mutation left without its entry makes the
-/// store unwritable, so every admission path runs this first with the same clock. Whether anything
-/// was removed is returned: the state's size then has to be measured again.
-fn prune_expired_requests(state: &mut RuntimeState, now_ms: u64) -> bool {
+/// Drops the requests no longer kept for replay and every record they own. A synchronous result or
+/// retained mutation left without its request makes the store unwritable, so every admission path
+/// runs this first. Whether anything was removed is returned: the state's size then has to be
+/// measured again.
+fn prune_requests(state: &mut RuntimeState, now_ms: u64) -> bool {
+    state.dedup.forget_old(now_ms);
     let synchronous = prune_synchronous_history(state, now_ms);
     prune_retained_mutations(state, now_ms) || synchronous
 }
@@ -1860,6 +1871,66 @@ fn prune_synchronous_history(state: &mut RuntimeState, now_ms: u64) -> bool {
         !execution.state.is_terminal() || retained_requests.contains(execution.request_id.as_str())
     });
     state.synchronous_executions.len() != before
+}
+
+/// What stays of a request's input once it is answered. Only a call still running is recovered from
+/// its input, and a command or a file can be larger than everything else kept of it.
+fn answered_payload(operation: &str) -> ExecutionPayload {
+    ExecutionPayload::OpaqueOperation(operation.to_owned())
+}
+
+fn payload_bytes(payload: &ExecutionPayload) -> Result<u64, DomainError> {
+    serde_json::to_vec(payload)
+        .map(|bytes| bytes.len() as u64)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "request input encoding failed"))
+}
+
+/// Drops the eighth of the answered requests and ended Tasks that ended longest ago, a Task with its
+/// request; false when none is left.
+fn drop_oldest_ended(state: &mut RuntimeState) -> Result<bool, DomainError> {
+    let of_tasks = state
+        .tasks
+        .iter()
+        .filter_map(|task| task.request_id().map(RequestId::as_str))
+        .collect::<HashSet<_>>();
+    let mut ended = state
+        .dedup
+        .entries()
+        .iter()
+        .filter(|entry| !of_tasks.contains(entry.request_id.as_str()))
+        .filter_map(|entry| {
+            let ended_at_ms = entry.expires_at_ms?.saturating_sub(REQUEST_RETENTION_MS);
+            Some((ended_at_ms, None, Some(entry.request_id.clone())))
+        })
+        .collect::<Vec<_>>();
+    for task in state
+        .tasks
+        .iter()
+        .filter(|task| task.lifecycle.is_terminal())
+    {
+        ended.push((
+            terminal_millis(task)?,
+            Some(task.task_id.clone()),
+            task.request_id().cloned(),
+        ));
+    }
+    ended.sort_by_key(|(ended_at_ms, ..)| *ended_at_ms);
+    ended.truncate(ended.len().div_ceil(8));
+    for (_, task_id, request_id) in &ended {
+        state
+            .tasks
+            .retain(|task| Some(&task.task_id) != task_id.as_ref());
+        if let Some(request_id) = request_id {
+            state.dedup.forget(request_id);
+            state
+                .synchronous_executions
+                .retain(|record| &record.request_id != request_id);
+            state
+                .retained_mutations
+                .retain(|record| &record.request_id != request_id);
+        }
+    }
+    Ok(!ended.is_empty())
 }
 
 fn retained_mutation_bytes(result: &serde_json::Value) -> Result<u64, DomainError> {
@@ -2021,6 +2092,18 @@ fn encoded_cancel_terminal_bytes(ended_at: &str, error: &PublicError) -> Result<
             "Task cancellation settlement encoding failed",
         )
     })
+}
+
+/// Refuses a call for which the running ones leave no room. They end by themselves.
+fn busy_error(operation: &str) -> PublicError {
+    PublicError {
+        message: Some(
+            "Too many calls are running at once, and this one did not run. Wait for one to \
+             finish, then send it again."
+                .to_owned(),
+        ),
+        ..public_error(ErrorCode::ResourceLimit, operation, true)
+    }
 }
 
 /// What a replay of a request whose result was not retained answers with.

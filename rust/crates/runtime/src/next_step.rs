@@ -65,7 +65,7 @@ fn by_reason(reason: &str) -> Option<&'static str> {
         .or_else(|| {
             advice(
                 &[
-                    crate::SHIZUKU_ASCII_ONLY,
+                    crate::EDITOR_REFUSED_TEXT,
                     crate::TEXT_LEFT_ON_CLIPBOARD,
                     crate::filesystem::NO_EXCHANGE,
                 ],
@@ -231,15 +231,19 @@ mod tests {
     }
 
     #[test]
-    fn text_shizuku_cannot_type_names_what_can() {
+    fn text_a_password_field_refused_names_what_it_takes() {
         let arguments =
             json!({"action": "interact", "input": {"operation": "text", "text": "中文"}});
         let error = with_next_step(
-            json!({"code": "UNSUPPORTED", "details": {"reason": crate::SHIZUKU_ASCII_ONLY.reason}}),
+            json!({"code": "UNSUPPORTED", "details": {"reason": crate::EDITOR_REFUSED_TEXT.reason}}),
             arguments.as_object().unwrap(),
         );
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("accessibility service") && message.contains("second screen"));
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("password field")
+        );
     }
 
     #[test]

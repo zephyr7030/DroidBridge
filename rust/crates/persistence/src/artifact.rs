@@ -468,7 +468,7 @@ impl RuntimeArtifactPort {
         let mut owner = execution_id
             .map(|execution_id| Self::resolve_execution_owner(&state, execution_id))
             .transpose()?;
-        let eligible = Self::eligible_terminal_refs(&state);
+        let eligible = Self::settled_refs(&state);
         let admission = plan_artifact_admission(
             &state.artifact_manifest,
             kind,
@@ -701,23 +701,45 @@ impl RuntimeArtifactPort {
         }
     }
 
-    fn eligible_terminal_refs(state: &crate::CanonicalState) -> BTreeSet<String> {
+    /// The artifacts no running call or Task still works on; the oldest of them make room for a new
+    /// one. Most are screenshots of calls that were answered at once.
+    fn settled_refs(state: &crate::CanonicalState) -> BTreeSet<String> {
+        let running_tasks = state
+            .tasks
+            .iter()
+            .filter(|task| {
+                matches!(
+                    task.state,
+                    contract::TaskState::Created
+                        | contract::TaskState::Queued
+                        | contract::TaskState::Running
+                )
+            })
+            .map(|task| &task.task_id)
+            .collect::<Vec<_>>();
+        let running_requests = state
+            .request_records
+            .iter()
+            .filter(|request| {
+                request
+                    .synchronous_execution
+                    .as_ref()
+                    .is_some_and(|execution| !execution.state.is_terminal())
+            })
+            .map(|request| &request.request_id)
+            .collect::<Vec<_>>();
         state
             .artifact_manifest
             .iter()
             .filter(|record| {
-                record.task_id.as_ref().is_some_and(|task_id| {
-                    state.tasks.iter().any(|task| {
-                        &task.task_id == task_id
-                            && matches!(
-                                task.state,
-                                contract::TaskState::Completed
-                                    | contract::TaskState::Failed
-                                    | contract::TaskState::Cancelled
-                                    | contract::TaskState::Interrupted
-                            )
-                    })
-                })
+                !record
+                    .task_id
+                    .as_ref()
+                    .is_some_and(|task_id| running_tasks.contains(&task_id))
+                    && !record
+                        .request_id
+                        .as_ref()
+                        .is_some_and(|request_id| running_requests.contains(&request_id))
             })
             .map(|record| record.artifact_ref.clone())
             .collect()

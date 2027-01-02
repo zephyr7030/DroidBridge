@@ -1487,7 +1487,7 @@ pub enum VisualInteractInput {
     },
     #[serde(rename = "text")]
     Text {
-        /// Text to enter. On the second screen it replaces what the editor holds. On the main screen, the App edition without its accessibility service types only English letters, digits and symbols.
+        /// Text to enter. On the second screen it replaces what the editor holds.
         text: String,
         /// Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.
         #[serde(skip_serializing_if = "Option::is_none")]

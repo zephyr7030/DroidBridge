@@ -11,7 +11,7 @@ use runtime::{
     AdmittedExecution, AndroidFrameworkFilesystemPort, CapabilityPort, CommandProcessCause,
     ExecutionFailure, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
     FilesystemPreflightPort, FilesystemPrimitivePort, LocalExecutionClaim, ProviderToken,
-    ScreenInput, SecondScreenReply, SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage,
+    SecondScreenReply, SecondScreenStep, VisualDisplaySnapshot, VisualEncodedImage,
     VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource,
     decode_android_command_settlement, parse_privileged_hierarchy, resolve_filesystem_executor,
     shizuku_filesystem_preflight,
@@ -463,12 +463,6 @@ where
                 parse_privileged_hierarchy(&xml, max_nodes, display).map_err(clean_failure)
             },
         )?;
-        if matches!(&input, ScreenInput::Type { text } if !runtime::keyboard_types(text)) {
-            return Err(clean_failure(DomainError::new(
-                ErrorCode::Unsupported,
-                runtime::SHIZUKU_ASCII_ONLY.reason,
-            )));
-        }
         claim.checkpoint().map_err(clean_failure)?;
         let payload = serde_json::to_vec(&input).map_err(|_| {
             clean_failure(DomainError::new(
