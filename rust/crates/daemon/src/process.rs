@@ -359,11 +359,24 @@ impl Daemon {
             .map_or(Ok(()), |host| host.submitter().stop_main_screen_agent())
     }
 
+    fn root_provider(&self) -> &'static str {
+        match fs::read_to_string(self.module_root.join("root-provider"))
+            .unwrap_or_default()
+            .trim()
+        {
+            "magisk" => "magisk",
+            "kernelsu" => "kernelsu",
+            "apatch" => "apatch",
+            _ => "unknown",
+        }
+    }
+
     fn status(&self) -> Value {
         let slot = self.slot();
         let mut status = json!({
             "schema_version": 1,
             "module_id": self.identity.module_id,
+            "root_provider": self.root_provider(),
             "version_name": env!("CARGO_PKG_VERSION"),
             "version_code": VERSION_CODE,
             "started": slot.host.is_some(),
@@ -415,7 +428,11 @@ impl Daemon {
         let started = self.slot().host.is_some();
         let mut snapshot = json!({
             "schema_version": 1,
-            "session": {"started": started, "host": "magisk_backend"},
+            "session": {
+                "started": started,
+                "host": "magisk_backend",
+                "root_provider": self.root_provider(),
+            },
         });
         if let Ok(response) = status
             && response.get("outcome").and_then(Value::as_str) == Some("success")
