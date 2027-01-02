@@ -522,7 +522,14 @@ async fn i9_while_the_user_has_paused_dues_pass_and_nothing_runs() {
     let base = std::env::temp_dir().join(format!("droidbridge-pause-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let store = |choice: Value| std::fs::write(base.join("pause.json"), choice.to_string());
+    let store = |choice: Value| {
+        let file = base.join("pause.json");
+        std::fs::write(&file, choice.to_string())?;
+        // One that others can read counts as paused.
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        std::io::Result::Ok(())
+    };
     let (core, persistence) = make_core();
     let core = core.with_pause(runtime::Pause::new(&base));
     let automation_id = saved_interval(&core).await;
